@@ -24,6 +24,10 @@ allowed_client_metadata_urls = []   # CIMD needs https; the sim cannot serve a t
 totp_secret_file = "/data/state/csb/totp.secret"   # provisioned by entrypoint.sh (test secret, per run)
 store_path = "/data/state/csb/oauth.db"
 refresh_reuse_grace_s = 0
+# e2e registers/authorises many clients in one run (product defaults: 10 clients, 5 grants, 20 DCR/h)
+max_clients = 100
+max_active_grants = 50
+dcr_per_hour = 500
 access_token_ttl_s = 3600
 
 [auth.builtin.lockout]
