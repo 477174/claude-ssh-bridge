@@ -1,0 +1,8 @@
+# WP5 contract / cross-WP requests (no frozen file edited)
+
+1. **Config field for egress echo (schema.py, architect)**: spec mentions a "configurable echo URL" for the egress IP, but `config/schema.py` has none. WP5 resolves the egress address in `composition.EgressIp`: env `CSB_EGRESS_ECHO_URL` (GET -> IP) if set, else the local source address routed to the alias host (correct on LAN/e2e, wrong behind NAT). Proposal: `ssh.egress_echo_url: str | None = None` (WP5/WP8 doctor would then use it, env removed).
+2. **docker/csb/entrypoint.sh (WP9)**: run `csb --config $CFG serve --start-enabled` (decision). Control socket allowed uids default `{service uid, 0}`; sim running as another non-root uid needs `serve(allowed_uids=...)` (CLI flag `--allow-uid` or env) or the state.json fallback.
+3. **CLI `serve` (WP8)**: must accept `--config` after the subcommand (systemd/launchd unit renders `csb serve --config <path>`) and `--start-enabled`; call `asyncio.run(composition.serve(path, start_enabled=...))`.
+4. **e2e JWKS over http (WP4/WP9)**: `jwks_verifier.validate_config` rejects `http://fake-access:8080/...`. `composition.build` does NOT call `validate_config` (only checks required fields), so serving works; `csb config validate`/doctor would FAIL on the e2e config. Needs an explicit exemption or loopback proxy.
+5. **Panic key revocation**: `FileKeyStore.revoke` = chmod 000 + rename `<key>.revoked`; `csb on --clear-panic` clears the lock only, `csb key rotate --commit`/`generate` clear `key_revoked` (use `KeyAdmin`).
+6. **Gate mode for `target install`**: `composition` renders `gate.conf` with `mode=open`, `deny=policy.deny_patterns`, `read=read_allowlist+alias.read_patterns` (csb policy+approval is the primary control).
