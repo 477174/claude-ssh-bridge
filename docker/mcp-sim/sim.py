@@ -492,6 +492,7 @@ async def builtin_lockout():  # client_max_failures = 3, base_s = 10
         cid = (await register(h, meta)).json()["client_id"]
         _, ch = pkce()
         txn, csrf = await start_login(h, meta, cid, ch)
+        valid = await good_code()  # computed BEFORE the lock: waiting for a fresh TOTP step could outlast the 10 s lock
         seen = []
         for _ in range(6):
             r = await post_login(h, meta, txn, csrf, bad_code())
@@ -500,7 +501,7 @@ async def builtin_lockout():  # client_max_failures = 3, base_s = 10
                 assert int(r.headers["retry-after"]) > 0
                 break
         assert seen[-1] == 429 and len(seen) <= 4, seen
-        r = await post_login(h, meta, txn, csrf, await good_code())  # locked: even a valid code is refused (no oracle)
+        r = await post_login(h, meta, txn, csrf, valid)  # locked: even a valid code is refused (no oracle)
         assert r.status_code == 429, r.status_code
     p = csb("auth", "unlock")
     assert p.returncode == 0, p.stderr
@@ -511,7 +512,7 @@ async def builtin_revoke():
     async with http() as h:
         d = await dance(h)
         assert await mcp_status(d["access_token"]) == 200
-        p = csb("sessions", "--json")
+        p = csb("--json", "sessions")
         assert p.returncode == 0, p.stderr
         p = csb("revoke", "all")
         assert p.returncode == 0, p.stderr
