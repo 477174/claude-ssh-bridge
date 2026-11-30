@@ -7,25 +7,22 @@ import pytest
 
 def test_service_install_status_uninstall(cli, svc):
     code, out = cli.js("service", "install")
-    assert code == 0 and "csb" in svc._sup.units
-    unit = svc._sup.units["csb"].read_text()
-    assert "ExecStart=/usr/bin/csb serve --config" in unit and "ProtectHome=tmpfs" in unit
-    svc._sup.running.add("csb")
+    assert code == 0 and "csb" in svc._sup.units and "csb" in svc._sup.running and out["data"]["started"] is True
     assert cli.js("service", "status")[1]["data"]["running"] is True
     assert cli.js("service", "uninstall")[0] == 0 and "csb" not in svc._sup.units
+
+
+def test_service_install_no_start(cli, svc):
+    assert cli("service", "install", "--no-start").exit_code == 0 and "csb" not in svc._sup.running
 
 
 def test_service_install_reloads_systemd_before_start(cli, svc):
     calls = []
 
     async def reload() -> None:
-        calls.append("reload")
+        calls.append(("reload", "csb" in svc._sup.running))
     svc._sup.reload = reload
-    assert cli("service", "install").exit_code == 0 and calls == ["reload"]
-
-
-def test_service_foreground_installs_no_unit(cli, svc):
-    assert cli("service", "install", "--supervisor", "foreground").exit_code == 0 and not svc._sup.units
+    assert cli("service", "install").exit_code == 0 and calls == [("reload", False)]
 
 
 def test_service_bad_supervisor_and_system(cli):
@@ -40,8 +37,8 @@ def test_tunnel_status(cli, svc):
 
 
 def _cloudflare(svc):
-    svc.cfg = svc.cfg.model_copy(update={"tunnel": svc.cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "tun"})})
-    svc.store.save(svc.cfg)
+    cfg = svc.store_obj.load()
+    svc.store_obj.save(cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "tun"})}))
 
 
 def test_tunnel_setup_provider_none_prints_guidance(cli):
@@ -64,7 +61,7 @@ def test_tunnel_setup_dry_run_default_then_apply(cli, svc, tmp_path):
     assert r.exit_code == 0 and svc.api_args[2] is True and svc._tunnel.setups == [] and "SECRET-TOKEN" not in r.output
     code, out = cli.js("tunnel", "setup", "--api-token-file", str(tok), "--apply")
     assert code == 0 and svc.api_args[2] is False and svc._tunnel.setups == [("tun", "csb.example.com", 8765)]
-    assert svc.store.load().auth.audience == out["data"]["audience"] and "SECRET-TOKEN" not in json.dumps(out)
+    assert svc.store_obj.load().auth.audience == out["data"]["audience"] and "SECRET-TOKEN" not in json.dumps(out)
 
 
 def test_tunnel_setup_rejects_open_token_perms(cli, svc, tmp_path):

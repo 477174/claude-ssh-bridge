@@ -4,7 +4,6 @@ import asyncio
 from types import SimpleNamespace
 
 from csb.application.doctor import Check, DoctorEnv, run_doctor, summarize
-from csb.cli.runtime import SERVICE_NAME
 from tests.fakes.ports import FakeAuditSink, FakeProcessSupervisor, FakeTunnelController
 from tests.fakes.samples import sample_config
 from tests.unit.cli.conftest import Exec
@@ -18,9 +17,9 @@ def _env(tmp_path, **over):
 
     base = dict(
         cfg=cfg, state={"enabled": False}, executor=Exec(cfg.aliases), tunnel=FakeTunnelController(),
-        audit=FakeAuditSink(), supervisor=FakeProcessSupervisor(tmp_path), service_name=SERVICE_NAME,
-        binary_version=lambda b: s("1.0"), jwks_status=lambda: s("ok"), jwt_selftest=lambda: s("ok"),
-        egress_ip=lambda: s("198.51.100.7"), http_status=lambda u: s(401), perm_problems=lambda: [],
+        audit=FakeAuditSink(), service_status=lambda: FakeProcessSupervisor(tmp_path).status("csb"),
+        which=lambda b: "/usr/bin/" + b, jwks_status=lambda: s("ok"), jwt_selftest=lambda: s("ok"),
+        egress_ip=lambda alias: s("198.51.100.7"), http_status=lambda u: s(401), perm_problems=lambda: [],
         drift=lambda: [], hostkey_problems=lambda: [], path_exists=lambda p: True, socket_present=lambda: True,
         public_url="https://csb.example.com/mcp")
     base.update(over)
@@ -33,13 +32,13 @@ def _by(checks):
 
 def test_all_pass_except_alias_without_egress(tmp_path):
     c = _by(asyncio.run(run_doctor(_env(tmp_path))))
-    assert c["ssh.web-1"].status == "PASS" and c["egress.web-1"].status == "PASS"
+    assert c["ssh.web-1"].status == "PASS" and c["egress.web-1"].status == "PASS" and "tunnel.cloudflared" not in c
     assert c["egress.prod-db"].status == "FAIL"  # no from= and not allow_any_source
     assert c["service.state"].status == "WARN"
 
 
 def test_egress_mismatch_fails(tmp_path):
-    c = _by(asyncio.run(run_doctor(_env(tmp_path, egress_ip=lambda: _async("203.0.113.9")))))
+    c = _by(asyncio.run(run_doctor(_env(tmp_path, egress_ip=lambda alias: _async("203.0.113.9")))))
     assert c["egress.web-1"].status == "FAIL" and "203.0.113.9" in c["egress.web-1"].detail
 
 
@@ -73,9 +72,7 @@ def test_cloudflare_checks_only_for_cloudflare(tmp_path):
     assert "tunnel.cloudflared" not in _by(asyncio.run(run_doctor(_env(tmp_path, cfg=cfg))))
     cf = cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t"})})
 
-    async def none(b):
-        return None
-    c = _by(asyncio.run(run_doctor(_env(tmp_path, cfg=cf, binary_version=none))))
+    c = _by(asyncio.run(run_doctor(_env(tmp_path, cfg=cf, which=lambda b: None))))
     assert c["tunnel.cloudflared"].status == "FAIL" and c["tunnel.credentials"].status == "WARN"
 
 
@@ -86,6 +83,11 @@ def test_prod_public_200_fails(tmp_path):
     assert c["public.unauthenticated"].status == "FAIL"
     c = _by(asyncio.run(run_doctor(_env(tmp_path, cfg=cf, prod=True))))
     assert c["public.unauthenticated"].status == "PASS"
+
+
+def test_egress_unknown_ip_warns(tmp_path):
+    c = _by(asyncio.run(run_doctor(_env(tmp_path, egress_ip=lambda alias: _async(None)))))
+    assert c["egress.web-1"].status == "WARN"
 
 
 def test_root_and_summary_strict():
@@ -100,12 +102,17 @@ def test_cli_doctor_fails_exit_60_json(cli):
 
 
 def test_cli_doctor_green(cli, svc):
-    svc.store.save(svc.cfg.model_copy(update={"aliases": {"web-1": svc.cfg.aliases["web-1"]}}))
+    _only_web1(svc)
     cli("config", "apply")
     code, out = cli.js("doctor")
     assert code == 0 and out["ok"] and "FAIL" not in json_dump(out)
     # WARN (service not running, drift none) fails under --strict
     assert cli("doctor", "--strict").exit_code == 60
+
+
+def _only_web1(svc):
+    cfg = svc.store_obj.load()
+    svc.store_obj.save(cfg.model_copy(update={"aliases": {"web-1": cfg.aliases["web-1"]}}))
 
 
 def json_dump(o):
@@ -114,14 +121,14 @@ def json_dump(o):
 
 
 def test_cli_doctor_prod_json_and_fix_conflict(cli, svc):
-    svc.store.save(svc.cfg.model_copy(update={"aliases": {"web-1": svc.cfg.aliases["web-1"]}}))
+    _only_web1(svc)
     cli("config", "apply")
     assert cli.js("doctor", "--prod")[0] == 0
     assert cli("doctor", "--prod", "--fix").exit_code == 2
 
 
 def test_cli_doctor_fix_applies_drift(cli, svc):
-    svc.store.save(svc.cfg.model_copy(update={"aliases": {"web-1": svc.cfg.aliases["web-1"]}}))
+    _only_web1(svc)
     code, out = cli.js("doctor")
     assert {c["name"]: c["status"] for c in out["data"]["checks"]}["config.drift"] == "WARN"
     code, out = cli.js("doctor", "--fix")
@@ -129,8 +136,8 @@ def test_cli_doctor_fix_applies_drift(cli, svc):
 
 
 def test_cli_doctor_unloadable_config_is_fail(tmp_path):
-    from tests.unit.cli.conftest import Cli, FakeServices
-    code, out = Cli(FakeServices(tmp_path, with_config=False)).js("doctor")
+    from tests.unit.cli.conftest import Cli, FakeRuntime
+    code, out = Cli(FakeRuntime(tmp_path, with_config=False)).js("doctor")
     assert code == 60 and out["data"]["checks"][0]["name"] == "config.load"
 
 

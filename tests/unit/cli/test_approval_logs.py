@@ -2,45 +2,50 @@ from __future__ import annotations
 
 import json
 
-from tests.unit.cli.conftest import FakeServices
+from tests.unit.cli.conftest import FakeRuntime
 
 P1 = {"approval_id": "abcdef123456", "request_id": "r1", "alias": "web-1", "argv": ["rm", "x"], "expires_at": "2030-01-01T00:00:00+00:00"}
 
 
 def test_pending_requires_daemon(cli):
     code, out = cli.js("pending")
-    assert code == 1 and out["error"]["code"] == "server_not_running"
+    assert code == 1 and "server not running" in out["error"]["message"]
 
 
 def test_pending_lists_alias_and_argv(cli, svc):
-    svc.daemon, svc.pending = {}, [P1]
+    svc.set_daemon()
+    svc.pending = [P1]
     r = cli("pending")
     assert r.exit_code == 0 and "web-1" in r.stdout and "'rm', 'x'" in r.stdout
     assert cli.js("pending")[1]["data"][0]["approval_id"] == "abcdef123456"
 
 
 def test_approve_prefix_shows_argv_and_confirms(cli, svc):
-    svc.daemon, svc.pending = {}, [P1]
+    svc.set_daemon()
+    svc.pending = [P1]
     r = cli("approve", "abcdef", input="y\n")
     assert r.exit_code == 0 and "'rm', 'x'" in r.stdout
     assert svc.control_calls[-1] == ("approve", {"id": "abcdef123456"})
 
 
 def test_approve_declined_and_yes(cli, svc):
-    svc.daemon, svc.pending = {}, [P1]
+    svc.set_daemon()
+    svc.pending = [P1]
     assert cli("approve", "abcdef", input="n\n").exit_code == 130
     assert all(c[0] != "approve" for c in svc.control_calls)
     assert cli("deny", "abcdef", "--yes").exit_code == 0 and svc.control_calls[-1][0] == "deny"
 
 
 def test_short_prefix_rejected(cli, svc):
-    svc.daemon, svc.pending = {}, [P1]
+    svc.set_daemon()
+    svc.pending = [P1]
     code, out = cli.js("approve", "abcde", "--yes")
     assert code == 2
 
 
 def test_unknown_or_ambiguous_prefix_exit_15(cli, svc):
-    svc.daemon, svc.pending = {}, [P1, {**P1, "approval_id": "abcdef999999"}]
+    svc.set_daemon()
+    svc.pending = [P1, {**P1, "approval_id": "abcdef999999"}]
     assert cli.js("approve", "abcdef", "--yes")[0] == 15
     assert cli.js("approve", "zzzzzz", "--yes")[0] == 15
 
@@ -49,7 +54,7 @@ def test_approve_without_daemon(cli):
     assert cli.js("approve", "abcdef", "--yes")[0] == 1
 
 
-async def _fill(svc: FakeServices) -> None:
+async def _fill(svc: FakeRuntime) -> None:
     for t in ("CommandRequested", "CommandCompleted", "BridgeEnabled"):
         await svc._audit.append(t, {"k": 1})
 
