@@ -24,6 +24,15 @@ SAMPLES = [
     ev.AccessDenied(at=AT, reason_code="invalid_token"),
     ev.ConfigDriftDetected(at=AT, artefact="x"),
     ev.RateLimitHit(at=AT, caller_email="x"),
+    ev.OAuthClientRegistered(at=AT, client_id="c", client_name="n", kind="dcr", redirect_uris=("https://example.com/cb",)),
+    ev.AuthorizationGranted(at=AT, grant_id="g", client_id="c", scopes=(), resource="https://example.com/mcp", consent="cli"),
+    ev.TokenIssued(at=AT, grant_id="g", client_id="c", access_expires_at=AT + timedelta(hours=1)),
+    ev.TokenRefreshed(at=AT, grant_id="g", client_id="c", access_expires_at=AT + timedelta(hours=1)),
+    ev.TokenReuseDetected(at=AT, grant_id="g", client_id="c", token_kind="refresh_token"),
+    ev.LoginFailed(at=AT, client_id="c", reason="invalid_code"),
+    ev.LoginLockedOut(at=AT, scope="global", client_id=None, locked_until=AT + timedelta(minutes=1), level=1),
+    ev.SessionRevoked(at=AT, grant_id="g", client_id="c", count=1, reason="cli"),
+    ev.ConsentRequested(at=AT, consent_request_id="r", client_name="n", created_at=AT, expires_at=AT + timedelta(minutes=5)),
 ]
 
 

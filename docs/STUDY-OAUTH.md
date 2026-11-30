@@ -245,3 +245,6 @@ MCP authorization spec 2026-07-28 (`/basic/authorization`, `/authorization/clien
 
 ## Amendment 4
 See docs/CONTRACT-AMENDMENT-4.md: ConsentRequested event, grace default 10 s, TOTP label/account persisted at enrol, mirror guard test, refresh ordering expired-before-reuse.
+
+## Amendment 5
+See docs/CONTRACT-AMENDMENT-5.md: OAuthStore.peek_code, refresh token format accepted, consent-code plaintext rules, OAuthService.gc, locked login -> 429, event guard fixes.

@@ -84,6 +84,10 @@ class FakeOAuthStore:
         self.codes[code_hash] = dataclasses.replace(c, used=True)
         return CodeTake(c, False)
 
+    async def peek_code(self, code_hash: str, now: datetime) -> AuthCode | None:
+        c = self.codes.get(code_hash)
+        return None if c is None or c.used or c.expires_at <= now else c
+
     # grants & tokens
     async def put_grant(self, grant: Grant) -> None:
         self.grants[grant.grant_id] = grant

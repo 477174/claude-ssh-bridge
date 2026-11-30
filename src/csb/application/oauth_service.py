@@ -80,7 +80,6 @@ class OAuthServiceImpl:
         self._cfg, self._b = cfg, cfg.auth.builtin
         self._store, self._totp, self._fetcher, self._bus, self._clock = store, totp, fetcher, bus, clock
         self._lock = asyncio.Lock()  # serialises CIMD first-sight and code minting
-        self._peeked: dict[str, AuthCode] = {}  # load_code cache: code_hash -> AuthCode (see load_code)
 
     # ---------------------------------------------------------------- identity
     def issuer(self) -> str:
@@ -275,7 +274,7 @@ class OAuthServiceImpl:
                 found = t
         if found is None or not consent_dom.normalize(code):
             raise ConsentNotFoundError("unknown or expired consent code")
-        approved = replace(found, consent="approved")
+        approved = replace(found, consent="approved", consent_code=None)  # Amendment 5: plaintext code cleared atomically with approval
         await self._store.update_txn(approved)
         if self._b.consent_scope == "client":
             c = await self._store.get_client(found.client_id)
@@ -289,11 +288,8 @@ class OAuthServiceImpl:
 
     # ---------------------------------------------------------------- token endpoint
     async def _take(self, code: str) -> tuple[str, AuthCode | None]:
-        """Single-use consume; cached by load_code. A replayed code revokes its grant."""
+        """Single-use consume. A replayed code revokes its grant."""
         h = token_lifecycle.hash_secret(code)
-        cached = self._peeked.pop(h, None)
-        if cached is not None:
-            return h, cached
         now = self._now()
         take = await self._store.take_code(h, now)
         if take.reused and take.code is not None:
@@ -307,27 +303,10 @@ class OAuthServiceImpl:
         if revoked:
             await self._bus.publish(SessionRevoked(at=now, grant_id=grant_id, client_id=client_id, count=1, reason="reuse", actor="system"))
 
-    def _reap_peeked(self, now: datetime) -> None:
-        for h in [h for h, c in self._peeked.items() if c.expires_at <= now]:
-            del self._peeked[h]
-
     async def load_code(self, client_id: str, code: str) -> AuthCode | None:
-        """Peek for the SDK's load -> PKCE check -> exchange flow. The store has no read-only peek, so the first call
-        consumes via take_code and caches the AuthCode (until exchange_code or its ttl); repeats return the cache."""
-        now = self._now()
-        self._reap_peeked(now)
-        h = token_lifecycle.hash_secret(code)
-        c = self._peeked.get(h)
-        if c is None:
-            take = await self._store.take_code(h, now)
-            if take.reused and take.code is not None:
-                await self._reuse(take.code.grant_id, take.code.client_id, "authorization_code", now)
-                return None
-            c = take.code
-            if c is None:
-                return None
-            self._peeked[h] = c
-        return c if _eq(c.client_id, client_id) else None
+        """Read-only peek (store.peek_code; multi-process safe). Only exchange_code consumes."""
+        c = await self._store.peek_code(token_lifecycle.hash_secret(code), self._now())
+        return c if c is not None and _eq(c.client_id, client_id) else None
 
     async def _issue(self, grant: Grant, now: datetime, scopes: Sequence[str]) -> tuple[IssuedTokens, TokenRecord, TokenRecord]:
         access, refresh = token_lifecycle.new_secret(), f"{grant.grant_id}.{token_lifecycle.new_secret()}"

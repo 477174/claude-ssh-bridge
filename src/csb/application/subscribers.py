@@ -189,9 +189,15 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(BridgeDisabled, cache.on_bridge)
     bus.subscribe(PanicTriggered, cache.on_bridge)
     bus.subscribe(BridgeEnabled, idle.on_enabled)  # type: ignore[arg-type]
-    for t in (OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
-              LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested):
-        bus.subscribe(t, bus.on_audit)
+    bus.subscribe(OAuthClientRegistered, bus.on_audit)
+    bus.subscribe(AuthorizationGranted, bus.on_audit)
+    bus.subscribe(TokenIssued, bus.on_audit)
+    bus.subscribe(TokenRefreshed, bus.on_audit)
+    bus.subscribe(TokenReuseDetected, bus.on_audit)
+    bus.subscribe(LoginFailed, bus.on_audit)
+    bus.subscribe(LoginLockedOut, bus.on_audit)
+    bus.subscribe(SessionRevoked, bus.on_audit)
+    bus.subscribe(ConsentRequested, bus.on_audit)
     bus.subscribe(OAuthClientRegistered, notify.on_oauth_client)  # type: ignore[arg-type]
     bus.subscribe(AuthorizationGranted, notify.on_authorization_granted)  # type: ignore[arg-type]
     bus.subscribe(LoginLockedOut, notify.on_login_lockout)  # type: ignore[arg-type]

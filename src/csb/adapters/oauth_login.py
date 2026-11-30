@@ -10,7 +10,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from csb.config.schema import OAUTH_LOGIN_PATH, OAUTH_SCOPE, Config
-from csb.errors import LoginLockedError, OAuthStoreError, TotpNotEnrolledError
+from csb.errors import OAuthStoreError, TotpNotEnrolledError
 from csb.ports import LoginResult, OAuthService
 
 WAIT_PATH = OAUTH_LOGIN_PATH + "/wait"
@@ -137,8 +137,6 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
     async def guarded(coro_fn) -> Response:  # type: ignore[no-untyped-def]
         try:
             return await coro_fn()
-        except LoginLockedError as exc:
-            return err(429, "Too many attempts. Try again later.", {"Retry-After": str(exc.details.get("retry_after_s") or 60)})
         except TotpNotEnrolledError:
             return err(503, "Not enrolled. Run `csb auth totp enroll` on the host.")
         except OAuthStoreError:

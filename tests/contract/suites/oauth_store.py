@@ -104,6 +104,16 @@ class OAuthStoreContract:
         second = await store.take_code(c.code_hash, T0)
         assert second.reused is True and second.code is not None and second.code.grant_id == "g1"
 
+    async def test_peek_code_readonly(self, store):
+        c = code(ttl=60)
+        await store.put_code(c)
+        assert await store.peek_code(c.code_hash, T0) == c
+        assert await store.peek_code(c.code_hash, T0) == c  # never consumes
+        assert await store.peek_code(h("nope"), T0) is None
+        assert await store.peek_code(c.code_hash, T0 + timedelta(seconds=60)) is None
+        assert (await store.take_code(c.code_hash, T0)).code == c
+        assert await store.peek_code(c.code_hash, T0) is None  # used
+
     async def test_take_code_unknown_and_expired(self, store):
         assert (await store.take_code(h("nope"), T0)).code is None
         await store.put_code(code(ttl=60))

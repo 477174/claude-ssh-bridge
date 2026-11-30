@@ -300,7 +300,7 @@ class AuthTxn:
     created_at: datetime
     expires_at: datetime
     consent: ConsentState
-    consent_code: str | None  # short human code shown on the page ("K7QM-2XPD"); None when consent not_required
+    consent_code: str | None  # short display code ("K7QM-2XPD"), plaintext by Amendment 5: ttl=txn ttl, set None when consent is approved; never logged/audited/notified; None when not_required
     totp_ok: bool = False  # TOTP accepted, waiting for CLI consent
 
 
@@ -442,6 +442,7 @@ class OAuthStore(Protocol):
     # codes
     async def put_code(self, code: AuthCode) -> None: ...
     async def take_code(self, code_hash: str, now: datetime) -> CodeTake: ...  # ATOMIC single-use; expired => code=None
+    async def peek_code(self, code_hash: str, now: datetime) -> AuthCode | None: ...  # read-only, never consumes; None if unknown/used/expired
     # grants & tokens
     async def put_grant(self, grant: Grant) -> None: ...
     async def get_grant(self, grant_id: str) -> Grant | None: ...
@@ -513,6 +514,7 @@ class OAuthService(Protocol):
     async def poll_login(self, txn_id: str, csrf: str) -> LoginResult: ...  # wait page refresh: redirect once consent approved
     async def approve_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # `csb consent <code>`; case-insensitive, ignores '-'; ConsentNotFoundError
     async def pending_consents(self) -> Sequence[AuthTxn]: ...
+    async def gc(self) -> int: ...  # expired txns/codes/tokens/grants, idle DCR clients
     # token endpoint
     async def load_code(self, client_id: str, code: str) -> AuthCode | None: ...  # read-only peek (SDK flow = load, PKCE check, then exchange); only exchange_code consumes
     async def exchange_code(self, client_id: str, code: str) -> IssuedTokens: ...  # take_code; reuse => revoke grant + TokenReuseDetected + invalid_grant

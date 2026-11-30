@@ -224,6 +224,12 @@ class SqliteOAuthStore:
             return CodeTake(code, False)
         return await self._w(f)
 
+    async def peek_code(self, code_hash: str, now: datetime) -> AuthCode | None:
+        def f(c: sqlite3.Connection) -> AuthCode | None:
+            r = c.execute("SELECT used, expires_at, data FROM codes WHERE code_hash=?", (code_hash,)).fetchone()
+            return None if r is None or r[0] or r[1] <= _ts(now) else _dec(AuthCode, r[2])
+        return await self._r(f)
+
     # ---------- grants & tokens ----------
     async def put_grant(self, grant: Grant) -> None:
         await self._w(lambda c: c.execute("INSERT OR REPLACE INTO grants VALUES(?,?,?,?,?)",

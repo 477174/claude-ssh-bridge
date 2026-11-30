@@ -16,7 +16,7 @@ from csb.errors import (
     TotpNotEnrolledError,
 )
 from csb.ports import ClientRegistrationRequest
-from tests.unit.application.test_oauth_world import CHALLENGE, CLAUDE_DOC, HOST, RESOURCE, auth_code, make_world
+from tests.unit.application.test_oauth_world import CHALLENGE, CLAUDE_DOC, HOST, RESOURCE, make_world
 
 
 def req(uris=(CLAUDE_REDIRECT_URI,), name="Claude"):
@@ -157,6 +157,19 @@ async def test_consent_pending_event_after_store_without_code():
     assert t.consent == "pending" and t.consent_code and len(seen[0]) == 1
     (e,) = w.events(ev.ConsentRequested)
     assert e.client_name == "Claude" and t.consent_code not in repr(e) and t.txn_id not in repr(e)
+
+
+async def test_consent_code_cleared_after_approval_and_absent_from_events():
+    from csb.application.common import event_payload
+    w = make_world()
+    t = await w.begin()
+    code = t.consent_code
+    assert (await w.store.get_txn(t.txn_id, w.clock.now())).consent_code == code
+    await w.svc.approve_consent(code, actor="t")
+    assert (await w.store.get_txn(t.txn_id, w.clock.now())).consent_code is None
+    assert await w.svc.pending_consents() == []
+    blob = repr([event_payload(e) for e in w.bus.published])
+    assert code not in blob and code.replace("-", "") not in blob
 
 
 async def test_consent_not_required_when_disabled_and_no_event():
@@ -364,7 +377,7 @@ async def test_exchange_after_grant_revoked_fails():
         await w.svc.exchange_code(c.client_id, code)
 
 
-async def test_load_code_peek_cache_then_exchange():
+async def test_load_code_peek_is_readonly_then_exchange():
     w = make_world()
     c, code = await w.full_login()
     ac = await w.svc.load_code(c.client_id, code)
@@ -383,9 +396,9 @@ async def test_load_code_unknown_and_expired():
     assert await w.svc.load_code(c.client_id, "zzz") is None
     await w.svc.load_code(c.client_id, code)
     w.clock.advance(61)
+    assert await w.svc.load_code(c.client_id, code) is None
     with pytest.raises(AccessDeniedError):
         await w.svc.exchange_code(c.client_id, code)
-    assert w.svc._peeked == {}
 
 
 async def test_access_token_expiry_and_resource_mismatch_and_garbage():
