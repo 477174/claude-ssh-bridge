@@ -14,6 +14,10 @@ from csb.ports import ApprovalDecision, ApprovalRequest, Clock
 # Set by the MCP tool wrapper for the duration of one tool call (ServerSession).
 CURRENT_SESSION: ContextVar[Any | None] = ContextVar("csb_mcp_session", default=None)
 
+# JSON-RPC id of that tool call: the elicitation is sent on the call's own response stream (not the standalone GET stream, which the
+# client may not have opened yet: a lost elicitation = approval_expired).
+CURRENT_REQUEST_ID: ContextVar[str | int | None] = ContextVar("csb_mcp_request_id", default=None)
+
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -64,7 +68,9 @@ class ElicitationChannel:
         remaining = (req.expires_at - self._clock.now()).total_seconds()
         if remaining <= 0:
             return self._decision(req, "expired")
-        task = asyncio.ensure_future(session.elicit_form(render_message(req), SCHEMA))
+        rid = CURRENT_REQUEST_ID.get()
+        kw: dict[str, Any] = {} if rid is None else {"related_request_id": rid}
+        task = asyncio.ensure_future(session.elicit_form(render_message(req), SCHEMA, **kw))
         self._tasks[req.approval_id] = task
         try:
             done, _ = await asyncio.wait({task}, timeout=remaining)
