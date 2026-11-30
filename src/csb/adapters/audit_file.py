@@ -147,7 +147,7 @@ class FileAuditSink:
     async def verify(self) -> AuditVerifyReport:
         lines = self._lines()
         recs: list[AuditRecord] = []
-        for i, ln in enumerate(lines, 1):
+        for ln in lines:
             try:
                 recs.append(_from_line(ln))
             except (ValueError, KeyError, TypeError):
