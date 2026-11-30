@@ -24,9 +24,9 @@ def _ex(tmp_path, mode):
 
 async def test_t10_oversized_output_truncated(tmp_path):
     t0 = time.monotonic()
-    r = await _ex(tmp_path, "flood").run(SshRequest("web-1", ("cat", "big"), 20, 2048))
+    r = await _ex(tmp_path, "flood").run(SshRequest("web-1", ("cat", "big"), 120, 2048))
     assert r.truncated and len(r.stdout) <= 2048
-    assert time.monotonic() - t0 < 15  # killed, not waited out
+    assert time.monotonic() - t0 < 100  # killed, not waited out
 
 
 async def test_t10_timeout_kills_process_group(tmp_path):

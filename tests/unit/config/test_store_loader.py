@@ -93,3 +93,17 @@ def test_state_default_missing_corrupt(tmp_path):
 def test_load_missing(tmp_path):
     with pytest.raises(ConfigError):
         load_config(tmp_path / "nope.toml")
+
+
+def test_state_dir_from_config_key_path(tmp_path, cfg, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    k = tmp_path / "data" / "csb" / "ssh" / "id_ed25519"
+    p = tmp_path / "c.toml"
+    st = TomlConfigStore(p)
+    st.save(cfg.model_copy(update={"ssh": cfg.ssh.model_copy(update={"key_path": str(k)})}))
+    assert st.state_dir() == tmp_path / "data" / "csb"
+
+
+def test_state_dir_xdg_when_default_or_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    assert TomlConfigStore(tmp_path / "none.toml").state_dir() == tmp_path / "xdg" / "csb"
