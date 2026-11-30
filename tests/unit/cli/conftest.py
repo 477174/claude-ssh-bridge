@@ -259,7 +259,8 @@ class FakeRuntime(Runtime):
 
 class Cli:
     def __init__(self, rt: FakeRuntime) -> None:
-        self.rt, self.runner = rt, CliRunner()
+        self.rt = self.svc = rt
+        self.runner = CliRunner()
 
     def __call__(self, *args: str, input: str | None = None) -> Any:
         return self.runner.invoke(app, list(args), obj=self.rt, input=input)

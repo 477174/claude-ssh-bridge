@@ -37,7 +37,7 @@ async def jwt_selftest(cfg: Config) -> str:
 
     def verify(tok: str, aud: str) -> dict[str, Any]:
         signing = jwks[KID].key
-        return jwt.decode(tok, signing, algorithms=[alg], audience=aud, issuer=iss, leeway=a.leeway_s)  # type: ignore[no-any-return]
+        return jwt.decode(tok, signing, algorithms=[alg], audience=aud, issuer=iss, leeway=a.leeway_s)
 
     if verify(token, a.audience)[a.identity_claim] != a.allowed_emails[0]:
         raise SelfTestError("valid token verified with wrong identity")

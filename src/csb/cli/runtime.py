@@ -76,7 +76,8 @@ def real_runtime() -> Runtime:
         return TomlConfigStore(p or c.default_config_path())
 
     async def egress(app: Any, alias: str) -> str | None:
-        return await app.egress(alias, app.cfg.aliases[alias])
+        res: str | None = await app.egress(alias, app.cfg.aliases[alias])
+        return res
 
     async def serve(path: Path | None, start_enabled: bool, allowed_uids: Collection[int] | None) -> None:
         await c.serve(path, start_enabled=start_enabled, allowed_uids=allowed_uids)

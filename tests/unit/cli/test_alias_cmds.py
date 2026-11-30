@@ -45,7 +45,7 @@ def test_add_declined_does_not_pin(cli, svc):
 
 
 def test_add_eof_on_confirm_is_user_abort(cli, svc):
-    assert cli("alias", "add", "new-1", input="").exit_code == 130
+    assert cli("alias", "add", "new-1", "--host", "h", "--user", "u", input="").exit_code == 130
 
 
 def test_add_yes_fingerprint_non_interactive(cli, svc):

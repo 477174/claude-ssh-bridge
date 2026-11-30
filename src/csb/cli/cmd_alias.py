@@ -1,8 +1,8 @@
 """csb alias add|remove|list|test."""
 from __future__ import annotations
 
-from pathlib import Path
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer

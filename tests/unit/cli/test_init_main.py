@@ -44,7 +44,7 @@ def test_init_force_overwrites(cli, svc):
 def test_init_interactive_prompts(tmp_path):
     c = fresh(tmp_path)
     answers = "\n".join(["oidc_jwt", "me@example.com", "aud1", "https://idp.example.com/",
-                         "https://idp.example.com/jwks.json", "none", "csb.example.com", "8765"]) + "\n"
+                         "https://idp.example.com/jwks.json", "none", "csb.example.com", "8765", "n"]) + "\n"  # last: decline service user
     r = c("init", input=answers)
     assert r.exit_code == 0, r.output
     assert c.svc.store_obj.load().tunnel.hostname == "csb.example.com"

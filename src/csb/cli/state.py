@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Coroutine, Iterator, Sequence
+from collections.abc import Awaitable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,8 +55,10 @@ class State:
             self._app = self.rt.build(self.config, confirm=confirm)
         return self._app
 
-    def run(self, coro: Coroutine[Any, Any, T]) -> T:
-        return asyncio.run(coro)
+    def run(self, coro: Awaitable[T]) -> T:
+        async def _await() -> T:
+            return await coro
+        return asyncio.run(_await())
 
     # ---- output ----
     def out(self, data: Any, text: str | None = None) -> None:
@@ -97,7 +99,7 @@ class State:
             yield
         except CsbError as e:
             raise self.fail(e) from None
-        except click.exceptions.Abort:
+        except (typer.Abort, click.exceptions.Abort, EOFError, KeyboardInterrupt):
             raise self.fail(UserAbortError("aborted")) from None
 
 

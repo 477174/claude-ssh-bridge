@@ -6,8 +6,19 @@ from typing import Annotated
 
 import typer
 
-from csb.cli import (cmd_alias, cmd_approval, cmd_bridge, cmd_config, cmd_connector, cmd_doctor, cmd_init,
-                     cmd_key, cmd_service, cmd_target, cmd_tunnel)
+from csb.cli import (
+    cmd_alias,
+    cmd_approval,
+    cmd_bridge,
+    cmd_config,
+    cmd_connector,
+    cmd_doctor,
+    cmd_init,
+    cmd_key,
+    cmd_service,
+    cmd_target,
+    cmd_tunnel,
+)
 from csb.cli.state import State
 
 app = typer.Typer(name="csb", no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False,
