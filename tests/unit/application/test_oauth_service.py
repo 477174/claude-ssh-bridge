@@ -114,7 +114,9 @@ async def test_begin_binds_canonical_resource_and_default_scope():
     assert t.resource == RESOURCE == w.svc.canonical_resource() and t.scopes == ("csb",)
     assert w.svc.issuer() == f"https://{HOST}"
     assert await w.svc.get_login(t.txn_id) == t
-    assert (await w.begin(resource=RESOURCE + "/")).resource == RESOURCE
+    assert (await w.begin(resource=RESOURCE.upper().replace("HTTPS", "https", 1).replace("MCP", "mcp"))).resource == RESOURCE  # host case / default port equivalent
+    with pytest.raises(ClientRegistrationError, match="resource"):
+        await w.begin(resource=RESOURCE + "/")  # exact path: /mcp/ is a different resource
 
 
 @pytest.mark.parametrize("kw", [

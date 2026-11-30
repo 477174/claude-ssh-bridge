@@ -183,8 +183,36 @@ class _RequireS256:
         await self._inner(scope, replay, send)
 
 
+class _PublicClientRevoke:
+    """The SDK's RevocationRequest declares `client_secret: str | None` WITHOUT a default, so a public client (RFC 7009: no secret) gets 400
+    "client_secret: Field required". All our clients are public: add an empty client_secret when the form omits it (the empty value is ignored
+    because no registered client has a secret)."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        request = Request(scope, receive)
+        body = await request.body() if request.method == "POST" else b""
+        if request.method == "POST" and "client_secret" not in dict(parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True)):
+            body += (b"&" if body else b"") + b"client_secret="
+        sent = False
+
+        async def replay() -> Any:
+            nonlocal sent
+            if sent:
+                return {"type": "http.disconnect"}
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await self._inner(scope, replay, send)
+
+
 def _require_s256(route: Route) -> Route:
     return Route(route.path, endpoint=_RequireS256(route.endpoint), methods=sorted(route.methods or ()))
+
+
+def _public_revoke(route: Route) -> Route:
+    return Route(route.path, endpoint=_PublicClientRevoke(route.endpoint), methods=sorted(route.methods or ()))
 
 
 def build_oauth_routes(service: OAuthService, cfg: Config) -> list[Route]:
@@ -197,7 +225,7 @@ def build_oauth_routes(service: OAuthService, cfg: Config) -> list[Route]:
         provider, AnyHttpUrl(issuer),
         client_registration_options=ClientRegistrationOptions(enabled=b.allow_dcr, valid_scopes=[OAUTH_SCOPE], default_scopes=[OAUTH_SCOPE]),
         revocation_options=RevocationOptions(enabled=True))
-    routes = [_require_s256(r) if r.path == OAUTH_AUTHORIZE_PATH else r
+    routes = [_require_s256(r) if r.path == OAUTH_AUTHORIZE_PATH else _public_revoke(r) if r.path == OAUTH_REVOKE_PATH else r
               for r in sdk if r.path != OAUTH_AS_METADATA_PATH]  # SDK metadata hardcodes client_secret_* auth methods
     as_meta: dict[str, Any] = {
         "issuer": issuer, "authorization_endpoint": issuer + OAUTH_AUTHORIZE_PATH, "token_endpoint": issuer + OAUTH_TOKEN_PATH,
