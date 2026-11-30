@@ -1,0 +1,6 @@
+# WP3 contract requests
+1. `AliasCfg.allow_any_source: bool = False` (user decision: `from=` required by default; per-target opt-out with warning). Until added, `OpenSshTargetInstaller(allow_any_source=<alias names>)` is fed by composition from wherever the flag lands. Also generators.authorized_keys must emit `from="<cidrs>"` when `egress_cidrs` set.
+2. Gate wire format cannot represent empty args (`""` vanishes in hex word-splitting). Executor rejects empty argv items with `SshError`. Gate (WP2) should keep ping = `csb-gate v1` (no args); `SshExecutor.probe` docstring says `--ping`, adapter sends `csb-gate v1`.
+3. `TargetInstaller` port has no confirm/dry-run hook: adapter takes `confirm: Callable[[str], Awaitable[bool]]` in ctor (required) and exposes `plan(...)` for `--dry-run`. Composition/CLI (WP8/WP5) must supply it.
+4. Installer expects ssh_config fragment (WP2) to define `Host <alias>` blocks; executor passes alias as destination with `-F <fragment>`. `executor.scan_host_key` needs the alias already in the `aliases` mapping (`alias add` must insert it before scanning).
+5. `tests/contract/_fake_ssh.py` is a WP3 helper; WP9 contract suites for SshExecutor may reuse it. Integration test uses a minimal inline gate (not WP2's).

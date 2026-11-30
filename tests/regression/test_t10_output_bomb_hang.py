@@ -1,0 +1,45 @@
+"""T10: output cap + timeout kills the whole process group."""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+
+import pytest
+
+from csb.adapters.ssh_openssh import OpenSshExecutor
+from csb.config.schema import AliasCfg, SshCfg
+from csb.errors import SshTimeoutError
+from csb.ports import SshRequest
+from tests.contract._fake_ssh import make_fake_ssh, set_mode
+
+A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint="SHA256:abc")
+
+
+def _ex(tmp_path):
+    return OpenSshExecutor(SshCfg(ssh_bin=str(make_fake_ssh(tmp_path))), {"web-1": A}, tmp_path / "c")
+
+
+async def test_t10_oversized_output_truncated(tmp_path):
+    set_mode(tmp_path, "flood")
+    t0 = time.monotonic()
+    r = await _ex(tmp_path).run(SshRequest("web-1", ("cat", "big"), 20, 2048))
+    assert r.truncated and len(r.stdout) <= 2048
+    assert time.monotonic() - t0 < 15  # killed, not waited out
+
+
+async def test_t10_timeout_kills_process_group(tmp_path):
+    set_mode(tmp_path, "hang")
+    with pytest.raises(SshTimeoutError):
+        await _ex(tmp_path).run(SshRequest("web-1", ("sleep", "300"), 1, 1024))
+    pid = int((tmp_path / "child.pid").read_text())
+    for _ in range(30):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        # zombie reaped by init may take a moment
+        await asyncio.sleep(0.1)
+    # still visible: accept only if zombie
+    state = open(f"/proc/{pid}/stat").read().split()[2] if os.path.exists(f"/proc/{pid}/stat") else "Z"
+    assert state == "Z"
