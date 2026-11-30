@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import ipaddress
 import os
 import shutil
 import signal
-import socket
+import platform
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Collection
@@ -27,6 +26,7 @@ from csb.adapters.approval_oob import CliApprovalChannel, Ops, approval_ops
 from csb.adapters.audit_file import FileAuditSink
 from csb.adapters.clock import SystemClock
 from csb.adapters.cloudflared import CloudflaredController
+from csb.adapters.egress_ip import EgressIp
 from csb.adapters.control_socket import ControlSocketServer, control_request
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.mcp_server import McpServer, build_app
@@ -51,8 +51,6 @@ from csb.ports import (
     ServiceUserManager, SshConfigResolver, SshExecutor, TunnelController,
 )
 
-EGRESS_CACHE_S = 60.0
-EGRESS_ECHO_TIMEOUT_S = 5.0
 CONTROL_SOCKET_NAME = "control.sock"
 KEY_REVOKED_SUFFIX = ".revoked"
 SERVICE_NAME = "csb"
@@ -171,35 +169,6 @@ def split_channels(cfg: Config) -> tuple[list[str], list[str]]:
 
 
 # ---------------- helpers ----------------
-class EgressIp:
-    """Current public egress IP from `[bridge] egress_check_url` (https GET, plain-text IP), cached. Fail closed: any problem,
-    an empty URL or a non-IP body => None (callers refuse aliases with from= restrictions, reason "unknown")."""
-
-    def __init__(self, clock: Clock, url: str) -> None:
-        self._clock, self._url = clock, url
-        self._cache: tuple[float, str | None] | None = None
-
-    async def __call__(self, alias: str, a: AliasCfg) -> str | None:
-        now = self._clock.monotonic()
-        if self._cache is not None and now - self._cache[0] < EGRESS_CACHE_S:
-            return self._cache[1]
-        ip = await self._resolve(self._url)
-        self._cache = (now, ip)
-        return ip
-
-    @staticmethod
-    async def _resolve(url: str) -> str | None:
-        if not url:
-            return None
-        try:
-            async with httpx.AsyncClient(timeout=EGRESS_ECHO_TIMEOUT_S, follow_redirects=False) as c:
-                r = await c.get(url)
-            r.raise_for_status()
-            return str(ipaddress.ip_address(r.text.strip()))
-        except (OSError, httpx.HTTPError, ValueError):
-            return None
-
-
 class FileKeyStore:
     """Bridge ed25519 key on disk (0600). Pure-python (cryptography), no subprocess."""
 
@@ -217,7 +186,7 @@ class FileKeyStore:
         k = Ed25519PrivateKey.generate()
         priv.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         pem = k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.NoEncryption())
-        line = k.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode() + f" csb-bridge@{socket.gethostname()}"
+        line = k.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode() + f" csb-bridge@{platform.node()}"
         for path, data, mode in ((priv, pem, 0o600), (pub, (line + "\n").encode(), 0o644)):
             path.unlink(missing_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
