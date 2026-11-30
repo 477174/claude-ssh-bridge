@@ -34,8 +34,8 @@ def test_locks_at_cap_then_doubles_and_caps():
 
 def test_failures_outside_window_dropped():
     st_, _ = fail(s(), 0)
-    st_, _ = fail(st_, 50)
-    st_, nl = fail(st_, 150)  # t=0 expired
+    st_, _ = fail(st_, 60)
+    st_, nl = fail(st_, 150)  # t=0 expired (age 150 > window 100); age exactly == window is also outside
     assert not nl and len(st_.failures) == 2
 
 

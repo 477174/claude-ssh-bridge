@@ -21,7 +21,7 @@ OAUTH_EVENTS = [
     ev.TokenIssued(at=AT, grant_id="g1", client_id="cid", access_expires_at=AT + timedelta(hours=1)),
     ev.TokenRefreshed(at=AT, grant_id="g1", client_id="cid", access_expires_at=AT + timedelta(hours=1)),
     ev.TokenReuseDetected(at=AT, grant_id="g1", client_id="cid", token_kind="refresh_token"),
-    ev.LoginFailed(at=AT, client_id="cid", reason="invalid_code", remote_addr="1.2.3.4"),
+    ev.LoginFailed(at=AT, client_id="cid", reason="invalid_code", remote_addr="203.0.113.4"),
     ev.LoginLockedOut(at=AT, scope="client", client_id="cid", locked_until=AT + timedelta(minutes=1), level=1),
     ev.SessionRevoked(at=AT, grant_id=None, client_id=None, count=2, reason="panic"),
     ev.ConsentRequested(at=AT, consent_request_id="rq", client_name="Claude", created_at=AT, expires_at=AT + timedelta(minutes=5)),
@@ -32,7 +32,7 @@ OAUTH_EVENTS = [
 def test_samples_cover_every_oauth_event():
     oauth = {t for t in ev.ALL_EVENTS if t.__name__ in {"OAuthClientRegistered", "AuthorizationGranted", "TokenIssued", "TokenRefreshed",
                                                        "TokenReuseDetected", "LoginFailed", "LoginLockedOut", "SessionRevoked", "ConsentRequested", "ConsentDenied"}}
-    assert {type(e) for e in OAUTH_EVENTS} == oauth and len(oauth) == 9
+    assert {type(e) for e in OAUTH_EVENTS} == oauth and len(oauth) == 10
 
 
 @pytest.mark.parametrize("event", OAUTH_EVENTS, ids=lambda e: type(e).__name__)

@@ -57,7 +57,7 @@ def test_refresh_decision(name, t, g, out):
 
 def test_zero_grace_is_strict():
     assert tl.refresh_decision(used(1), grant(), N, 0) == "reuse"
-    assert tl.refresh_decision(tok(status="used", used_at=N), grant(), N, 0) == "reuse_in_grace"  # same instant: documented edge
+    assert tl.refresh_decision(tok(status="used", used_at=N), grant(), N, 0) == "reuse"  # same instant: grace 0 means NO grace
 
 
 A = lambda **k: tok(kind="access", **k)

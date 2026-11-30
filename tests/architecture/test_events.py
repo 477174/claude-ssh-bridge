@@ -4,7 +4,7 @@ from tests.architecture import _scan as s
 EV = "from dataclasses import dataclass\nclass A: pass\nclass B: pass\nALL_EVENTS = (A, B)\n"
 
 
-def test_all_events_parsed(src): assert len(s.declared_events(src)) == 25
+def test_all_events_parsed(src): assert len(s.declared_events(src)) == 26
 
 
 def test_every_event_has_producer_and_consumer(src): assert s.event_violations(src) == []

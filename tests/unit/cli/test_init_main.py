@@ -22,11 +22,13 @@ def test_init_non_interactive_writes_config_key_and_artefacts(tmp_path):
 
 def test_init_non_interactive_missing_required(tmp_path):
     code, out = fresh(tmp_path).js("init", "--non-interactive")
-    assert code == 2 and "email" in out["error"]["message"]
+    assert code == 2 and "hostname" in out["error"]["message"]
+    code, out = fresh(tmp_path).js("init", "--non-interactive", "--auth-provider", "oidc_jwt", "--hostname", "csb.example.com")
+    assert code == 2
 
 
 def test_init_cloudflare_access_needs_team_domain(tmp_path):
-    code, out = fresh(tmp_path).js("init", "--non-interactive", "--audience", "a", "--email", "me@example.com",
+    code, out = fresh(tmp_path).js("init", "--non-interactive", "--auth-provider", "cloudflare_access", "--audience", "a", "--email", "me@example.com",
                                    "--hostname", "csb.example.com", "--tunnel-name", "t")
     assert code == 2 and "team-domain" in out["error"]["message"]
 

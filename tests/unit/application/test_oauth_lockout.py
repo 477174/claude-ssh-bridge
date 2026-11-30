@@ -72,7 +72,7 @@ async def test_lock_is_per_client_but_global_blocks_everyone():
     assert (await fail_n(w, t2, 1))[0].status == "invalid_code"  # c2 still evaluated
     await fail_n(w, t3, 1)  # 4th global failure
     scopes = sorted(e.scope for e in w.events(ev.LoginLockedOut))
-    assert scopes == ["client", "global"]
+    assert scopes == ["client", "client", "global"]  # c1 + c2 client locks, then the 4th global failure
     assert (await w.login(t3, w.code())).status == "locked"  # global lock blocks a valid code for any client
 
 

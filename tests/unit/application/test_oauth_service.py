@@ -304,8 +304,8 @@ async def test_login_bad_csrf_expired_unknown():
     t = await w.begin()
     r = await w.svc.submit_login(txn_id=t.txn_id, csrf="nope", code=w.code(), remote_addr=None)
     assert r.status == "bad_csrf" and w.events(ev.LoginFailed)[-1].reason == "bad_csrf"
-    assert (await w.svc.submit_login(txn_id="ghost", csrf="x", code="123456", remote_addr="1.2.3.4")).status == "expired"
-    assert w.events(ev.LoginFailed)[-1].reason == "expired" and w.events(ev.LoginFailed)[-1].remote_addr == "1.2.3.4"
+    assert (await w.svc.submit_login(txn_id="ghost", csrf="x", code="123456", remote_addr="203.0.113.4")).status == "expired"
+    assert w.events(ev.LoginFailed)[-1].reason == "expired" and w.events(ev.LoginFailed)[-1].remote_addr == "203.0.113.4"
     w.clock.advance(w.cfg.auth.builtin.login_ttl_s + 1)
     assert (await w.login(t)).status == "expired"
     assert (await w.svc.poll_login(t.txn_id, t.csrf)).status == "expired"
@@ -392,8 +392,11 @@ async def test_load_code_peek_is_readonly_then_exchange():
     assert await w.svc.load_code("other", code) is None
     assert not w.events(ev.TokenReuseDetected)
     await w.svc.exchange_code(c.client_id, code)
-    assert await w.svc.load_code(c.client_id, code) is None
-    assert w.events(ev.TokenReuseDetected)  # replay after exchange
+    assert await w.svc.load_code(c.client_id, code) is None  # peek never reports reuse
+    assert not w.events(ev.TokenReuseDetected)
+    with pytest.raises(AccessDeniedError):
+        await w.svc.exchange_code(c.client_id, code)
+    assert w.events(ev.TokenReuseDetected)  # replay via exchange revokes
 
 
 async def test_load_code_unknown_and_expired():
@@ -612,6 +615,7 @@ async def test_deny_consent_clears_code_redirects_access_denied_and_audits():
     r = await w.svc.poll_login(t.txn_id, t.csrf)
     q = parse_qs(urlsplit(r.redirect_url).query)
     assert r.status == "denied" and q["error"] == ["access_denied"] and q["state"] == ["st"] and "code" not in q
+    w.clock.advance(30)
     assert (await w.login(t)).status == "denied"
     assert not w.events(ev.AuthorizationGranted)
     (e,) = w.events(ev.ConsentDenied)

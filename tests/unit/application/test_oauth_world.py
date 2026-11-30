@@ -70,6 +70,7 @@ class W:
         txn = await self.begin(c)
         if txn.consent == "pending":
             await self.svc.approve_consent(txn.consent_code or "", actor="t")
+        self.clock.advance(30)  # each login needs its own TOTP step (replay protection)
         r = await self.login(txn)
         assert r.status == "redirect", r
         return c, auth_code(r)

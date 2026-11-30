@@ -41,6 +41,12 @@ class FakeOAuth:
         self.calls.append(("consent", code))
         return self.txns[0]
 
+    async def deny_consent(self, code: str, *, actor: str) -> AuthTxn:
+        if code.replace("-", "").upper() != "K7QM2XPD":
+            raise ConsentNotFoundError("unknown")
+        self.calls.append(("deny", code))
+        return self.txns[0]
+
     async def totp_enrol(self, *, reset: bool, actor: str) -> TotpEnrolment:
         if self.confirmed and not reset:
             raise ConfigError("already confirmed; use reset")
@@ -57,18 +63,42 @@ class FakeOAuth:
 
 
 def wire(rt: Any) -> FakeOAuth:
+    """Dispatches the OAuth control ops (same names/shapes as composition.oauth_ops) to FakeOAuth."""
     o = FakeOAuth()
     rt.oauth_service = lambda _cfg=None: o
     orig = rt.run_op
 
+    def iso(d: Any) -> str | None:
+        return d.isoformat() if d else None
+
     async def run_op(app_: Any, op: str, args: Any = None) -> Any:
-        if op == "totp_show":
-            if o.confirmed or not o.enrolled:
-                raise ConfigError("not available")
-            return {"secret_b32": SECRET, "otpauth_uri": URI}
-        if op == "consent":
-            o.calls.append(("deny", args["code"]))
-            return {}
+        a = args or {}
+        match op:
+            case "consent":
+                return {"client_id": (await o.approve_consent(str(a.get("code", "")), actor="t")).client_id}
+            case "consent_deny":
+                return {"client_id": (await o.deny_consent(str(a.get("code", "")), actor="t")).client_id}
+            case "consents":
+                return [{"client_id": t.client_id, "client_name": "Claude", "redirect_host": "claude.ai", "created_at": iso(t.created_at),
+                         "expires_at": iso(t.expires_at), "code": t.consent_code} for t in await o.pending_consents()]
+            case "sessions":
+                return [{"grant_id": v.grant.grant_id, "client_id": v.grant.client_id, "client_name": v.client_name, "client_kind": v.client_kind,
+                         "created_at": iso(v.grant.created_at), "expires_at": iso(v.grant.expires_at),
+                         "last_used_at": iso(v.grant.last_used_at), "revoked_at": iso(v.grant.revoked_at)} for v in await o.list_sessions()]
+            case "revoke":
+                return {"revoked": await o.revoke(str(a.get("target", "")), actor="t")}
+            case "unlock":
+                await o.unlock()
+                return {"unlocked": True}
+            case "totp_enroll" | "totp_reset":
+                e = await o.totp_enrol(reset=op == "totp_reset" or bool(a.get("reset")), actor="t")
+                return {"secret_b32": e.secret_b32, "otpauth_uri": e.otpauth_uri}
+            case "totp_confirm":
+                return {"confirmed": await o.totp_confirm(str(a.get("code", "")))}
+            case "totp_show_uri":
+                if o.confirmed or not o.enrolled:
+                    raise ConfigError("not available")
+                return {"secret_b32": SECRET, "otpauth_uri": URI}
         return await orig(app_, op, args)
     rt.run_op = run_op
     return o

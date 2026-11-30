@@ -32,7 +32,7 @@ def refresh_decision(token: Any | None, grant: Any | None, now: datetime, grace_
     if now >= grant.expires_at or now >= token.expires_at:
         return "expired"
     if token.status == "used":
-        if token.used_at is not None and now - token.used_at <= timedelta(seconds=grace_s):
+        if grace_s > 0 and token.used_at is not None and now - token.used_at <= timedelta(seconds=grace_s):
             return "reuse_in_grace"
         return "reuse"
     return "ok"

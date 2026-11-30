@@ -72,7 +72,7 @@ def register(app: typer.Typer) -> None:
                                  for t in items) or "no pending consents"
                 st.out(rows, text)
                 return
-            if deny:  # needs control op `consent_deny` (not in WP5 API yet): never fall back to `consent` (that approves)
+            if deny:  # control op `consent_deny`; never fall back to `consent` (that approves)
                 op(st, "consent_deny", {"code": code})
                 st.out({"denied": True}, "denied")
                 return

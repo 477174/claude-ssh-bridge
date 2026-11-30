@@ -35,7 +35,7 @@ def test_good_auth_ok():
     {"team_domain": "x.cloudflareaccess.com/p"}, {"team_domain": "My_Team.cloudflareaccess.com"},
 ])
 def test_placeholder_auth_rejected(kw):
-    with pytest.raises(ConfigError):
+    with pytest.raises((ConfigError, ValueError)):  # empty audience is already rejected by AuthCfg (pydantic ValueError)
         validate_config(_auth(**kw))
 
 
