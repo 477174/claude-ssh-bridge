@@ -28,9 +28,10 @@ services:
   fake-access:
     build: { context: .., dockerfile: docker/csb/Dockerfile }
     command: ["python", "/app/docker/fake-access/app.py"]
+    volumes: [ "shared:/shared" ]
     networks: { e2e: { ipv4_address: 198.51.100.30 } }
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      test: ["CMD", "python", "-c", "import ssl, urllib.request as u; c = ssl.create_default_context(cafile='/shared/ca.pem'); u.urlopen('https://fake-access:8080/health', timeout=2, context=c)"]
       interval: 2s
       retries: 30
 
@@ -53,4 +54,7 @@ services:
     network_mode: "service:csb"   # bridge listens on 127.0.0.1 only: share its network namespace
     depends_on:
       csb: { condition: service_healthy }
-    volumes: [ "data:/data" ]
+    environment:
+      SSL_CERT_FILE: /shared/ca.pem
+      CSB_IDP: https://fake-access:8080
+    volumes: [ "data:/data", "shared:/shared:ro" ]

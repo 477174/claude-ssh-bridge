@@ -14,8 +14,8 @@ service_user = "csb"
 
 [auth]
 provider = "oidc_jwt"
-issuer = "http://fake-access:8080/"
-jwks_url = "http://fake-access:8080/jwks.json"
+issuer = "https://fake-access:8080/"
+jwks_url = "https://fake-access:8080/jwks.json"
 audience = "csb-e2e-aud"
 allowed_emails = ["me@example.com"]
 leeway_s = 0
@@ -42,7 +42,7 @@ ttl_s = 10
 [audit]
 path = "/data/state/csb/audit.jsonl"
 
-# egress matches the compose network address of the bridge container; `from=` required, mismatch refused.
+# egress matches the compose network address of the bridge container; `from=` required, mismatch refused per alias at call time (server keeps serving).
 [aliases.web-1]
 host = "sshd-target"
 user = "deploy"
