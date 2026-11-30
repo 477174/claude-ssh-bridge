@@ -17,12 +17,16 @@ from csb.config.schema import Config
 from csb.errors import ConfigError, DoctorFailedError, InsecurePermissionsError
 
 
+def _is_root() -> bool:
+    return os.geteuid() == 0
+
+
 def _perm_problems(st: State, cfg: Config) -> list[str]:
     out: list[str] = []
     for fn in (lambda: check_config_perms(st.svc.store.path()), lambda: check_secret_perms(cfg)):
         try:
             fn()
-        except InsecurePermissionsError as e:
+        except (InsecurePermissionsError, OSError) as e:
             out.append(str(e))
     return out
 
@@ -47,7 +51,7 @@ def build_env(st: State, cfg: Config, prod: bool) -> DoctorEnv:
         perm_problems=lambda: _perm_problems(st, cfg), drift=lambda: drift_list(st, cfg),
         hostkey_problems=lambda: _hostkey_problems(cfg), path_exists=lambda p: expand(p).exists(),
         socket_present=lambda: svc.control_socket_path().exists(), public_url=connector.url(cfg),
-        running_as_root=os.geteuid() == 0, prod=prod)
+        running_as_root=_is_root(), prod=prod)
 
 
 def _render(st: State, checks: list[Check], strict: bool) -> None:

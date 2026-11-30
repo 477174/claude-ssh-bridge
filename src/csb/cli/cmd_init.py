@@ -9,7 +9,7 @@ from csb.cli.cmd_alias import build_alias, pin_alias
 from csb.cli.helpers import apply_artefacts
 from csb.cli.state import S
 from csb.config.loader import expand
-from csb.config.schema import DEFAULT_PORT, AuthCfg, Config, ServerCfg, TunnelCfg
+from csb.config.schema import DEFAULT_PORT, AuditCfg, AuthCfg, Config, ServerCfg, SshCfg, TunnelCfg
 from csb.errors import ConfigError, CsbError
 
 
@@ -68,9 +68,12 @@ def register(app: typer.Typer) -> None:
             if tp == "cloudflare":
                 tname = _need(tunnel_name, "tunnel-name", "Tunnel name", inter)
             prt = port or (int(typer.prompt("Local port", default=DEFAULT_PORT)) if inter else DEFAULT_PORT)
+            sdir = store.state_dir()  # artefacts/key/audit live under the state dir of the chosen config
             try:
                 cfg = Config(
                     server=ServerCfg(port=prt),
+                    ssh=SshCfg(key_path=str(sdir / "ssh" / "id_ed25519"), known_hosts_path=str(sdir / "ssh" / "known_hosts")),
+                    audit=AuditCfg(path=str(sdir / "audit.jsonl")),
                     auth=AuthCfg(provider=ap, allowed_emails=tuple(emails), audience=aud, team_domain=td,
                                  issuer=iss, jwks_url=jw),
                     tunnel=TunnelCfg(provider=tp, hostname=host, name=tname))
