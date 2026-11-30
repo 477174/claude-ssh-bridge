@@ -1,0 +1,78 @@
+"""ConfigStore implementation: TOML SSOT + state.json, atomic writes."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import tomli_w
+
+from csb.config.loader import expand, load_config, validate_semantics
+from csb.config.schema import Config
+from csb.errors import ConfigError
+
+STATE_FILE = "state.json"
+DEFAULT_STATE: dict[str, Any] = {"enabled": False, "panic_locked": False}
+
+
+def atomic_write(path: Path, data: str, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+class TomlConfigStore:
+    def __init__(self, path: Path, state_dir: Path | None = None, *,
+                 file_mode: int = 0o600, check_perms: bool = True) -> None:
+        self._path = path
+        self._state_dir = state_dir or expand(Config.model_fields["ssh"].default.key_path).parent.parent
+        self._mode = file_mode
+        self._check = check_perms
+
+    def path(self) -> Path:
+        return self._path
+
+    def state_dir(self) -> Path:
+        return self._state_dir
+
+    def load(self) -> Config:
+        return load_config(self._path, check_perms=self._check)
+
+    def save(self, cfg: Config) -> None:
+        validate_semantics(cfg)
+        data = tomli_w.dumps(cfg.model_dump(mode="json", exclude_none=True))
+        atomic_write(self._path, data, self._mode)
+
+    def read_state(self) -> Mapping[str, Any]:
+        p = self._state_dir / STATE_FILE
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("state not an object")
+        except FileNotFoundError:
+            return dict(DEFAULT_STATE)
+        except (OSError, ValueError):  # unreadable => disabled + locked-down (S17)
+            return {**DEFAULT_STATE, "unreadable": True}
+        return {**DEFAULT_STATE, **raw}
+
+    def write_state(self, state: Mapping[str, Any]) -> None:
+        try:
+            data = json.dumps(dict(state), sort_keys=True, indent=2)
+        except TypeError as e:
+            raise ConfigError(f"state not serialisable: {e}") from e
+        atomic_write(self._state_dir / STATE_FILE, data, 0o600)
