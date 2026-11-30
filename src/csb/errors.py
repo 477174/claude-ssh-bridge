@@ -1,0 +1,37 @@
+"""Frozen error taxonomy. Every error has a stable `code` (used in JSON/CLI/audit) and exit code."""
+from __future__ import annotations
+
+
+class CsbError(Exception):
+    code: str = "internal"
+    exit_code: int = 1
+
+    def __init__(self, message: str = "", **details: object) -> None:
+        super().__init__(message or self.code)
+        self.details = details
+
+
+class ConfigError(CsbError): code = "config_invalid"; exit_code = 2
+class InsecurePermissionsError(ConfigError): code = "insecure_permissions"; exit_code = 2
+class ConfigDriftError(ConfigError): code = "config_drift"; exit_code = 2
+class AliasNotAllowedError(CsbError): code = "alias_not_allowed"; exit_code = 10
+class PolicyDeniedError(CsbError): code = "policy_denied"; exit_code = 11
+class RateLimitedError(CsbError): code = "rate_limited"; exit_code = 12
+class BridgeDisabledError(CsbError): code = "bridge_disabled"; exit_code = 13
+class PanicLockedError(BridgeDisabledError): code = "panic_locked"; exit_code = 13
+class AccessDeniedError(CsbError): code = "access_denied"; exit_code = 14
+class InvalidTokenError(AccessDeniedError): code = "invalid_token"; exit_code = 14
+class ApprovalDeniedError(CsbError): code = "approval_denied"; exit_code = 15
+class ApprovalExpiredError(CsbError): code = "approval_expired"; exit_code = 15
+class ApprovalReplayError(CsbError): code = "approval_replay"; exit_code = 15
+class ApprovalNotFoundError(CsbError): code = "approval_not_found"; exit_code = 15
+class SshError(CsbError): code = "ssh_error"; exit_code = 20
+class SshTimeoutError(SshError): code = "ssh_timeout"; exit_code = 21
+class HostKeyMismatchError(SshError): code = "host_key_mismatch"; exit_code = 22
+class OutputTooLargeError(SshError): code = "output_too_large"; exit_code = 23
+class TunnelError(CsbError): code = "tunnel_error"; exit_code = 30
+class CloudflareApiError(CsbError): code = "cloudflare_api_error"; exit_code = 31
+class TargetInstallError(CsbError): code = "target_install_error"; exit_code = 40
+class AuditTamperedError(CsbError): code = "audit_tampered"; exit_code = 50
+class DoctorFailedError(CsbError): code = "doctor_failed"; exit_code = 60
+class UserAbortError(CsbError): code = "user_abort"; exit_code = 130
