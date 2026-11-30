@@ -8,8 +8,9 @@ from csb.config.schema import AliasCfg, SshCfg
 from csb.errors import AliasNotAllowedError, HostKeyMismatchError, SshError, SshTimeoutError
 from csb.ports import SshExecutor, SshRequest
 from tests.contract._fake_ssh import calls, make_fake_ssh, set_mode
+from tests.fakes.samples import HOST_FP, HOST_KEY
 
-ALIAS = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint="SHA256:abc")
+ALIAS = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)
 
 
 @pytest.fixture

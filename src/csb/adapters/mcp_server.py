@@ -1,9 +1,9 @@
 """MCP server adapter: official SDK, streamable HTTP, 127.0.0.1 only, per-request JWT verification.
-Tools delegate to a ToolFacade (application layer); no use-case logic here."""
+Tools delegate to the ToolFacade port (csb.ports; implemented by the application layer); no use-case logic here."""
 from __future__ import annotations
 
 import json
-from typing import Any, Awaitable, Callable, Literal, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Mapping
 
 import uvicorn
 from mcp.server.fastmcp import Context, FastMCP
@@ -17,19 +17,10 @@ from csb.adapters.approval_elicitation import CURRENT_SESSION
 from csb.config.schema import AuthCfg, ServerCfg
 from csb.errors import AccessDeniedError, ConfigError, CsbError
 from csb.events import AccessDenied
-from csb.ports import AccessClaims, AccessVerifier, Clock
+from csb.ports import AccessClaims, AccessVerifier, Clock, ToolFacade
 
 CLAIMS_KEY = "csb.claims"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
-
-
-class ToolFacade(Protocol):
-    """Implemented by the application layer; claims are the verified caller."""
-    async def execute(self, *, tool: Literal["ssh_read", "ssh_exec"], alias: str,
-                      argv: tuple[str, ...], reason: str | None, caller: AccessClaims) -> Mapping[str, Any]: ...
-    async def poll(self, *, approval_id: str, caller: AccessClaims) -> Mapping[str, Any]: ...
-    async def list_aliases(self, *, caller: AccessClaims) -> Sequence[Mapping[str, Any]]: ...
-    async def status(self, *, caller: AccessClaims) -> Mapping[str, Any]: ...
 
 
 Publish = Callable[[AccessDenied], Awaitable[None]]

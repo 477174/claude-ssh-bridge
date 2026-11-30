@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from csb.config.generators import cloudflared, ssh_config
-from csb.config.loader import config_hash
+from csb.config.generators import cloudflared, known_hosts, ssh_config
+from csb.config.loader import config_hash, expand
 from csb.config.schema import Config
 from csb.config.store import atomic_write
 from csb.errors import ConfigDriftError
@@ -14,7 +14,8 @@ ARTEFACT_MODE = 0o640
 
 def expected_artefacts(cfg: Config, state_dir: Path, *, ingress_enabled: bool = True) -> dict[Path, str]:
     h = config_hash(cfg)
-    out = {state_dir / "ssh" / "config": ssh_config.render(cfg, h)}
+    out = {state_dir / "ssh" / "config": ssh_config.render(cfg, h),
+           expand(cfg.ssh.known_hosts_path): known_hosts.render({n: known_hosts.from_alias(a) for n, a in cfg.aliases.items()}, h)}
     if cfg.tunnel.provider == "cloudflare":
         out[state_dir / "cloudflared.yml"] = cloudflared.render(cfg, h, enabled=ingress_enabled)
     return out

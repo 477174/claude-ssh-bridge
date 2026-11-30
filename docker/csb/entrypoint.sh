@@ -13,10 +13,11 @@ KEY="$XDG_STATE_HOME/csb/ssh/id_ed25519"
 cp "$KEY.pub" /shared/csb_key.pub
 i=0; while [ ! -s /shared/host_key.pub ]; do i=$((i+1)); [ "$i" -gt 120 ] && { echo "no host key" >&2; exit 1; }; sleep 1; done
 FP=$(ssh-keygen -lf /shared/host_key.pub | awk '{print $2}')
-printf 'sshd-target %s\n' "$(cut -d' ' -f1,2 /shared/host_key.pub)" > "$XDG_STATE_HOME/csb/ssh/known_hosts"
-chown csb: "$XDG_STATE_HOME/csb/ssh/known_hosts"
-sed "s|__HOSTKEY_FP__|$FP|g" /app/docker/csb/config.toml > "$CFG"
+HK=$(cut -d' ' -f1,2 /shared/host_key.pub)
+sed -e "s|__HOSTKEY_FP__|$FP|g" -e "s|__HOSTKEY__|$HK|g" /app/docker/csb/config.toml > "$CFG"
 chown root:csb "$CFG"; chmod 0640 "$CFG"
+# known_hosts + ssh_config are GENERATED from the pinned host_key (part of drift detection); never hand-written
+as_csb csb --config "$CFG" config apply
 touch /data/ready
 while :; do
   as_csb csb --config "$CFG" serve || true

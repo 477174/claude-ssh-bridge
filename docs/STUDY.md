@@ -43,7 +43,7 @@ Defence in depth: any single layer compromised must not yield unapproved arbitra
 |----|---------|--------|
 | S1 | Server binds `127.0.0.1` only (schema literal; other value = validation error). Rejects `Host` ≠ configured hostname/localhost. mTLS unnecessary: only the local tunnel agent reaches it. | T1 |
 | S2 | ASGI middleware calls `AccessVerifier.verify` on **every** request (no auth caching): signature via JWKS (cached `jwks_cache_ttl_s`, refetch on unknown `kid`, rate-limited), `iss`, `aud`, `exp`/`nbf` (leeway ≤30 s), identity claim ∈ `allowed_emails` (case-insensitive exact), algs pinned (never `none`/HS*), optional `amr` mfa. Missing/invalid ⇒ 401, **fail closed** (JWKS unreachable ⇒ deny). Emits `AccessDenied`. | T1,T2 |
-| S3 | Dedicated unprivileged OS user (`server.service_user`); `csb service install` creates it (Linux `useradd --system`; macOS `sysadminctl`/dscl role account; else "degraded same-user mode", doctor WARN). systemd hardening: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `CapabilityBoundingSet=`, `ReadWritePaths=<state>`. | T6 |
+| S3 | Dedicated unprivileged OS user (`server.service_user`); `csb service install` creates it (Linux `useradd --system`; macOS `sysadminctl`/dscl role account; else "degraded same-user mode", doctor WARN). systemd hardening: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=tmpfs` + `BindReadOnlyPaths=<config>` + `BindPaths=<state>` (config/state under $HOME stay reachable), `PrivateTmp`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `CapabilityBoundingSet=`, `ReadWritePaths=<state>`. | T6 |
 | S4 | No generic shell tool; only §7 tools. SSH only to aliases in `config.aliases` (allowlist; else `AliasNotAllowedError`); alias name `^[A-Za-z0-9_.-]{1,64}$`. Local exec via `create_subprocess_exec` argv list; AST guard bans `shell=True`/`os.system`. | T4,T5 |
 | S5 | Own key + own generated ssh_config fragment, used with `-F`: `IdentityFile <bridge key>`, `IdentitiesOnly yes`, `StrictHostKeyChecking yes`, `UserKnownHostsFile <pinned>`, `GlobalKnownHostsFile /dev/null`, `UpdateHostKeys no`, `BatchMode yes`, `ConnectTimeout`, `ForwardAgent no`, `ClearAllForwardings yes`, `ForwardX11 no`, `PermitLocalCommand no`, plus CLI `-o ClearAllForwardings=yes -a -x -T`. User's `~/.ssh/config` never `Include`d. ProxyJump only to other configured aliases. Host key fingerprint pinned at `alias add` after interactive confirmation. | T5,T6,T13 |
 | S6 | Per-call `exec_timeout_s` (kill process group), `max_output_bytes` (streamed cap, truncate+flag), `max_concurrent` semaphore, scrubbed env (`PATH`,`HOME`,`LANG` only; no `SSH_AUTH_SOCK`). | T6,T10 |
@@ -79,7 +79,7 @@ Rules (AST-enforced): `csb.domain` imports only stdlib + `csb.events/errors`; `c
 1. MCP request → middleware verifies identity (S2) → `AccessClaims`.
 2. `ExecuteCommand`: enabled/panic check, rate limit, alias allowlist; emit `CommandRequested`.
 3. Domain `classify(...)` → read|exec (+deny) → `CommandClassified`.
-4. exec (or `approve_read`): `Approval` PENDING → `ApprovalRequested`; fan out concurrently to all configured `ApprovalChannel`s; first decision wins, others `cancel`; deadline = ttl.
+4. exec (or `ssh_read` on an alias without `read_without_approval`): `Approval` PENDING → `ApprovalRequested`; fan out concurrently to all configured `ApprovalChannel`s; first decision wins, others `cancel`; deadline = ttl.
 5. GRANTED → re-hash, consume → `CommandStarted` → `SshExecutor.run` → `CommandCompleted|Failed`.
 6. Denied/expired ⇒ typed error; `ApprovalDenied|Expired`.
 7. If no channel decides within the MCP request budget (`mcp_wait_s=100`, or all `unavailable`), tool returns `{status:"pending", approval_id}`; the client later calls `ssh_poll(approval_id)` which executes once if GRANTED, unconsumed, unexpired (F6).
@@ -116,7 +116,7 @@ Rules (AST-enforced): `csb.domain` imports only stdlib + `csb.events/errors`; `c
 | RateLimitHit | ExecuteCommand | audit, metrics |
 Semantics: emitted **after** state is persisted; handlers async and isolated (failure logged). **Exception**: on the exec path the audit write for `CommandRequested`/`ApprovalGranted`/`CommandStarted` is awaited *before* acting (write-ahead audit); audit failure ⇒ fail closed. Guard: every class in `ALL_EVENTS` has ≥1 producer (`publish(X(`) and ≥1 consumer (`subscribe(X`).
 
-## 7. MCP surface (official `mcp` SDK, streamable HTTP `/mcp`, stateless; any MCP client)
+## 7. MCP surface (official `mcp` SDK, streamable HTTP `/mcp`, STATEFUL sessions (elicitation is a server→client request and needs a session); auth verified on every request; any MCP client)
 | Tool | Input | Behaviour |
 |---|---|---|
 | `ssh_list_aliases` | – | alias names + host + read patterns |
@@ -124,6 +124,7 @@ Semantics: emitted **after** state is persisted; handlers async and isolated (fa
 | `ssh_exec` | alias, argv[], reason? | classify; approval if exec; returns stdout/stderr/exit/truncated |
 | `ssh_poll` | approval_id | resume (§4.2.7) |
 | `bridge_status` | – | enabled, pending count, last call |
+Result contract: every tool returns ONE JSON text content; errors set `isError` and the text contains `"<code>: <msg>"` (code from `errors.py`); approved `ssh_exec` (and approval-gated `ssh_read`) results include `approval_id`.
 Annotations: `ssh_read` `readOnlyHint`; `ssh_exec` `destructiveHint`. Elicitation form shows alias + exact argv (`shlex.join` + JSON) + short code + expiry; field `decision` approve|deny. Recommended client-side layer (Claude): `.claude/settings.json` `permissions.ask: ["mcp__csb__ssh_exec"]`, `allow: ["mcp__csb__ssh_read","mcp__csb__ssh_list_aliases"]` (F2).
 
 ## 8. SSOT configuration
@@ -131,6 +132,9 @@ Annotations: `ssh_read` `readOnlyHint`; `ssh_exec` `destructiveHint`. Elicitatio
 ### 8.1 Example `config.toml` (placeholders only)
 ```toml
 schema_version = 1
+
+[bridge]
+idle_auto_off_minutes = 120   # 0 = disabled
 
 [server]
 bind_host = "127.0.0.1"
@@ -172,7 +176,6 @@ forbid_metachars_in_read = true
 [approval]
 channels = ["elicitation", "cli", "ntfy"]   # plugins: elicitation|cli|ntfy|telegram|webhook
 ttl_s = 120
-approve_read = false
 [approval.ntfy]
 server = "https://ntfy.sh"
 topic = "unused-if-topic_file"
@@ -186,6 +189,9 @@ host = "db.example.com"
 user = "deploy"
 port = 22
 host_key_fingerprint = "SHA256:abc..."
+host_key = "ssh-ed25519 AAAA..."          # full pinned key; known_hosts is generated from it
+read_without_approval = false           # true => ssh_read skips approval on this alias
+allow_any_source = false                # from= required unless true (then warning)
 egress_cidrs = ["198.51.100.7/32"]       # RFC 5737 doc range
 read_patterns = ["pm2 status"]
 
@@ -244,7 +250,7 @@ Global: `--json` (`{ok,data|error:{code,message}}`), `--config PATH`, `-q`, `-v`
 Platforms: Linux & macOS first-class; WSL2 supported (systemd note; VM idle stops service); Windows native unsupported v1 (use WSL2).
 
 ## 10. csb-gate (target side; POSIX `sh` only)
-Wire format from `SshExecutor`: `ssh … <alias> -- csb-gate v1 <hex(arg0)> <hex(arg1)> …`; only `[0-9a-f ]` reaches the remote login shell, so args are never shell-interpreted; real shell needs explicit `["sh","-c","…"]` visible in approval. Gate: reads `SSH_ORIGINAL_COMMAND`, validates charset, hex-decodes to positional params (`printf`/`od`/`tr`), logs via `logger -t csb-gate` (syslog/journal), applies `/etc/csb/gate.conf` (`mode=readonly|open`, `deny=`, `read=` globs via `case`), `exec "$@"`. `v1` with zero args = ping (`csb-gate ok <ver>`). `command=` in authorized_keys makes it unbypassable. Works on any Linux/BSD/macOS target. Recommended dedicated target user (`--create-user`), no sudo by default. `from=` uses `egress_cidrs` (the user's machine egress IP); doctor compares current egress IP (configurable echo URL) and WARNs on mismatch; empty `egress_cidrs` ⇒ no `from=` and doctor WARN.
+Wire format from `SshExecutor`: `ssh … <alias> -- csb-gate v1 <hex(arg0)> <hex(arg1)> …`; only `[0-9a-f ]` reaches the remote login shell, so args are never shell-interpreted; real shell needs explicit `["sh","-c","…"]` visible in approval. Gate: reads `SSH_ORIGINAL_COMMAND`, validates charset, hex-decodes to positional params (`printf`/`od`/`tr`), logs via `logger -t csb-gate` (syslog/journal), applies `/etc/csb/gate.conf` (`mode=readonly|open`, `deny=`, `read=` globs via `case`), `exec "$@"`. `v1` with zero args = ping (`csb-gate ok <ver>`). Empty args are rejected by the executor (cannot be represented). FAIL-CLOSED: missing/unreadable `gate.conf` ⇒ gate refuses everything (exit 126); `csb target install` always writes it. `command=` in authorized_keys makes it unbypassable. Works on any Linux/BSD/macOS target. Recommended dedicated target user (`--create-user`), no sudo by default. `from=` uses `egress_cidrs` (the user's machine egress IP); doctor compares current egress IP (configurable echo URL) and WARNs on mismatch; empty `egress_cidrs` ⇒ refused unless `allow_any_source = true` (then no `from=` + warning).
 
 ## 11. Cloudflare provider setup (printed by `csb tunnel setup --no-api`)
 1. Tunnel: reuse existing named tunnel or create; csb runs its own `cloudflared tunnel --config $state/cloudflared.yml run <name>` (local ingress file so `csb off` cuts the hostname) — see open Q1.
@@ -293,7 +299,7 @@ All code against frozen `ports.py/events.py/errors.py/schema.py`. Fakes come fro
 | WP1 | Pure domain | `src/csb/domain/*`, `tests/unit/domain/**` | `classify`, `redact`, `Approval` FSM, `request_hash`, chain fns, `TokenBucket` | unit + hypothesis (metachar never read), FSM table, hash vectors, chain tamper | sonnet | – |
 | WP2 | SSOT config, store, generators, gate | `config/{loader,store,drift}.py`, `config/generators/*`, `resources/csb-gate.sh`, `tests/unit/config/**`, `tests/regression/test_t12_*`, `test_t15_*` | `ConfigStore` impl (tomllib/tomli-w, perms checks, atomic 0600/0640 write, state.json), pure-string generators, POSIX gate | roundtrip, perms refusal, drift, golden files, gate under `dash`/`sh` (integration marker) | sonnet | – |
 | WP3 | OpenSSH executor + target installer | `adapters/{ssh_openssh,target_installer}.py`, `tests/contract/test_ssh_openssh.py`, `tests/integration/test_ssh_*.py`, `tests/regression/test_t4_*`, `test_t5_*`, `test_t10_*`, `test_t13_*` | `SshExecutor`, `TargetInstaller`; takes ssh_config path/`Config` via constructor (no import of WP2) | contract fake+real, injection, timeout kills group, output cap, host-key mismatch | sonnet | – |
-| WP4 | Identity verifiers + MCP server + elicitation | `adapters/{jwks_verifier,mcp_server,approval_elicitation}.py`, `tests/contract/test_access_verifier.py`, `tests/integration/test_mcp_*.py`, `tests/regression/test_t1_*`, `test_t2_*`, `test_t3_*` | `AccessVerifier` ×2 (`cloudflare_access`, `oidc_jwt`, shared JWKS core), `ApprovalChannel("elicitation")`; tools call `ToolFacade` Protocol (execute/poll/list/status) declared in `mcp_server.py` | JWT matrix per provider, JWKS rotation/outage, middleware every request, loopback bind, elicitation approve/deny/unavailable | sonnet | – |
+| WP4 | Identity verifiers + MCP server + elicitation | `adapters/{jwks_verifier,mcp_server,approval_elicitation}.py`, `tests/contract/test_access_verifier.py`, `tests/integration/test_mcp_*.py`, `tests/regression/test_t1_*`, `test_t2_*`, `test_t3_*` | `AccessVerifier` ×2 (`cloudflare_access`, `oidc_jwt`, shared JWKS core), `ApprovalChannel("elicitation")`; tools call `ToolFacade` port (execute/poll/list/status) declared in `ports.py` | JWT matrix per provider, JWKS rotation/outage, middleware every request, loopback bind, elicitation approve/deny/unavailable | sonnet | – |
 | WP5 | Use cases, bus, clock, composition | `application/*` (except `doctor.py`), `adapters/{clock,event_bus}.py`, `composition.py`, `tests/unit/application/**`, `tests/regression/test_t8_*`, `test_t9_*`, `test_t14_*` | `ExecuteCommand`, `RequestApproval`, `DecideApproval`, `SetBridgeState`, `Panic`, `Status`, admin use cases; subscriber wiring; provider registries | flows with fakes: read, exec approve/deny/expire/replay, write-ahead audit fail-closed, rate limit, panic | sonnet | WP1 (signatures below) |
 | WP6 | Audit sink, notifiers, OOB approval, control socket | `adapters/{audit_file,notify_ntfy,notify_telegram,notify_webhook,approval_oob,control_socket}.py`, `tests/contract/test_audit_sink.py`, `test_notifier.py`, `test_approval_oob.py`, `tests/regression/test_t11_*` | `AuditSink`, `Notifier`×3, `ApprovalChannel("cli")` (+webhook callback) | append/verify/tamper/rotate, redaction, httpx MockTransport, peer-cred | sonnet (notifiers: haiku) | WP1 (chain fn) |
 | WP7 | Tunnel/provisioning/supervisors | `adapters/{cloudflared,tunnel_none,cf_api,process_supervisor}.py`, `tests/contract/test_tunnel_controller.py`, `test_process_supervisor.py`, `tests/unit/adapters/test_cf_api.py` | `TunnelController`×2, `CloudflareApi`, `ProcessSupervisor` (systemd_user, launchd, foreground) | MockTransport for API, fake cloudflared script, unit rendering in tmp dir | sonnet | – |
@@ -327,7 +333,7 @@ Merge order: WP9 + WP1/2/3/4/6/7/10 parallel → WP5 → WP8 → integration loo
 2. **Tunnel**: `TunnelController` port; `tunnel.provider = "cloudflare" | "none"`. `cloudflared` adapter first/complete; `none` = BYO reverse proxy (csb serves 127.0.0.1 only; `off` stops the server; doctor skips tunnel checks). Extension: new `adapters/tunnel_<name>.py` + `TUNNEL_PROVIDERS` entry + schema Literal (ngrok, tailscale_funnel future).
 3. **Identity**: `AccessVerifier` adapters `cloudflare_access` and `oidc_jwt` (issuer, `jwks_url`, audience, `identity_claim`, `extra_required_claims`, algs RS256/ES256, `Authorization: Bearer` or configured header). Same fail-closed S2 rules. Selected by `auth.provider`.
 4. **MCP client**: plain streamable-HTTP MCP; Claude connector is the documented primary; `csb connector instructions --client claude|generic`. Elicitation optional (`unavailable` ⇒ other channels / `ssh_poll`).
-5. **Approval/notify plugins**: registry keyed by `approval.channels` (`elicitation|cli|ntfy|telegram|webhook`); webhook = HMAC-signed POST (+ optional callback). Unknown name ⇒ config error.
+5. **Approval/notify plugins**: registry keyed by `approval.channels` (`elicitation|cli|ntfy|telegram|webhook`); webhook = HMAC-signed POST, NOTIFY-ONLY (no approval callback). Unknown name ⇒ config error.
 6. **OS**: Linux + macOS first-class; `ProcessSupervisor` adapters `systemd_user`, `launchd`, `foreground`; WSL2 supported; Windows native unsupported.
 7. **Targets**: any SSH server (Linux/BSD/macOS); gate is POSIX `sh` only; `shellcheck -s sh` in CI.
 8. **Guard** `tests/architecture/test_agnostic.py`: scans all tracked files for (a) forbidden tokens from `tests/architecture/forbidden_tokens.txt` (configurable list; entries stored as sha256 of the lowercased token so the list itself leaks nothing; scanner hashes every word/identifier n-gram), (b) IPv4/IPv6 literals other than RFC 5737/3849, loopback, `0.0.0.0`, (c) hostnames outside an allowlist (`example.com|org|net`, `localhost`, `*.cloudflareaccess.com`, `ntfy.sh`, `github.com`, `claude.ai`, `code.claude.com`, `developers.cloudflare.com`, `api.telegram.org`, `anthropic.com`).
@@ -339,3 +345,7 @@ Merge order: WP9 + WP1/2/3/4/6/7/10 parallel → WP5 → WP8 → integration loo
 4. Is your egress IP static (for `from=`)? If dynamic: DDNS hostname in `from=`, or omit `from=` for those targets?
 5. First push channel: ntfy or Telegram? Should `ssh_read` be approval-free for all aliases (e.g. production DBs) or per-alias opt-in (`approve_read`)?
 6. Confirm Windows native unsupported (WSL2 only).
+
+## Amendment 1
+Full list and rationale: `docs/CONTRACT-AMENDMENT-1.md`. Summary (a–v):
+a. `[bridge] idle_auto_off_minutes: int = 120` (0 = disabled). b. `AliasCfg.read_without_approval = False` (global `approve_read` removed; default: `ssh_read` needs approval). c. `AliasCfg.allow_any_source = False` (`from=` required unless true; warning). d. `AliasCfg.host_key` pinned full key; known_hosts generated from it and drift-checked. e. `EgressMismatchError` (`egress_mismatch`, exit 24); serving refused. f. Gate wire v1 authoritative (`csb-gate v1 <hex(arg)>...`, empty args rejected, ping = `csb-gate v1`). g. Gate fail-closed (missing `gate.conf` ⇒ refuse; install always writes it). h. MCP transport stateful streamable HTTP, auth on every request. i. `ApprovalChannel.request` must be awaited inside the tool-call task. j. `TargetInstaller.plan` + constructor confirm callback + `gate_conf` arg. k. `ToolFacade` is a port in `ports.py`. l. Webhook notify-only. m. MCP result contract (JSON text, `"<code>: <msg>"`, `approval_id`). n. `CliApprovalChannel.decide(approval_id, verdict, approver)` async. o. `TargetInstaller.status` ⇒ `{"installed": bool, ...}`. p. systemd `ProtectHome=tmpfs` + binds. q. audit `ts` is a tz-aware `datetime` hashed via `isoformat()` (domain and sink agree). r. `SystemdUserSupervisor.install` needs a subsequent `daemon-reload`. s. harness uses real adapters. t. forbidden list holds only sha256 hashes. u. frozen hashes re-recorded. v. SETUP/SECURITY/README updated.

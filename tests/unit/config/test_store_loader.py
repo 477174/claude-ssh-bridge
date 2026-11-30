@@ -7,6 +7,7 @@ from csb.config.schema import AliasCfg
 from csb.config.store import TomlConfigStore
 from csb.errors import ConfigError, InsecurePermissionsError
 from tests.unit.config.conftest import make_cfg
+from tests.fakes.samples import HOST_FP, HOST_KEY
 
 
 def test_roundtrip_and_mode(tmp_path, cfg):
@@ -58,7 +59,7 @@ def test_key_too_open(tmp_path):
 
 
 def test_proxy_jump_must_be_alias(tmp_path):
-    bad = make_cfg(aliases={"a": AliasCfg(host="h.example.com", user="u", host_key_fingerprint="SHA256:x",
+    bad = make_cfg(aliases={"a": AliasCfg(host="h.example.com", user="u", host_key_fingerprint=HOST_FP, host_key=HOST_KEY,
                                           proxy_jump="nope")})
     with pytest.raises(ConfigError):
         TomlConfigStore(tmp_path / "c.toml", tmp_path).save(bad)
@@ -66,14 +67,14 @@ def test_proxy_jump_must_be_alias(tmp_path):
 
 @pytest.mark.parametrize("name", ["bad name", "a;b", "x" * 65, ""])
 def test_alias_name_invalid(tmp_path, name):
-    bad = make_cfg(aliases={name: AliasCfg(host="h.example.com", user="u", host_key_fingerprint="SHA256:x")})
+    bad = make_cfg(aliases={name: AliasCfg(host="h.example.com", user="u", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)})
     with pytest.raises(ConfigError):
         TomlConfigStore(tmp_path / "c.toml", tmp_path).save(bad)
 
 
 def test_unsafe_host_rejected(tmp_path):
     bad = make_cfg(aliases={"a": AliasCfg(host="h.example.com\nProxyCommand x", user="u",
-                                          host_key_fingerprint="SHA256:x")})
+                                          host_key_fingerprint=HOST_FP, host_key=HOST_KEY)})
     with pytest.raises(ConfigError):
         TomlConfigStore(tmp_path / "c.toml", tmp_path).save(bad)
 

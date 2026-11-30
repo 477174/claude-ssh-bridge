@@ -8,8 +8,9 @@ from csb.config.schema import AliasCfg, SshCfg
 from csb.errors import AliasNotAllowedError
 from csb.ports import SshRequest
 from tests.contract._fake_ssh import calls, make_fake_ssh
+from tests.fakes.samples import HOST_FP, HOST_KEY
 
-A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint="SHA256:abc")
+A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)
 PAYLOADS = ["; touch /tmp/pwn", "$(touch /tmp/pwn)", "`id`", "a && b", "x | y", "'; rm -rf / #", "a\nb", "-oProxyCommand=id"]
 
 

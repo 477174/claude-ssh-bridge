@@ -1,7 +1,8 @@
 #!/bin/sh
 # csb-gate: target-side forced command (authorized_keys command=). POSIX sh only.
 # Wire format: SSH_ORIGINAL_COMMAND = "csb-gate v1 <hex(arg0)> <hex(arg1)> ..."
-# After the fixed prefix only [0-9a-f ] is accepted, so args are never shell-interpreted.
+# After the fixed prefix only [0-9a-f ] is accepted, so args are never shell-interpreted. Ping = "csb-gate v1" (zero args).
+# FAIL-CLOSED: a missing/unreadable gate.conf refuses everything (incl. ping).
 set -eu
 VERSION=1
 CONF=${CSB_GATE_CONF:-/etc/csb/gate.conf}
@@ -9,6 +10,23 @@ MAX_CMD=65536
 
 log() { logger -t csb-gate -- "$*" >/dev/null 2>&1 || :; }
 die() { log "reject: $1"; printf 'csb-gate: %s\n' "$1" >&2; exit 126; }
+
+mode=open
+deny=""
+read_pats=""
+# FAIL-CLOSED: missing/unreadable gate.conf => refuse (`csb target install` always writes it)
+[ -f "$CONF" ] && [ -r "$CONF" ] || die "missing or unreadable gate.conf"
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in
+    ""|"#"*) ;;
+    mode=readonly|mode=open) mode=${line#mode=} ;;
+    deny=?*) deny="$deny
+${line#deny=}" ;;
+    read=?*) read_pats="$read_pats
+${line#read=}" ;;
+    *) die "bad policy line" ;;
+  esac
+done < "$CONF"
 
 cmd=${SSH_ORIGINAL_COMMAND-}
 [ -n "$cmd" ] || die "no command"
@@ -55,24 +73,6 @@ while [ "$i" -lt "$n" ]; do
   set -- "$@" "$dec"
   i=$((i + 1))
 done
-
-mode=open
-deny=""
-read_pats=""
-if [ -e "$CONF" ]; then
-  [ -r "$CONF" ] || die "unreadable policy"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case $line in
-      ""|"#"*) ;;
-      mode=readonly|mode=open) mode=${line#mode=} ;;
-      deny=?*) deny="$deny
-${line#deny=}" ;;
-      read=?*) read_pats="$read_pats
-${line#read=}" ;;
-      *) die "bad policy line" ;;
-    esac
-  done < "$CONF"
-fi
 
 # matches "<patterns newline-separated>" "<string>"
 matches() {

@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
 from csb.adapters.ssh_openssh import ALIAS_RE, run_capped
-from csb.config.schema import GATE_PATH, AliasCfg
+from csb.config.schema import GATE_CONF_PATH, GATE_PATH, AliasCfg
 from csb.errors import AliasNotAllowedError, TargetInstallError, UserAbortError
 
 log = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ _MAX_OUT = 65536
 # stdin = this script; payload arrives via env-free heredocs embedded below.
 _SCRIPT = r'''
 set -eu
-ACTION=$1; ALIAS=$2; TUSER=$3; GATE=$4
+ACTION=$1; ALIAS=$2; TUSER=$3; GATE=$4; CONF=$5
 BEGIN="# BEGIN csb-bridge $ALIAS"; END="# END csb-bridge $ALIAS"
 HOME_DIR=$(getent passwd "$TUSER" 2>/dev/null | cut -d: -f6 || true)
 [ -n "$HOME_DIR" ] || HOME_DIR=$(eval "printf %s ~$TUSER")
@@ -47,18 +47,23 @@ install)
   d=$(dirname "$GATE"); mkdir -p "$d"
   tmpg=$(mktemp "$GATE.csb-tmp.XXXXXX"); cat "$GATEFILE" > "$tmpg"
   chmod 755 "$tmpg"; chown 0:0 "$tmpg" 2>/dev/null || true; mv "$tmpg" "$GATE"
+  # gate.conf is ALWAYS written: the gate is fail-closed (missing gate.conf => refuse)
+  mkdir -p "$(dirname "$CONF")"
+  tmpc=$(mktemp "$CONF.csb-tmp.XXXXXX"); cat "$CONFFILE" > "$tmpc"
+  chmod 644 "$tmpc"; chown 0:0 "$tmpc" 2>/dev/null || true; mv "$tmpc" "$CONF"
   echo "installed"
   ;;
 uninstall)
   if [ -f "$AK" ]; then
     backup
     strip_block "$AK" | write_ak
-    if ! grep -q '^# BEGIN csb-bridge ' "$AK"; then rm -f "$GATE"; fi
+    if ! grep -q '^# BEGIN csb-bridge ' "$AK"; then rm -f "$GATE" "$CONF"; fi
   fi
   echo "uninstalled"
   ;;
 status)
   if [ -f "$AK" ] && grep -qxF "$BEGIN" "$AK"; then echo "key_installed=1"; else echo "key_installed=0"; fi
+  if [ -f "$CONF" ]; then echo "conf_installed=1"; else echo "conf_installed=0"; fi
   if [ -x "$GATE" ]; then echo "gate_installed=1"; echo "gate_sha256=$(sha256sum "$GATE" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$GATE" | cut -d' ' -f1)"; else echo "gate_installed=0"; fi
   ;;
 *) echo "bad action" >&2; exit 2;;
@@ -77,7 +82,7 @@ Confirm = Callable[[str], Awaitable[bool]]
 
 class OpenSshTargetInstaller:
     """confirm(plan_text) MUST show the user the plan and return True only on explicit consent (no default-yes).
-    allow_any_source: aliases opted out of mandatory `from=` (per-target `allow_any_source = true`); warns."""
+    allow_any_source: aliases opted out of mandatory `from=` (composition passes {a for a, c in cfg.aliases.items() if c.allow_any_source}); warns."""
 
     def __init__(
         self,
@@ -115,7 +120,7 @@ class OpenSshTargetInstaller:
         return line
 
     def _remote(self, action: str, alias: str, user: str) -> str:
-        args = shlex.join([action, alias, user, GATE_PATH])
+        args = shlex.join([action, alias, user, GATE_PATH, GATE_CONF_PATH])
         return f'if [ "$(id -u)" = 0 ]; then exec sh -s -- {args}; else exec sudo -n sh -s -- {args}; fi'
 
     def _argv(self, via: str, remote: str) -> list[str]:
@@ -130,7 +135,7 @@ class OpenSshTargetInstaller:
             raise TargetInstallError(f"remote step failed (rc={rc}): {err.decode(errors='replace').strip()[-400:]}")
         return out.decode(errors="replace")
 
-    def plan(self, alias: str, gate_script: str, authorized_line: str, *, via_user_ssh: str) -> str:
+    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> str:
         """Human-readable plan (also what `--dry-run` prints)."""
         cfg = self._target(alias, via_user_ssh)
         line = self._validate_line(alias, authorized_line)
@@ -139,22 +144,25 @@ class OpenSshTargetInstaller:
             f"1. back up ~{cfg.user}/.ssh/authorized_keys (authorized_keys.csb-bak.<ts>)\n"
             f"2. replace marker block '# BEGIN csb-bridge {alias}' with:\n   {line}\n"
             f"3. install csb-gate ({len(gate_script)} bytes) to {GATE_PATH} (root, 0755)\n"
+            f"4. write gate policy ({len(gate_conf)} bytes) to {GATE_CONF_PATH} (gate refuses to run without it)\n"
             f"remote runs as root (or `sudo -n`); reversible with uninstall."
         )
 
-    def _script(self, action: str, gate_script: str = "", line: str = "") -> str:
+    def _script(self, action: str, gate_script: str = "", line: str = "", gate_conf: str = "") -> str:
         tag = "CSB_" + secrets.token_hex(8)
         pre = ""
         if action == "install":
-            pre = "trap 'rm -f \"$KEYFILE\" \"$GATEFILE\"' EXIT\n" + _heredoc("KEYFILE", tag + "_K", line) + _heredoc("GATEFILE", tag + "_G", gate_script)
+            pre = "trap 'rm -f \"$KEYFILE\" \"$GATEFILE\" \"$CONFFILE\"' EXIT\n" + _heredoc("KEYFILE", tag + "_K", line) + _heredoc("GATEFILE", tag + "_G", gate_script) + _heredoc("CONFFILE", tag + "_C", gate_conf)
         return pre + _SCRIPT
 
-    async def install(self, alias: str, gate_script: str, authorized_line: str, *, via_user_ssh: str) -> None:
+    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> None:
         cfg = self._target(alias, via_user_ssh)
         line = self._validate_line(alias, authorized_line)
-        if not await self._confirm(self.plan(alias, gate_script, authorized_line, via_user_ssh=via_user_ssh)):
+        if not gate_conf.strip():
+            raise TargetInstallError("gate_conf must not be empty (gate is fail-closed)")
+        if not await self._confirm(self.plan(alias, gate_script, authorized_line, gate_conf, via_user_ssh=via_user_ssh)):
             raise UserAbortError("target install not confirmed")
-        await self._exec(via_user_ssh, self._remote("install", alias, cfg.user), self._script("install", gate_script, line))
+        await self._exec(via_user_ssh, self._remote("install", alias, cfg.user), self._script("install", gate_script, line, gate_conf))
 
     async def uninstall(self, alias: str, *, via_user_ssh: str) -> None:
         cfg = self._target(alias, via_user_ssh)
@@ -163,6 +171,7 @@ class OpenSshTargetInstaller:
         await self._exec(via_user_ssh, self._remote("uninstall", alias, cfg.user), self._script("uninstall"))
 
     async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]:
+        """{"installed": bool (key block + gate + gate.conf present), key_installed, conf_installed, gate_installed, gate_sha256?}"""
         cfg = self._target(alias, via_user_ssh)
         out = await self._exec(via_user_ssh, self._remote("status", alias, cfg.user), self._script("status"))
         res: dict[str, Any] = {}
@@ -170,4 +179,5 @@ class OpenSshTargetInstaller:
             k, sep, v = ln.partition("=")
             if sep:
                 res[k] = v == "1" if k.endswith("_installed") else v
+        res["installed"] = bool(res.get("key_installed") and res.get("gate_installed") and res.get("conf_installed"))
         return res

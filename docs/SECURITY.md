@@ -42,13 +42,13 @@ Design rule: one compromised layer must not yield unapproved arbitrary execution
 |---|---|---|
 | Loopback bind only (`127.0.0.1`), Host header check | T1 | Only the local tunnel agent can reach the server. Non-loopback bind is a validation error. |
 | JWT verification on every request | T1, T2 | Signature via JWKS (pinned algs, no `none`/HS*), `iss`, `aud`, `exp`/`nbf` (leeway ≤30 s), identity claim in allowlist, optional MFA `amr`. Missing/invalid ⇒ 401. JWKS unreachable ⇒ deny (fail closed). |
-| Dedicated unprivileged service user + systemd hardening | T6 | `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, no capabilities, restricted address families. |
+| Dedicated unprivileged service user + systemd hardening | T6 | `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=tmpfs` (+ explicit binds for config/state), `PrivateTmp`, no capabilities, restricted address families. |
 | Alias allowlist, name regex, argv exec (no shell) | T4, T5 | Only aliases in config. No `shell=True`, no `os.system`. Local ssh run with argv list. ProxyJump only to configured aliases. |
 | Own ssh config fragment (`-F`), pinned host key, no forwarding, `IdentitiesOnly`, `StrictHostKeyChecking yes` | T5, T6, T13 | User's `~/.ssh/config` never included. Host key pinned after interactive confirmation. |
 | Timeout (kill process group), output cap, concurrency limit, scrubbed env | T6, T10 | Hung or large output is cut off. No `SSH_AUTH_SOCK` passed. |
 | Read/exec classification, deny patterns | T3 | Only allowlisted read-only argv runs without approval. Deny patterns block even with approval. Metacharacters are never "read". |
 | One-time approval bound to hash of alias + argv + request id, TTL | T3, T8 | Execution re-hashes the actual argv right before spawn. Replayed or changed command is refused. |
-| Target `csb-gate` (`command=` in authorized_keys) | T3, T6, T7 | Second, target-side policy. Args hex-encoded, never shell-interpreted. Optional read-only mode. |
+| Target `csb-gate` (`command=` in authorized_keys) | T3, T6, T7 | Second, target-side policy. Args hex-encoded, never shell-interpreted. Optional read-only mode. Fail-closed: without `/etc/csb/gate.conf` the gate refuses every command (the installer always writes it). |
 | authorized_keys `from=` + `restrict` | T7 | Key only works from your egress IP; no pty, forwarding, agent, or X11. |
 | Key file 0600, service-owned, `csb key rotate` | T7 | Limits local theft; rotation invalidates old key. |
 | Rate limit per caller, max concurrent, max 5 pending approvals | T9 | Excess calls are rejected and logged. |
@@ -71,7 +71,7 @@ Design rule: one compromised layer must not yield unapproved arbitrary execution
 | Target user with broad rights | Gate limits csb, not what the target account can do through an approved command. | Use `--create-user` with no sudo; least-privilege user. |
 | Egress IP changes | `from=` blocks the key; no unauthorized access, but outage. | Update `egress_cidrs` and reinstall gate; doctor WARNs. |
 | Host key rotation on target | Pinned key mismatch blocks connections (by design). | Verify out of band, then re-pin. |
-| Accidental `ssh_read` of sensitive data | Allowlisted read output returns to the client without approval. | Keep read allowlist minimal; set `approve_read` per alias; use redaction patterns. |
+| Accidental `ssh_read` of sensitive data | On aliases with `read_without_approval = true`, allowlisted read output returns to the client without approval. | Keep read allowlist minimal; `ssh_read` needs approval unless the alias sets `read_without_approval = true` — leave it off for sensitive hosts; use redaction patterns. |
 
 ## Revocation runbook
 
@@ -131,6 +131,6 @@ Use the first step that fits. Do steps in order when compromise is suspected.
 - Config file 0640; key 0600; token file 0600.
 - `from=` set to your egress IP; re-check after network changes.
 - `.claude/settings.json` asks on `ssh_exec`.
-- `csb off` when not in use; idle auto-off (120 min) when available.
+- `csb off` when not in use; idle auto-off (`[bridge] idle_auto_off_minutes`, default 120).
 - Targets use a dedicated user without sudo.
 - `csb doctor` clean before relying on the bridge.

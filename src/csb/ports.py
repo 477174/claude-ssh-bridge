@@ -112,7 +112,8 @@ class SshExecutor(Protocol):
         ...
 
     async def probe(self, alias: str) -> SshResult:
-        """Run the fixed harmless probe `csb-gate --ping` (doctor/alias test)."""
+        """Run the fixed harmless probe (doctor/alias test): remote command `csb-gate v1` (gate wire v1, zero args => `csb-gate ok 1`).
+        Wire v1 (authoritative): `csb-gate v1 <hex(arg)>...`; every arg non-empty and NUL-free (empty args are rejected with SshError)."""
         ...
 
     async def scan_host_key(self, alias: str) -> tuple[str, str]:
@@ -125,7 +126,9 @@ class ApprovalChannel(Protocol):
     name: str  # plugin id: "elicitation" | "cli" | "ntfy" | "telegram" | "webhook" (registry in composition)
 
     async def request(self, req: ApprovalRequest) -> ApprovalDecision:
-        """Resolve when decided, or return verdict=expired at req.expires_at, or 'unavailable' if channel cannot ask (e.g. client lacks elicitation)."""
+        """The use case MUST await this inside the tool-call task (or a task created from it): the elicitation channel
+        finds the MCP session through a ContextVar, which only propagates to that task and its children.
+        Resolve when decided, or return verdict=expired at req.expires_at, or 'unavailable' if channel cannot ask (e.g. client lacks elicitation)."""
         ...
 
     async def cancel(self, approval_id: str) -> None: ...
@@ -179,7 +182,7 @@ class Notifier(Protocol):
 @runtime_checkable
 class ProcessSupervisor(Protocol):
     """Adapters: systemd_user, launchd, foreground (WSL without systemd / unsupported OS)."""
-    def install(self, name: str, unit_text: str) -> Path: ...   # systemd user unit / launchd plist
+    def install(self, name: str, unit_text: str) -> Path: ...   # systemd user unit / launchd plist. systemd_user: caller MUST reload afterwards (`systemctl --user daemon-reload`) before start()
     def uninstall(self, name: str) -> None: ...
     async def start(self, name: str) -> None: ...
     async def stop(self, name: str) -> None: ...
@@ -206,7 +209,28 @@ class CloudflareApi(Protocol):  # optional provider-specific provisioning (tunne
 
 
 @runtime_checkable
-class TargetInstaller(Protocol):  # installs csb-gate + authorized_keys via USER'S existing access
-    async def install(self, alias: str, gate_script: str, authorized_line: str, *, via_user_ssh: str) -> None: ...
+class TargetInstaller(Protocol):
+    """Installs csb-gate + gate.conf + authorized_keys via the USER'S existing access.
+    Confirmation: the adapter is constructed with `confirm: Callable[[str], Awaitable[bool]]`; install/uninstall call it with the
+    plan text and raise UserAbortError unless it returns True (no default-yes). `plan()` is the side-effect-free dry-run text.
+    gate.conf is ALWAYS written on install (the gate is fail-closed: missing gate.conf => refuse)."""
+    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> str: ...
+    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> None: ...
     async def uninstall(self, alias: str, *, via_user_ssh: str) -> None: ...
-    async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]: ...
+    async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]:
+        """Always contains {"installed": bool} (key block AND gate present); adapters may add more keys."""
+        ...
+
+
+@runtime_checkable
+class ToolFacade(Protocol):
+    """Port between the MCP server adapter and the application layer (implemented by application, consumed by adapters/mcp_server.py).
+    `caller` = verified AccessClaims. Result contract (all tools): the mapping is serialised as ONE JSON text content.
+    Errors: raise CsbError; the server renders isError with text "<code>: <msg>" (code from errors.py).
+    `execute` result: {stdout, stderr, exit_status, truncated, duration_ms} and, when approval was required and granted, `approval_id`.
+    When the use case must keep waiting past mcp_wait_s it returns {"status": "pending", "approval_id": ...} for `poll`."""
+    async def execute(self, *, tool: Literal["ssh_read", "ssh_exec"], alias: str,
+                      argv: tuple[str, ...], reason: str | None, caller: AccessClaims) -> Mapping[str, Any]: ...
+    async def poll(self, *, approval_id: str, caller: AccessClaims) -> Mapping[str, Any]: ...
+    async def list_aliases(self, *, caller: AccessClaims) -> Sequence[Mapping[str, Any]]: ...
+    async def status(self, *, caller: AccessClaims) -> Mapping[str, Any]: ...

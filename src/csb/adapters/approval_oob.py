@@ -88,13 +88,16 @@ class CliApprovalChannel:
             raise ApprovalNotFoundError("no unique pending approval for prefix")
         return hits[0]
 
-    def decide(self, prefix: str, granted: bool, approver: str) -> ApprovalDecision:
-        req = self.resolve(prefix)
+    async def decide(self, approval_id: str, verdict: str, approver: str) -> ApprovalDecision:
+        """OOB seam (`csb approve|deny`, control socket, tests): verdict "granted"|"denied"; approval_id = full id or unique prefix (>= 6 chars)."""
+        if verdict not in ("granted", "denied"):
+            raise ValueError(f"verdict must be 'granted' or 'denied', got {verdict!r}")
+        req = self.resolve(approval_id)
         fut = self._pending[req.approval_id][1]
         if fut.done():
             raise ApprovalNotFoundError("already decided")
         d = ApprovalDecision(
-            req.approval_id, req.request_hash, "granted" if granted else "denied", self.name, approver
+            req.approval_id, req.request_hash, verdict, self.name, approver
         )
         fut.set_result(d)
         return d
@@ -113,9 +116,9 @@ def approval_ops(ch: CliApprovalChannel) -> Ops:
         return [_view(r) for r in ch.pending()]
 
     async def approve(a: dict[str, Any], uid: int) -> dict[str, Any]:
-        return {"approval_id": ch.decide(str(a["id"]), True, f"uid:{uid}").approval_id}
+        return {"approval_id": (await ch.decide(str(a["id"]), "granted", f"uid:{uid}")).approval_id}
 
     async def deny(a: dict[str, Any], uid: int) -> dict[str, Any]:
-        return {"approval_id": ch.decide(str(a["id"]), False, f"uid:{uid}").approval_id}
+        return {"approval_id": (await ch.decide(str(a["id"]), "denied", f"uid:{uid}")).approval_id}
 
     return {"pending": pending, "approve": approve, "deny": deny}

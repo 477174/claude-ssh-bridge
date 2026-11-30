@@ -338,8 +338,11 @@ class FakeTargetInstaller:
     def __init__(self) -> None:
         self.installed: dict[str, dict[str, str]] = {}
 
-    async def install(self, alias: str, gate_script: str, authorized_line: str, *, via_user_ssh: str) -> None:
-        self.installed[alias] = {"gate": gate_script, "line": authorized_line}
+    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> str:
+        return f"via {via_user_ssh}: install gate + gate.conf + key line for {alias}"
+
+    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> None:
+        self.installed[alias] = {"gate": gate_script, "line": authorized_line, "conf": gate_conf}
 
     async def uninstall(self, alias: str, *, via_user_ssh: str) -> None:
         self.installed.pop(alias, None)

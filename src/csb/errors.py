@@ -25,6 +25,7 @@ class ApprovalDeniedError(CsbError): code = "approval_denied"; exit_code = 15
 class ApprovalExpiredError(CsbError): code = "approval_expired"; exit_code = 15
 class ApprovalReplayError(CsbError): code = "approval_replay"; exit_code = 15
 class ApprovalNotFoundError(CsbError): code = "approval_not_found"; exit_code = 15
+class EgressMismatchError(CsbError): code = "egress_mismatch"; exit_code = 24  # current egress IP not in alias.egress_cidrs; serving refused
 class SshError(CsbError): code = "ssh_error"; exit_code = 20
 class SshTimeoutError(SshError): code = "ssh_timeout"; exit_code = 21
 class HostKeyMismatchError(SshError): code = "host_key_mismatch"; exit_code = 22

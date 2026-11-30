@@ -13,13 +13,13 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from csb.config.schema import AliasCfg, SshCfg
+from csb.config.schema import GATE_WIRE_VERSION, AliasCfg, SshCfg
 from csb.errors import AliasNotAllowedError, HostKeyMismatchError, SshError, SshTimeoutError
 from csb.ports import SshRequest, SshResult
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 GATE_CMD = "csb-gate"
-GATE_VERSION = "v1"
+GATE_VERSION = GATE_WIRE_VERSION
 _HOSTKEY_MARKERS = (
     "REMOTE HOST IDENTIFICATION HAS CHANGED",
     "Host key verification failed",

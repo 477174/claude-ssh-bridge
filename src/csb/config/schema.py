@@ -12,6 +12,8 @@ DEFAULT_SERVICE_USER = "csb"
 MCP_PATH = "/mcp"
 CLAUDE_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
 GATE_PATH = "/usr/local/sbin/csb-gate"
+GATE_CONF_PATH = "/etc/csb/gate.conf"  # fail-closed: gate refuses when absent
+GATE_WIRE_VERSION = "v1"  # remote command: `csb-gate v1 <hex(arg)>...`; ping = `csb-gate v1`
 ACCESS_JWT_HEADER = "Cf-Access-Jwt-Assertion"
 
 
@@ -26,6 +28,10 @@ class ServerCfg(_M):
     max_concurrent: int = Field(2, ge=1, le=16)
     rate_limit_per_min: int = Field(20, ge=1, le=600)
     service_user: str = DEFAULT_SERVICE_USER
+
+
+class BridgeCfg(_M):
+    idle_auto_off_minutes: int = Field(120, ge=0)  # no tool call for N minutes => bridge turns itself off (0 = disabled)
 
 
 class AuthCfg(_M):
@@ -74,9 +80,12 @@ class AliasCfg(_M):
     port: int = Field(22, ge=1, le=65535)
     proxy_jump: str | None = None  # must reference another configured alias
     host_key_fingerprint: str  # SHA256:... pinned at `alias add`
+    host_key: str  # full pinned key "<type> <base64>"; known_hosts is generated from it (part of drift detection)
     egress_cidrs: tuple[str, ...] = ()  # used for authorized_keys from=
     read_patterns: tuple[str, ...] = ()  # per-alias additions to global read allowlist
     target_gate: bool = True  # csb-gate expected installed
+    read_without_approval: bool = False  # ssh_read on this alias skips approval; default False => ssh_read requires approval (exec always does)
+    allow_any_source: bool = False  # authorized_keys from= is required unless true (then warn)
 
 
 class PolicyCfg(_M):
@@ -88,9 +97,8 @@ class PolicyCfg(_M):
 
 
 class WebhookCfg(_M):
-    url: str  # POST JSON {approval_id, alias, argv, expires_at, approve_url?}; optional callback via control API
+    url: str  # POST JSON {approval_id, alias, argv, expires_at}; NOTIFY-ONLY (no approval callback)
     secret_file: str | None = None  # HMAC-SHA256 signing key path
-    callback_enabled: bool = False
 
 
 class NtfyCfg(_M):
@@ -112,7 +120,6 @@ class ApprovalCfg(_M):
     ntfy: NtfyCfg | None = None
     telegram: TelegramCfg | None = None
     webhook: WebhookCfg | None = None
-    approve_read: bool = False  # force approval even for ssh_read
 
 
 class AuditCfg(_M):
@@ -125,6 +132,7 @@ class AuditCfg(_M):
 class Config(_M):
     schema_version: Literal[1] = SCHEMA_VERSION
     server: ServerCfg = ServerCfg()
+    bridge: BridgeCfg = BridgeCfg()
     auth: AuthCfg
     tunnel: TunnelCfg
     ssh: SshCfg = SshCfg()

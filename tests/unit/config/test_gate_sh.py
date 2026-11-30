@@ -13,7 +13,7 @@ def hx(*a):
     return " ".join(x.encode().hex() for x in a)
 
 
-def run(shell, cmd, conf=None, tmp=None):
+def run(shell, cmd, conf="mode=open\n", tmp=None):
     env = {"PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": cmd}
     if conf is not None:
         p = tmp / "gate.conf"
@@ -49,6 +49,13 @@ def test_deny_and_readonly(shell, tmp_path):
     assert run(shell, "csb-gate v1 " + hx("echo", "hi"), conf, tmp_path).stdout == "hi\n"
     assert run(shell, "csb-gate v1 " + hx("rm", "-rf", "x"), conf, tmp_path).returncode == 126
     assert run(shell, "csb-gate v1 " + hx("id"), conf, tmp_path).returncode == 126
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_missing_conf_fails_closed(shell, tmp_path):
+    for cmd in ("csb-gate v1", "csb-gate v1 " + hx("echo", "x")):
+        r = run(shell, cmd, None, tmp_path)
+        assert r.returncode == 126 and r.stdout == ""
 
 
 @pytest.mark.parametrize("shell", SHELLS)

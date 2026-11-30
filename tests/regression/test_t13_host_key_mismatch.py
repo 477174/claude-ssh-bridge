@@ -8,8 +8,9 @@ from csb.config.schema import AliasCfg, SshCfg
 from csb.errors import HostKeyMismatchError
 from csb.ports import SshRequest
 from tests.contract._fake_ssh import calls, make_fake_ssh, set_mode
+from tests.fakes.samples import HOST_FP, HOST_KEY
 
-A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint="SHA256:abc")
+A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)
 
 
 async def test_t13_host_key_mismatch_raises_and_strict(tmp_path):

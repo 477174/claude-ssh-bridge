@@ -13,6 +13,7 @@ from csb.adapters.target_installer import OpenSshTargetInstaller
 from csb.config.schema import GATE_PATH, AliasCfg, SshCfg
 from csb.errors import HostKeyMismatchError
 from csb.ports import SshRequest
+from tests.fakes.samples import HOST_FP, HOST_KEY
 
 pytestmark = [
     pytest.mark.integration,
@@ -69,7 +70,7 @@ def sshd(tmp_path_factory):
 
 async def test_install_run_probe_uninstall(sshd, tmp_path):
     d, port = sshd
-    alias = AliasCfg(host="127.0.0.1", port=int(port), user="deploy", host_key_fingerprint="SHA256:x")
+    alias = AliasCfg(host="127.0.0.1", port=int(port), user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)
     aliases = {"web-1": alias}
     kh = tmp_path / "known_hosts"
     cfgfile = tmp_path / "ssh_config"
@@ -102,10 +103,10 @@ async def test_install_run_probe_uninstall(sshd, tmp_path):
     with pytest.raises(Exception):
         await ex.probe("web-1")
 
-    await inst.install("web-1", GATE, auth, via_user_ssh="admin-box")
-    await inst.install("web-1", GATE, auth, via_user_ssh="admin-box")  # idempotent
+    await inst.install("web-1", GATE, auth, "mode=open\n", via_user_ssh="admin-box")
+    await inst.install("web-1", GATE, auth, "mode=open\n", via_user_ssh="admin-box")  # idempotent
     st = await inst.status("web-1", via_user_ssh="admin-box")
-    assert st["key_installed"] is True and st["gate_installed"] is True
+    assert st["installed"] is True and st["conf_installed"] is True
     ak = _run("docker", "exec", "-u", "deploy", _cid(port), "cat", "/home/deploy/.ssh/authorized_keys").stdout
     assert ak.count("# BEGIN csb-bridge web-1") == 1 and pub in ak
     assert "authorized_keys.csb-bak" in _run("docker", "exec", _cid(port), "ls", "/home/deploy/.ssh").stdout
@@ -122,7 +123,7 @@ async def test_install_run_probe_uninstall(sshd, tmp_path):
 
     await inst.uninstall("web-1", via_user_ssh="admin-box")
     st = await inst.status("web-1", via_user_ssh="admin-box")
-    assert st["key_installed"] is False and st["gate_installed"] is False
+    assert st["installed"] is False and st["conf_installed"] is False
 
 
 def _cid(port: str) -> str:

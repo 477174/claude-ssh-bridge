@@ -201,7 +201,7 @@ async def kill_switch_off():
 
 async def idle_auto_off():
     assert (await try_read())[0] == "ok"
-    await asyncio.sleep(100)  # idle_off_minutes = 1 (+ checker granularity)
+    await asyncio.sleep(100)  # bridge.idle_auto_off_minutes = 1 (+ checker granularity)
     st, detail = await try_read()
     assert st == "refused", f"still enabled after idle: {st}: {detail}"
     p = csb("on")

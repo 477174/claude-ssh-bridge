@@ -32,7 +32,7 @@ async def test_decide_grant_and_persist(tmp_path):
     await asyncio.sleep(0.05)
     assert stat.S_IMODE((tmp_path / "pending.json").stat().st_mode) == 0o600
     assert "abcdef123456" in (tmp_path / "pending.json").read_text()
-    ch.decide("abcdef", True, "uid:1")
+    await ch.decide("abcdef", "granted", "uid:1")
     d = await t
     assert d.verdict == "granted" and d.channel == "cli" and d.request_hash == "h" * 64
     assert ch.pending() == [] and (tmp_path / "pending.json").read_text() == "[]"
@@ -42,7 +42,7 @@ async def test_deny_and_expire(tmp_path):
     ch = CliApprovalChannel(tmp_path, _Clock())
     t = asyncio.create_task(ch.request(_req()))
     await asyncio.sleep(0.05)
-    ch.decide("abcdef", False, "uid:1")
+    await ch.decide("abcdef", "denied", "uid:1")
     assert (await t).verdict == "denied"
     assert (await ch.request(_req(ttl=0.1))).verdict == "expired"
 
@@ -54,7 +54,7 @@ async def test_prefix_rules_and_cancel(tmp_path):
     await asyncio.sleep(0.05)
     for bad in ("abc", "abcdef", "zzzzzz"):
         with pytest.raises(ApprovalNotFoundError):
-            ch.decide(bad, True, "u")
+            await ch.decide(bad, "granted", "u")
     await ch.cancel("abcdef111")
     await ch.cancel("abcdef222")
     for t in (t1, t2):

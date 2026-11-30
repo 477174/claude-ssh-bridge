@@ -63,9 +63,9 @@ csb alias add web-1 --host web.example.com --user deploy --egress-cidr 198.51.10
 csb alias list
 ```
 
-At `alias add` you must confirm the host key fingerprint interactively (or pass `--yes-fingerprint SHA256:...` after checking it out of band). The fingerprint is pinned in config and used via a generated known_hosts file. Verify it matches the server (`ssh-keygen -lf` on the server's `/etc/ssh/ssh_host_ed25519_key.pub`).
+At `alias add` you must confirm the host key fingerprint interactively (or pass `--yes-fingerprint SHA256:...` after checking it out of band). The fingerprint and the full host key (`host_key`) are pinned in config; the known_hosts file is generated from `host_key` and is part of drift detection. Verify it matches the server (`ssh-keygen -lf` on the server's `/etc/ssh/ssh_host_ed25519_key.pub`).
 
-Set `egress_cidrs` to your machine's public egress IP (`/32`). It becomes `from=` in the target's authorized_keys. Empty ⇒ no `from=` and doctor WARNs.
+Set `egress_cidrs` to your machine's public egress IP (`/32`). It becomes `from=` in the target's authorized_keys. `from=` is required: an alias with empty `egress_cidrs` is refused unless you set `allow_any_source = true` on it (then the key has no `from=` and csb warns). Before serving, csb checks the current egress IP against every alias's `egress_cidrs` and refuses to serve on mismatch (`egress_mismatch`).
 
 ## 5. Bridge key
 
@@ -87,7 +87,7 @@ csb alias test prod-db                               # expect: csb-gate ok
 ```
 
 - `--via` uses your existing access to the server. csb does not get new credentials.
-- Installs `/usr/local/sbin/csb-gate` (root 0755), `gate.conf`, and one restricted `authorized_keys` line:
+- Installs `/usr/local/sbin/csb-gate` (root 0755), `gate.conf` (`/etc/csb/gate.conf`; always written — the gate refuses to run without it), and one restricted `authorized_keys` line:
   `from="<egress>",restrict,command="/usr/local/sbin/csb-gate" ssh-ed25519 AAAA… csb-bridge@<host>`
 - `--create-user` creates a dedicated target user with no sudo (recommended).
 - Idempotent: marker block; re-running updates in place. `csb target uninstall prod-db` reverses it.
@@ -195,16 +195,14 @@ Supervisors: `systemd_user` (default on Linux), `launchd` (macOS), `foreground` 
 
 ### 11.2 Idle auto-off
 
-Default idle auto-off: **120 minutes** without MCP calls ⇒ bridge turns off (same as `csb off`). Re-enable with `csb on`.
-
-> Not yet in `config/schema.py` (frozen); the setting name and location are pending a contract change. Do not rely on it as a hard guarantee until implemented; use `csb off` when finished.
+Config: `[bridge] idle_auto_off_minutes = 120` (default; `0` disables). After that many minutes without an MCP tool call the bridge turns itself off (same as `csb off`). Re-enable with `csb on`.
 
 ## 12. Approvals
 
 `ssh_exec` needs approval. Channels (`approval.channels`, default `["elicitation", "cli"]`):
 - `elicitation`: approval card in the client (if the client supports MCP elicitation).
 - `cli`: from your terminal.
-- `ntfy` (or `telegram`, `webhook`): push notification.
+- `ntfy` (or `telegram`, `webhook`): push notification only (webhook is notify-only; it cannot approve).
 
 Terminal:
 
