@@ -125,8 +125,72 @@ class RateLimitHit(Event):
     caller_email: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OAuthClientRegistered(Event):
+    client_id: str
+    client_name: str
+    kind: Literal["dcr", "cimd"]
+    redirect_uris: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuthorizationGranted(Event):
+    grant_id: str
+    client_id: str
+    scopes: tuple[str, ...]
+    resource: str
+    consent: Literal["cli", "not_required"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TokenIssued(Event):  # authorization_code exchange; NEVER carries token values
+    grant_id: str
+    client_id: str
+    access_expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TokenRefreshed(Event):
+    grant_id: str
+    client_id: str
+    access_expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TokenReuseDetected(Event):  # presented a used code or already-rotated refresh token => whole grant revoked
+    grant_id: str
+    client_id: str
+    token_kind: Literal["authorization_code", "refresh_token"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LoginFailed(Event):
+    client_id: str | None
+    reason: Literal["invalid_code", "replayed_code", "bad_csrf", "expired", "locked"]
+    remote_addr: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LoginLockedOut(Event):
+    scope: Literal["client", "global"]
+    client_id: str | None
+    locked_until: datetime
+    level: int  # consecutive lockouts (duration = base_s * 2**(level-1), capped)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SessionRevoked(Event):
+    grant_id: str | None  # None = bulk
+    client_id: str | None
+    count: int
+    reason: Literal["cli", "reuse", "panic", "off", "totp_reset", "expired", "client_deleted"]
+    actor: str = "cli"
+
+
 ALL_EVENTS: tuple[type[Event], ...] = (
     CommandRequested, CommandClassified, CommandRejected, ApprovalRequested, ApprovalGranted,
     ApprovalDenied, ApprovalExpired, CommandStarted, CommandCompleted, CommandFailed,
     BridgeEnabled, BridgeDisabled, PanicTriggered, AccessDenied, ConfigDriftDetected, RateLimitHit,
+    OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
+    LoginFailed, LoginLockedOut, SessionRevoked,
 )

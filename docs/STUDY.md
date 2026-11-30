@@ -352,3 +352,6 @@ a. `[bridge] idle_auto_off_minutes: int = 120` (0 = disabled). b. `AliasCfg.read
 
 ## Amendment 2
 Full list: `docs/CONTRACT-AMENDMENT-2.md`. Summary: a. `[bridge] egress_check_url: str` (https; default neutral public IP echo; `""` only with every alias `allow_any_source`); `CSB_EGRESS_ECHO_URL` env and local-address fallback removed (fail closed, `EgressMismatchError(reason="unknown")`). b. `composition.build` always calls the auth provider's validate hook (no exemption). c. `composition.build_cf_api`, `composition.validate_providers` used by the CLI. d. Port `SshConfigResolver` (`ssh -G`, adapter `ssh_config_resolver.py`). e. Port `ServiceUserManager` (adapter `service_user.py`), wired into `csb init` and `csb service install --create-user`; `target install --create-user` removed. f. `csb serve --allow-uid` (repeatable). g. `target install` writes `gate.conf` `mode=enforce` (deny always enforced target-side). h. INTEGRATION-NOTES https bullet fixed. i. forbidden-token re-scan.
+
+## Amendment 3
+Builtin OAuth authorization server (TOTP): `docs/STUDY-OAUTH.md`, `docs/CONTRACT-AMENDMENT-3.md`. New provider `builtin` (default of `csb init`), ports OAuthStore/TotpVerifier/ClientMetadataFetcher/OAuthService, 8 events, errors 16-19/51, `[auth.builtin]`.
