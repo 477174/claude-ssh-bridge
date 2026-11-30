@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qsl, quote, urlparse
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -157,6 +157,28 @@ def _json_route(path: str, doc: dict[str, Any]) -> Route:
     return Route(path, endpoint=cors_middleware(handle, ["GET", "OPTIONS"]), methods=["GET", "OPTIONS"])
 
 
+def _require_s256(route: Route) -> Route:
+    """RFC 7636 defaults an absent method to `plain` (the SDK to S256): this server is S256-only, so an absent/other method is rejected up front."""
+    inner = route.endpoint
+
+    async def handle(request: Request) -> Response:
+        body = await request.body() if request.method == "POST" else b""
+        params = dict(parse_qsl(body.decode("utf-8", "replace"))) if request.method == "POST" else dict(request.query_params)
+        if params.get("code_challenge_method") != "S256":
+            return JSONResponse({"error": "invalid_request", "error_description": "code_challenge_method must be S256"}, status_code=400,
+                                headers={"Cache-Control": "no-store"})
+        sent = False
+
+        async def receive() -> Any:
+            nonlocal sent
+            if sent:
+                return {"type": "http.disconnect"}
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await inner(Request(request.scope, receive))  # type: ignore[no-any-return]
+    return Route(route.path, endpoint=handle, methods=sorted(route.methods or ()))
+
+
 def build_oauth_routes(service: OAuthService, cfg: Config) -> list[Route]:
     issuer = service.issuer()
     if not issuer.startswith("https://") or issuer.endswith("/") or urlparse(issuer).path:
@@ -167,7 +189,8 @@ def build_oauth_routes(service: OAuthService, cfg: Config) -> list[Route]:
         provider, AnyHttpUrl(issuer),
         client_registration_options=ClientRegistrationOptions(enabled=b.allow_dcr, valid_scopes=[OAUTH_SCOPE], default_scopes=[OAUTH_SCOPE]),
         revocation_options=RevocationOptions(enabled=True))
-    routes = [r for r in sdk if r.path != OAUTH_AS_METADATA_PATH]  # SDK metadata hardcodes client_secret_* auth methods
+    routes = [_require_s256(r) if r.path == OAUTH_AUTHORIZE_PATH else r
+              for r in sdk if r.path != OAUTH_AS_METADATA_PATH]  # SDK metadata hardcodes client_secret_* auth methods
     as_meta: dict[str, Any] = {
         "issuer": issuer, "authorization_endpoint": issuer + OAUTH_AUTHORIZE_PATH, "token_endpoint": issuer + OAUTH_TOKEN_PATH,
         "revocation_endpoint": issuer + OAUTH_REVOKE_PATH, "scopes_supported": [OAUTH_SCOPE], "response_types_supported": ["code"],

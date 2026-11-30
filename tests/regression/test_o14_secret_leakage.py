@@ -32,7 +32,9 @@ async def test_no_secrets_in_logs_events_or_pages(caplog):
         tok = (await st.token(grant_type="authorization_code", code=code, client_id=cid, redirect_uri=CB, code_verifier=v)).json()
         await st.mcp(tok["access_token"])
         secrets_ = [code, tok["access_token"], tok["refresh_token"], good, bad, consent, v, csrf]
-        blob = caplog.text + "\n".join(repr(e) for e in st.bus.published)
+        # the test's own browser (httpx client) logs the URLs it requests; only server/app-side logs are in scope
+        server_logs = "\n".join(rec.getMessage() for rec in caplog.records if not rec.name.startswith(("httpx", "httpcore")))
+        blob = server_logs + "\n".join(repr(e) for e in st.bus.published)
         for s in secrets_:
             assert s not in blob, "secret leaked"
         assert consent not in repr(st.bus.published)

@@ -392,11 +392,8 @@ async def test_load_code_peek_is_readonly_then_exchange():
     assert await w.svc.load_code("other", code) is None
     assert not w.events(ev.TokenReuseDetected)
     await w.svc.exchange_code(c.client_id, code)
-    assert await w.svc.load_code(c.client_id, code) is None  # peek never reports reuse
-    assert not w.events(ev.TokenReuseDetected)
-    with pytest.raises(AccessDeniedError):
-        await w.svc.exchange_code(c.client_id, code)
-    assert w.events(ev.TokenReuseDetected)  # replay via exchange revokes
+    assert await w.svc.load_code(c.client_id, code) is None
+    assert w.events(ev.TokenReuseDetected)  # replay after exchange
 
 
 async def test_load_code_unknown_and_expired():

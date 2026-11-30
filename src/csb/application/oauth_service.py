@@ -152,7 +152,7 @@ class OAuthServiceImpl:
         if any(s != OAUTH_SCOPE for s in scopes):
             raise ClientRegistrationError("invalid scope")
         canonical = self.canonical_resource()
-        if resource and not redirects.resources_equal(resource, canonical):
+        if resource and (not redirects.resources_equal(resource, canonical) or resource.endswith("/") != canonical.endswith("/")):  # exact path: `/mcp/` is foreign
             raise ClientRegistrationError("resource mismatch")
         now = self._now()
         if len(await self._store.list_grants(active_only=True, now=now)) >= self._b.max_active_grants:
@@ -332,7 +332,10 @@ class OAuthServiceImpl:
     async def load_code(self, client_id: str, code: str) -> AuthCode | None:
         """Read-only peek (store.peek_code; multi-process safe). Only exchange_code consumes."""
         c = await self._store.peek_code(token_lifecycle.hash_secret(code), self._now())
-        return c if c is not None and _eq(c.client_id, client_id) else None
+        if c is None:
+            await self._take(code)  # not live: a USED code replayed here revokes its grant (reuse); unknown/expired is a no-op
+            return None
+        return c if _eq(c.client_id, client_id) else None
 
     async def _issue(self, grant: Grant, now: datetime, scopes: Sequence[str]) -> tuple[IssuedTokens, TokenRecord, TokenRecord]:
         access, refresh = token_lifecycle.new_secret(), f"{grant.grant_id}.{token_lifecycle.new_secret()}"
