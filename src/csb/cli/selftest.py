@@ -42,7 +42,8 @@ async def jwt_selftest(cfg: Config) -> str:
     if verify(token, a.audience)[a.identity_claim] != a.allowed_emails[0]:
         raise SelfTestError("valid token verified with wrong identity")
     head, payload, sig = token.split(".")
-    for bad, label in ((f"{head}.{payload}.{sig[:-2]}AA", "tampered signature"), (token, "wrong audience")):
+    flipped = sig[:-4] + ("A" if sig[-4] != "A" else "B") + sig[-3:]  # 4th-from-last char: always changes signature bytes
+    for bad, label in ((f"{head}.{payload}.{flipped}", "tampered signature"), (token, "wrong audience")):
         try:
             verify(bad, a.audience if label != "wrong audience" else a.audience + "-x")
         except jwt.PyJWTError:
