@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -6,7 +6,7 @@ from csb.domain import approval as ap
 from csb.domain.hashing import request_hash
 from csb.errors import ApprovalDeniedError, ApprovalExpiredError, ApprovalReplayError
 
-T0 = datetime(2025, 1, 1, tzinfo=timezone.utc)
+T0 = datetime(2025, 1, 1, tzinfo=UTC)
 IN = T0 + timedelta(seconds=10)
 OUT = T0 + timedelta(seconds=120)
 

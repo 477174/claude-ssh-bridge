@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from csb.config.generators import header, quote
+from csb.config.generators import header
 from csb.config.loader import safe_token
 from csb.config.schema import Config
 

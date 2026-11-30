@@ -20,12 +20,14 @@ class StrictFacade(FakeFacade):
 async def test_t3_readtool_nonread_rejected():
     k = Keys()
     f = StrictFacade()
-    async with mcp_stack(k, f) as (url, _f, _s):
-        async with streamablehttp_client(url, headers={"Authorization": f"Bearer {k.mint()}"}) as (r, w, _g):
-            async with ClientSession(r, w) as s:
-                await s.initialize()
-                res = await s.call_tool("ssh_read", {"alias": "web-1", "argv": ["rm", "-rf", "x"]})
-                assert res.isError and "policy_denied" in str(res.content)
-                assert f.calls[-1][0] == "ssh_read"  # never re-labelled as ssh_exec
-                tools = {t.name for t in (await s.list_tools()).tools}
-                assert not tools & {"ssh", "shell", "run", "exec"}  # no generic shell tool
+    async with (
+        mcp_stack(k, f) as (url, _f, _s),
+        streamablehttp_client(url, headers={"Authorization": f"Bearer {k.mint()}"}) as (r, w, _g),
+        ClientSession(r, w) as s,
+    ):
+        await s.initialize()
+        res = await s.call_tool("ssh_read", {"alias": "web-1", "argv": ["rm", "-rf", "x"]})
+        assert res.isError and "policy_denied" in str(res.content)
+        assert f.calls[-1][0] == "ssh_read"  # never re-labelled as ssh_exec
+        tools = {t.name for t in (await s.list_tools()).tools}
+        assert not tools & {"ssh", "shell", "run", "exec"}  # no generic shell tool

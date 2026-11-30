@@ -41,5 +41,5 @@ class IdleMonitor:
             await self._clock.sleep(CHECK_INTERVAL_S)
             try:
                 await self.check()
-            except Exception:  # noqa: BLE001 - keep the loop alive
+            except Exception:
                 log.exception("idle check failed")

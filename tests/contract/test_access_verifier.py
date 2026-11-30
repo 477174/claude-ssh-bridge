@@ -8,8 +8,16 @@ import pytest
 from csb.adapters.jwks_verifier import build_verifier, token_extractor, validate_config
 from csb.errors import AccessDeniedError, ConfigError, InvalidTokenError
 from csb.ports import AccessVerifier
-from tests.integration.test_mcp_support import (AUD, EMAIL, ISS, TEAM, Keys, auth_cfg, jwks_doc,
-                                                mock_client)
+from tests.integration.test_mcp_support import (
+    AUD,
+    EMAIL,
+    ISS,
+    TEAM,
+    Keys,
+    auth_cfg,
+    jwks_doc,
+    mock_client,
+)
 
 PROVIDERS = ["oidc_jwt", "cloudflare_access"]
 
@@ -79,7 +87,10 @@ async def test_alg_none_and_hs256_confusion(provider):
         __import__("cryptography.hazmat.primitives.serialization", fromlist=["x"]).Encoding.PEM,
         __import__("cryptography.hazmat.primitives.serialization", fromlist=["x"]).PublicFormat.SubjectPublicKeyInfo)
     # forge HS256 by hand (PyJWT refuses PEM secrets); header+payload signed with the public key as HMAC secret
-    import base64, hashlib, hmac, json
+    import base64
+    import hashlib
+    import hmac
+    import json
 
     def b64(b: bytes) -> str:
         return base64.urlsafe_b64encode(b).rstrip(b"=").decode()

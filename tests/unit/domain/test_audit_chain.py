@@ -1,12 +1,12 @@
 import hashlib
 import json
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from csb.domain.audit_chain import GENESIS, compute_hash, verify_chain
 
-T = datetime(2025, 1, 1, tzinfo=timezone.utc)
+T = datetime(2025, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True)

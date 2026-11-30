@@ -6,9 +6,9 @@ import asyncio
 import contextlib
 import inspect
 import os
+import platform
 import shutil
 import signal
-import platform
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Collection
@@ -24,31 +24,46 @@ from csb.adapters import jwks_verifier as jv
 from csb.adapters.approval_elicitation import ElicitationChannel
 from csb.adapters.approval_oob import CliApprovalChannel, Ops, approval_ops
 from csb.adapters.audit_file import FileAuditSink
+from csb.adapters.cf_api import CloudflareApiClient
 from csb.adapters.clock import SystemClock
 from csb.adapters.cloudflared import CloudflaredController
-from csb.adapters.egress_ip import EgressIp
 from csb.adapters.control_socket import ControlSocketServer, control_request
+from csb.adapters.egress_ip import EgressIp
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.mcp_server import McpServer, build_app
 from csb.adapters.notify_ntfy import NtfyNotifier
 from csb.adapters.notify_telegram import TelegramNotifier
 from csb.adapters.notify_webhook import WebhookNotifier
+from csb.adapters.process_supervisor import (
+    ForegroundSupervisor,
+    LaunchdSupervisor,
+    SystemdUserSupervisor,
+)
 from csb.adapters.service_user import OsServiceUserManager
 from csb.adapters.ssh_config_resolver import SshGResolver
-from csb.adapters.cf_api import CloudflareApiClient
-from csb.adapters.process_supervisor import ForegroundSupervisor, LaunchdSupervisor, SystemdUserSupervisor
 from csb.adapters.ssh_openssh import OpenSshExecutor
 from csb.adapters.target_installer import OpenSshTargetInstaller
 from csb.adapters.tunnel_none import NoneTunnelController
 from csb.config import drift as drift_mod
-from csb.config.generators import authorized_keys, cloudflared as cloudflared_gen, gate, service, ssh_config
+from csb.config.generators import authorized_keys, gate, service, ssh_config
+from csb.config.generators import cloudflared as cloudflared_gen
 from csb.config.loader import config_hash, expand, validate_semantics
 from csb.config.schema import AliasCfg, Config
 from csb.config.store import TomlConfigStore
 from csb.errors import ConfigError, CsbError
 from csb.ports import (
-    AccessVerifier, ApprovalChannel, AuditSink, Clock, CloudflareApi, ConfigStore, Notifier, ProcessSupervisor,
-    ServiceUserManager, SshConfigResolver, SshExecutor, TunnelController,
+    AccessVerifier,
+    ApprovalChannel,
+    AuditSink,
+    Clock,
+    CloudflareApi,
+    ConfigStore,
+    Notifier,
+    ProcessSupervisor,
+    ServiceUserManager,
+    SshConfigResolver,
+    SshExecutor,
+    TunnelController,
 )
 
 CONTROL_SOCKET_NAME = "control.sock"
@@ -75,13 +90,13 @@ TUNNEL_PROVIDERS: dict[str, TunnelFactory] = {
 def _auth_cloudflare(cfg: Config, client: httpx.AsyncClient) -> AccessVerifier:
     if not cfg.auth.team_domain:
         raise ConfigError("auth.team_domain required for cloudflare_access")
-    return jv.CloudflareAccessVerifier(cfg.auth, client)  # type: ignore[no-any-return]
+    return jv.CloudflareAccessVerifier(cfg.auth, client)
 
 
 def _auth_oidc(cfg: Config, client: httpx.AsyncClient) -> AccessVerifier:
     if not cfg.auth.issuer or not cfg.auth.jwks_url:
         raise ConfigError("auth.issuer and auth.jwks_url required for oidc_jwt")
-    return jv.OidcJwtVerifier(cfg.auth, client)  # type: ignore[no-any-return]
+    return jv.OidcJwtVerifier(cfg.auth, client)
 
 
 AUTH_PROVIDERS: dict[str, Callable[[Config, httpx.AsyncClient], AccessVerifier]] = {
@@ -155,7 +170,8 @@ def default_supervisor() -> str:
 
 def split_channels(cfg: Config) -> tuple[list[str], list[str]]:
     """(approval channel names, notifier names) in config order; unknown name => ConfigError."""
-    ch, nf = [], []
+    ch: list[str] = []
+    nf: list[str] = []
     for n in cfg.approval.channels:
         if n in APPROVAL_CHANNELS:
             ch.append(n)

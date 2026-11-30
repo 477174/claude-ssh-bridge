@@ -1,5 +1,6 @@
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 
 from csb.domain.classification import classify, redact, token_match
 from csb.errors import PolicyDeniedError
@@ -15,7 +16,10 @@ class A:
     read_patterns = ("pm2 status",)
 
 
-def c(*argv, p=P, a=A()):
+_A = A()
+
+
+def c(*argv, p=P, a=_A):
     return classify("prod-db", list(argv), p, a)
 
 

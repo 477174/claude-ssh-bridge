@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 
 from csb.application.doctor import Check, DoctorEnv, run_doctor, summarize
 from tests.fakes.ports import FakeAuditSink, FakeProcessSupervisor, FakeTunnelController
@@ -15,13 +14,13 @@ def _env(tmp_path, **over):
     async def s(v):
         return v
 
-    base = dict(
-        cfg=cfg, state={"enabled": False}, executor=Exec(cfg.aliases), tunnel=FakeTunnelController(),
-        audit=FakeAuditSink(), service_status=lambda: FakeProcessSupervisor(tmp_path).status("csb"),
-        which=lambda b: "/usr/bin/" + b, jwks_status=lambda: s("ok"), jwt_selftest=lambda: s("ok"),
-        egress_ip=lambda alias: s("198.51.100.7"), http_status=lambda u: s(401), perm_problems=lambda: [],
-        drift=lambda: [], hostkey_problems=lambda: [], path_exists=lambda p: True, socket_present=lambda: True,
-        public_url="https://csb.example.com/mcp")
+    base = {
+        "cfg": cfg, "state": {"enabled": False}, "executor": Exec(cfg.aliases), "tunnel": FakeTunnelController(),
+        "audit": FakeAuditSink(), "service_status": lambda: FakeProcessSupervisor(tmp_path).status("csb"),
+        "which": lambda b: "/usr/bin/" + b, "jwks_status": lambda: s("ok"), "jwt_selftest": lambda: s("ok"),
+        "egress_ip": lambda alias: s("198.51.100.7"), "http_status": lambda u: s(401), "perm_problems": list,
+        "drift": list, "hostkey_problems": list, "path_exists": lambda p: True, "socket_present": lambda: True,
+        "public_url": "https://csb.example.com/mcp"}
     base.update(over)
     return DoctorEnv(**base)
 
@@ -129,9 +128,9 @@ def test_cli_doctor_prod_json_and_fix_conflict(cli, svc):
 
 def test_cli_doctor_fix_applies_drift(cli, svc):
     _only_web1(svc)
-    code, out = cli.js("doctor")
+    _code, out = cli.js("doctor")
     assert {c["name"]: c["status"] for c in out["data"]["checks"]}["config.drift"] == "WARN"
-    code, out = cli.js("doctor", "--fix")
+    _code, out = cli.js("doctor", "--fix")
     assert {c["name"]: c["status"] for c in out["data"]["checks"]}["config.drift"] == "PASS"
 
 

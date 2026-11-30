@@ -152,7 +152,8 @@ class FileAuditSink:
                 recs.append(_from_line(ln))
             except (ValueError, KeyError, TypeError):
                 return AuditVerifyReport(ok=False, records=len(recs), first_bad_seq=len(recs) + 1)
-        return verify_chain(recs)
+        rep = verify_chain(recs)
+        return AuditVerifyReport(ok=rep.ok, records=rep.records, first_bad_seq=rep.first_bad_seq)
 
     def tail(self, n: int) -> Sequence[AuditRecord]:
         return self._records()[-n:] if n > 0 else []

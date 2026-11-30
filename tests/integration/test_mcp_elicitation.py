@@ -37,11 +37,13 @@ async def run(cb, r, with_cb=True):
     keys = Keys()
     chan = ElicitationChannel(FakeClock())
     facade = ElicitFacade(chan, r)
-    async with mcp_stack(keys, facade) as (url, _f, _s):
-        async with streamablehttp_client(url, headers={"Authorization": f"Bearer {keys.mint()}"}) as (rd, wr, _g):
-            async with ClientSession(rd, wr, elicitation_callback=cb if with_cb else None) as s:
-                await s.initialize()
-                await s.call_tool("ssh_exec", {"alias": "prod-db", "argv": ["x"]})
+    async with (
+        mcp_stack(keys, facade) as (url, _f, _s),
+        streamablehttp_client(url, headers={"Authorization": f"Bearer {keys.mint()}"}) as (rd, wr, _g),
+        ClientSession(rd, wr, elicitation_callback=cb if with_cb else None) as s,
+    ):
+        await s.initialize()
+        await s.call_tool("ssh_exec", {"alias": "prod-db", "argv": ["x"]})
     return facade.decision
 
 

@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from csb import application as app
 from csb.config.schema import AliasCfg, ApprovalCfg, BridgeCfg, Config, ServerCfg
 from csb.ports import AccessClaims, ApprovalChannel, ApprovalDecision, ApprovalRequest, SshResult
 from tests.fakes.ports import (
-    FakeApprovalChannel, FakeAuditSink, FakeClock, FakeConfigStore, FakeEventBus, FakeNotifier, FakeSshExecutor,
+    FakeApprovalChannel,
+    FakeAuditSink,
+    FakeClock,
+    FakeConfigStore,
+    FakeEventBus,
+    FakeNotifier,
+    FakeSshExecutor,
     FakeTunnelController,
 )
 from tests.fakes.samples import EMAIL, HOST_FP, HOST_KEY, ISSUER, T0, sample_config

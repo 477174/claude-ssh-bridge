@@ -7,7 +7,10 @@ from pathlib import Path
 import pytest
 
 from csb.adapters.process_supervisor import (
-    ForegroundSupervisor, LaunchdSupervisor, SystemdUserSupervisor)
+    ForegroundSupervisor,
+    LaunchdSupervisor,
+    SystemdUserSupervisor,
+)
 from csb.errors import ConfigError
 from csb.ports import ProcessSupervisor
 

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 
 def test_service_install_status_uninstall(cli, svc):
     code, out = cli.js("service", "install")

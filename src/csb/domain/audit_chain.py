@@ -12,12 +12,18 @@ GENESIS = "0" * 64
 
 
 class RecordLike(Protocol):  # structurally satisfied by csb.ports.AuditRecord
-    seq: int
-    ts: datetime
-    event_type: str
-    payload: Mapping[str, Any]
-    prev_hash: str
-    hash: str
+    @property
+    def seq(self) -> int: ...
+    @property
+    def ts(self) -> datetime: ...
+    @property
+    def event_type(self) -> str: ...
+    @property
+    def payload(self) -> Mapping[str, Any]: ...
+    @property
+    def prev_hash(self) -> str: ...
+    @property
+    def hash(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)

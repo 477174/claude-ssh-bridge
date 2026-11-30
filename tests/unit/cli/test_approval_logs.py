@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 from tests.unit.cli.conftest import FakeRuntime
 
 P1 = {"approval_id": "abcdef123456", "request_id": "r1", "alias": "web-1", "argv": ["rm", "x"], "expires_at": "2030-01-01T00:00:00+00:00"}
@@ -39,7 +37,7 @@ def test_approve_declined_and_yes(cli, svc):
 def test_short_prefix_rejected(cli, svc):
     svc.set_daemon()
     svc.pending = [P1]
-    code, out = cli.js("approve", "abcde", "--yes")
+    code, _out = cli.js("approve", "abcde", "--yes")
     assert code == 2
 
 
@@ -80,8 +78,9 @@ def test_logs_since(cli, svc):
 
 
 def test_logs_follow_stops_on_interrupt(cli, svc, monkeypatch):
-    import csb.cli.cmd_approval as m
     import asyncio
+
+    import csb.cli.cmd_approval as m
     asyncio.run(_fill(svc))
     n = {"i": 0}
 

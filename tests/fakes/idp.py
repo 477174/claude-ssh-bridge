@@ -37,7 +37,7 @@ class FakeIdp:
                                 serialization.NoEncryption())
         return jwt.encode(claims, pem, algorithm=alg, headers={"kid": self.kid})
 
-    def serve(self) -> "JwksServer":
+    def serve(self) -> JwksServer:
         return JwksServer(self)
 
 
@@ -46,7 +46,7 @@ class JwksServer:
         outer = idp
 
         class H(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 if not outer.up:
                     self.send_response(503); self.end_headers(); return
                 body = json.dumps(outer.jwks()).encode()

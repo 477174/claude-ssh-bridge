@@ -28,7 +28,7 @@ class FakeCf:
         self.auth.add(req.headers.get("authorization", ""))
         path = req.url.path.removeprefix("/client/v4")
         body = json.loads(req.content) if req.content else None
-        ok = lambda r: httpx.Response(200, json={"success": True, "errors": [], "result": r})  # noqa: E731
+        ok = lambda r: httpx.Response(200, json={"success": True, "errors": [], "result": r})
         if req.method != "GET":
             self.writes.append((req.method, path, body))
         if path == f"/accounts/{ACCT}/access/apps":

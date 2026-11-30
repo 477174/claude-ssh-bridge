@@ -1,12 +1,14 @@
 """Frozen ports (Protocols) + value types crossing them. No logic. Domain/application depend ONLY on this."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from csb.events import Event
+
 
 # ---------- value types ----------
 @dataclass(frozen=True, slots=True)
@@ -175,8 +177,8 @@ class AccessVerifier(Protocol):
 
 @runtime_checkable
 class ConfigStore(Protocol):
-    def load(self) -> "Any": ...  # returns csb.config.schema.Config (validated; refuses insecure perms)
-    def save(self, cfg: "Any") -> None: ...  # atomic write, 0600
+    def load(self) -> Any: ...  # returns csb.config.schema.Config (validated; refuses insecure perms)
+    def save(self, cfg: Any) -> None: ...  # atomic write, 0600
     def path(self) -> Path: ...
     def state_dir(self) -> Path: ...
     def read_state(self) -> Mapping[str, Any]: ...   # enabled flag, panic lock, etc. (state.json)

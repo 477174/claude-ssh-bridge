@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 from tests.unit.cli.conftest import PUB, Cli, FakeRuntime
 
 NI = ["init", "--non-interactive", "--auth-provider", "oidc_jwt", "--issuer", "https://idp.example.com/",
@@ -43,8 +41,7 @@ def test_init_force_overwrites(cli, svc):
 
 def test_init_interactive_prompts(tmp_path):
     c = fresh(tmp_path)
-    answers = "\n".join(["oidc_jwt", "me@example.com", "aud1", "https://idp.example.com/",
-                         "https://idp.example.com/jwks.json", "none", "csb.example.com", "8765", "n"]) + "\n"  # last: decline service user
+    answers = "oidc_jwt\nme@example.com\naud1\nhttps://idp.example.com/\nhttps://idp.example.com/jwks.json\nnone\ncsb.example.com\n8765\nn" + "\n"  # last: decline service user
     r = c("init", input=answers)
     assert r.exit_code == 0, r.output
     assert c.svc.store_obj.load().tunnel.hostname == "csb.example.com"
@@ -122,6 +119,7 @@ def test_sshconf_first_value_wins_and_patterns(tmp_path):
 
 def test_jwt_selftest_rs256_and_es256():
     import asyncio
+
     from csb.cli.selftest import jwt_selftest
     from csb.config.schema import AuthCfg
     from tests.fakes.samples import sample_config

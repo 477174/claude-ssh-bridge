@@ -57,7 +57,7 @@ class ElicitationChannel:
         try:
             supported = session.check_client_capability(
                 mt.ClientCapabilities(elicitation=mt.ElicitationCapability()))
-        except Exception:
+        except Exception:  # noqa: BLE001  # fail-closed: capability probe failure => unavailable
             supported = False
         if not supported:
             return self._decision(req, "unavailable")
@@ -77,7 +77,7 @@ class ElicitationChannel:
         except asyncio.CancelledError:
             task.cancel()
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001  # fail-closed: elicitation error => unavailable
             return self._decision(req, "unavailable")
         finally:
             self._tasks.pop(req.approval_id, None)

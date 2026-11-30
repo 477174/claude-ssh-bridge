@@ -10,7 +10,6 @@ import importlib
 import inspect
 import json
 import os
-import stat
 import sys
 import textwrap
 from pathlib import Path
@@ -22,8 +21,19 @@ import pytest
 
 from tests.conftest import not_applicable, require, require_bin
 from tests.fakes import (
-    FakeAccessVerifier, FakeApprovalChannel, FakeAuditSink, FakeClock, FakeCloudflareApi, FakeConfigStore,
-    FakeEventBus, FakeNotifier, FakeProcessSupervisor, FakeServiceUserManager, FakeSshConfigResolver, FakeSshExecutor, FakeTargetInstaller,
+    FakeAccessVerifier,
+    FakeApprovalChannel,
+    FakeAuditSink,
+    FakeClock,
+    FakeCloudflareApi,
+    FakeConfigStore,
+    FakeEventBus,
+    FakeNotifier,
+    FakeProcessSupervisor,
+    FakeServiceUserManager,
+    FakeSshConfigResolver,
+    FakeSshExecutor,
+    FakeTargetInstaller,
     FakeTunnelController,
 )
 from tests.fakes.idp import FakeIdp
@@ -66,7 +76,7 @@ def bus(kind: str) -> Any:
 # ---------- ssh executor / target installer ----------
 def _ssh_cfg(sshd: Any, tmp: Path) -> Any:
     from csb.config.schema import AliasCfg, SshCfg
-    al = dict(host=sshd.host, user="deploy", port=sshd.port)
+    al = {"host": sshd.host, "user": "deploy", "port": sshd.port}
     return sample_config(
         ssh=SshCfg(key_path=str(sshd.key_path), known_hosts_path=str(sshd.known_hosts), connect_timeout_s=5),
         aliases={"web-1": AliasCfg(host_key_fingerprint=sshd.fingerprint, host_key=HOST_KEY, **al),
@@ -106,7 +116,7 @@ def installer(kind: str, request: pytest.FixtureRequest, tmp: Path) -> SimpleNam
 def ssh_resolver(kind: str, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Both kinds know alias `web-1` -> web.example.com / deploy / 2222; `ghost` is unconfigured (ssh -G echoes the alias)."""
     from csb.ports import SshHostConfig
-    want = dict(alias="web-1", hostname="web.example.com", user="deploy", port_no=2222, unknown="ghost")
+    want = {"alias": "web-1", "hostname": "web.example.com", "user": "deploy", "port_no": 2222, "unknown": "ghost"}
     if kind == "fake":
         table = {"web-1": SshHostConfig("web.example.com", "deploy", 2222, "bastion", ("~/.ssh/k1",))}
         return SimpleNamespace(port=FakeSshConfigResolver(table), proxy="bastion", **want)
@@ -207,7 +217,7 @@ def verifier(kind: str, tmp: Path, request: pytest.FixtureRequest) -> SimpleName
     from csb.config.schema import AuthCfg
     auth = AuthCfg(provider="oidc_jwt", allowed_emails=(EMAIL,), audience=AUDIENCE, issuer=ISSUER, jwks_url=srv.url,
                    leeway_s=0, jwks_cache_ttl_s=60)
-    cfg = sample_config(auth=auth)
+    sample_config(auth=auth)
     cls = load_class("jwks_verifier", "OidcJwtVerifier")
     client = httpx.AsyncClient()
     v = cls(auth, client)
@@ -281,7 +291,7 @@ def supervisor(kind: str, tmp: Path) -> SimpleNamespace:
 
 def subprocess_ok(cmd: list[str]) -> bool:
     import subprocess
-    return subprocess.run(cmd, capture_output=True).returncode == 0
+    return subprocess.run(cmd, capture_output=True, check=False).returncode == 0
 
 
 # ---------- cloudflare api ----------

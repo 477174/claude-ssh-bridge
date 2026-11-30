@@ -5,7 +5,7 @@ import pytest
 from csb import events as ev
 from csb.errors import CsbError
 from tests.fakes.samples import T0
-from tests.unit.application.world import CALLER, make_world
+from tests.unit.application.world import make_world
 
 AT = T0
 SAMPLES = [

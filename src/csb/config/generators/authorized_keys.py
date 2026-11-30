@@ -27,7 +27,7 @@ def render(pubkey: str, cidrs: Sequence[str], *, comment: str | None = None,
         raise ConfigError("unsafe gate path")
     opts: list[str] = []
     if cidrs:
-        opts.append('from="%s"' % ",".join(_norm_cidrs(cidrs)))
+        opts.append(f'from="{",".join(_norm_cidrs(cidrs))}"')
     elif allow_any_source:
         warnings.warn("authorized_keys without from=: key usable from any source address",
                       UserWarning, stacklevel=2)

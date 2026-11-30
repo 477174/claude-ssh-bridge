@@ -7,7 +7,7 @@ from csb.adapters.ssh_openssh import OpenSshExecutor
 from csb.config.schema import AliasCfg, SshCfg
 from csb.errors import HostKeyMismatchError
 from csb.ports import SshRequest
-from tests.contract._fake_ssh import calls, make_fake_ssh, set_mode
+from tests.contract._fake_ssh import calls, make_fake_ssh
 from tests.fakes.samples import HOST_FP, HOST_KEY
 
 A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)

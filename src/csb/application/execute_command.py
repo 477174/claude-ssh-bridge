@@ -12,12 +12,24 @@ from csb.domain.egress import egress_allowed
 from csb.domain.hashing import request_hash
 from csb.domain.ratelimit import TokenBucket
 from csb.errors import (
-    AliasNotAllowedError, ApprovalDeniedError, ApprovalExpiredError, ApprovalNotFoundError,
-    ApprovalReplayError, CsbError, EgressMismatchError, PolicyDeniedError, RateLimitedError,
+    AliasNotAllowedError,
+    ApprovalDeniedError,
+    ApprovalExpiredError,
+    ApprovalNotFoundError,
+    ApprovalReplayError,
+    CsbError,
+    EgressMismatchError,
+    PolicyDeniedError,
+    RateLimitedError,
 )
 from csb.events import (
-    CommandClassified, CommandCompleted, CommandFailed, CommandRejected, CommandRequested,
-    CommandStarted, RateLimitHit,
+    CommandClassified,
+    CommandCompleted,
+    CommandFailed,
+    CommandRejected,
+    CommandRequested,
+    CommandStarted,
+    RateLimitHit,
 )
 from csb.ports import AccessClaims, Clock, EventBus, SshExecutor, SshRequest
 
@@ -143,7 +155,7 @@ class ExecuteCommand:
             await self._bus.publish(CommandStarted(at=self._clock.now(), request_id=rid, alias=alias, argv=argv))
             try:
                 res = await self._ssh.run(SshRequest(alias, argv, self._cfg.ssh.exec_timeout_s, self._cfg.ssh.max_output_bytes))
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 ce = err if isinstance(err, CsbError) else CsbError("ssh execution failed")
                 ce.details["reported"] = True
                 await self._bus.publish(CommandFailed(

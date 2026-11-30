@@ -42,7 +42,7 @@ def domain_violations(src: Path) -> list[str]:
     bad = []
     for f in py_files(src, "domain"):
         for m, ln in imports(f):
-            if _stdlib(m) or m == "csb.domain" or m.startswith("csb.domain.") or m in DOMAIN_OK or m.startswith(tuple(f"{d}." for d in DOMAIN_OK)):
+            if _stdlib(m) or m == "csb.domain" or m.startswith(("csb.domain.", *(f"{d}." for d in DOMAIN_OK))) or m in DOMAIN_OK:
                 continue
             bad.append(f"{f}:{ln} domain imports {m}")
     return bad
@@ -201,9 +201,9 @@ HOST_ALLOW = ("example.com", "example.org", "example.net", "localhost", "cloudfl
               "github.com", "claude.ai", "code.claude.com", "developers.cloudflare.com", "api.telegram.org",
               "anthropic.com", "githubusercontent.com", "ipify.org", "python.org", "cloudflare.com", "apple.com")
 TLDS = "com|org|net|cloud|xyz|info|biz"
-HOST_RE = re.compile(rf"(?<![\w@.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:{TLDS}))(?![\w(-])", re.I)
+HOST_RE = re.compile(rf"(?<![\w@.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:{TLDS}))(?![\w(-])", re.IGNORECASE)
 IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?!\.?\d)")
-IPV6_RE = re.compile(r"(?<![\w:.])([0-9a-f:]*:[0-9a-f:]*)(?![\w:])", re.I)
+IPV6_RE = re.compile(r"(?<![\w:.])([0-9a-f:]*:[0-9a-f:]*)(?![\w:])", re.IGNORECASE)
 SKIP_SUFFIX = (".lock", ".png", ".jpg", ".ico", ".pyc")
 
 

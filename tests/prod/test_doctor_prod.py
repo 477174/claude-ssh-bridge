@@ -26,7 +26,7 @@ def run_doctor() -> subprocess.CompletedProcess:
     cmd = [csb, "--json"]
     if os.environ.get("CSB_CONFIG"):
         cmd += ["--config", os.environ["CSB_CONFIG"]]
-    return subprocess.run([*cmd, "doctor", "--prod"], capture_output=True, text=True, timeout=300)
+    return subprocess.run([*cmd, "doctor", "--prod"], capture_output=True, text=True, timeout=300, check=False)
 
 
 def test_doctor_prod_no_fail():

@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from csb.errors import CsbError
 from csb.events import (
-    BridgeDisabled, BridgeEnabled, CommandCompleted, CommandFailed, CommandRequested, CommandStarted, Event,
+    BridgeDisabled,
+    BridgeEnabled,
+    CommandCompleted,
+    CommandFailed,
+    CommandRequested,
+    CommandStarted,
+    Event,
     PanicTriggered,
 )
-from csb.ports import AuditSink, Clock, TunnelController
+from csb.ports import AuditSink, TunnelController
 
 from .bridge_state import BridgeStateService
 from .common import event_payload

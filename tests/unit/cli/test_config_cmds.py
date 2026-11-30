@@ -64,7 +64,7 @@ def test_set_typed_value(cli, svc):
 
 
 def test_set_invalid_rejected_and_unchanged(cli, svc):
-    code, out = cli.js("config", "set", "server.port", "80")
+    code, _out = cli.js("config", "set", "server.port", "80")
     assert code == 2 and svc.store_obj.load().server.port == 8765
     assert cli.js("config", "set", "nope.x", "1")[0] == 2
     assert cli.js("config", "set", "server.bind_host", "0.0.0.0")[0] == 2

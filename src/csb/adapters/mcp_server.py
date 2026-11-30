@@ -66,7 +66,7 @@ class AuthMiddleware:
             status = 403 if type(exc) is AccessDeniedError else 401
             await self._deny(scope, send, status, code, None, "unauthorized" if status == 401 else "forbidden")
             return
-        except Exception:  # anything unexpected => deny
+        except Exception:  # noqa: BLE001  # fail-closed: anything unexpected => deny
             await self._deny(scope, send, 401, "invalid_token", None, "unauthorized")
             return
         scope["state"] = {**scope.get("state", {}), CLAIMS_KEY: claims}
@@ -80,7 +80,7 @@ class AuthMiddleware:
             try:
                 await self.publish(AccessDenied(at=self.clock.now(), reason_code=code,
                                                 remote_addr=client[0] if client else None, email=email))
-            except Exception:
+            except Exception:  # noqa: BLE001, S110  # fail-closed: audit/notify failure must not open the gate
                 pass  # audit/notify failure must not open the gate
         await _respond(send, status, msg)
 
