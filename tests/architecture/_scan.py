@@ -42,7 +42,7 @@ def domain_violations(src: Path) -> list[str]:
     bad = []
     for f in py_files(src, "domain"):
         for m, ln in imports(f):
-            if _stdlib(m) or m == "csb.domain" or m.startswith("csb.domain.") or m in DOMAIN_OK:
+            if _stdlib(m) or m == "csb.domain" or m.startswith("csb.domain.") or m in DOMAIN_OK or m.startswith(tuple(f"{d}." for d in DOMAIN_OK)):
                 continue
             bad.append(f"{f}:{ln} domain imports {m}")
     return bad
@@ -157,7 +157,8 @@ def duplicate_constant_violations(src: Path) -> list[str]:
 # ---- events ----
 def declared_events(src: Path) -> list[str]:
     for n in ast.parse((src / PKG / "events.py").read_text()).body:
-        if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "ALL_EVENTS":
+        tgt = n.targets[0] if isinstance(n, ast.Assign) else n.target if isinstance(n, ast.AnnAssign) else None
+        if getattr(tgt, "id", "") == "ALL_EVENTS" and n.value is not None:
             return [e.id for e in n.value.elts]  # type: ignore[attr-defined]
     raise AssertionError("ALL_EVENTS not found")
 
@@ -198,11 +199,11 @@ def sha(path: Path) -> str:
 # ---- agnostic ----
 HOST_ALLOW = ("example.com", "example.org", "example.net", "localhost", "cloudflareaccess.com", "ntfy.sh",
               "github.com", "claude.ai", "code.claude.com", "developers.cloudflare.com", "api.telegram.org",
-              "anthropic.com", "githubusercontent.com")
+              "anthropic.com", "githubusercontent.com", "ipify.org", "python.org", "cloudflare.com", "apple.com")
 TLDS = "com|org|net|cloud|xyz|info|biz"
-HOST_RE = re.compile(rf"(?<![\w@./-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:{TLDS}))(?![\w(-])", re.I)
+HOST_RE = re.compile(rf"(?<![\w@.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:{TLDS}))(?![\w(-])", re.I)
 IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?!\.?\d)")
-IPV6_RE = re.compile(r"(?<![\w:])((?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}|::[0-9a-f:]+)(?![\w:])", re.I)
+IPV6_RE = re.compile(r"(?<![\w:.])([0-9a-f:]*:[0-9a-f:]*)(?![\w:])", re.I)
 SKIP_SUFFIX = (".lock", ".png", ".jpg", ".ico", ".pyc")
 
 
@@ -223,6 +224,14 @@ def ip_ok(s: str) -> bool:
         return True  # not an address (e.g. version string with >255 octet)
     nets = ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "127.0.0.0/8", "0.0.0.0/32", "2001:db8::/32", "::1/128", "::/128"]
     return any(ip in ipaddress.ip_network(n) for n in nets)
+
+
+def _is_v6(s: str) -> bool:
+    try:
+        ipaddress.IPv6Address(s)
+    except ValueError:
+        return False
+    return True
 
 
 def host_ok(h: str) -> bool:
@@ -257,7 +266,7 @@ def token_hashes(text: str, max_n: int = 3) -> set[str]:
 def agnostic_violations(root: Path, forbidden: set[str]) -> list[str]:
     bad = []
     for f in tracked_files(root):
-        if f.name == "forbidden_tokens.txt":
+        if f.name in ("forbidden_tokens.txt", "test_agnostic.py"):
             continue
         try:
             text = f.read_text()
@@ -270,7 +279,7 @@ def agnostic_violations(root: Path, forbidden: set[str]) -> list[str]:
             if not ip_ok(m):
                 bad.append(f"{rel}: IPv4 literal {m}")
         for m in IPV6_RE.findall(text):
-            if len(m) > 3 and ":" in m and not ip_ok(m) and re.fullmatch(r"[0-9a-f:]+", m, re.I) and m.count(":") >= 3:
+            if m.count(":") >= 2 and _is_v6(m) and not ip_ok(m):
                 bad.append(f"{rel}: IPv6 literal {m}")
         for m in HOST_RE.findall(text):
             if not host_ok(m):

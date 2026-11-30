@@ -19,7 +19,7 @@ def test_conforms(r):
 
 async def test_resolves_configured_alias(r):
     h = await r.port.resolve(r.alias)
-    assert (h.hostname, h.user, h.port, h.proxy_jump) == (r.hostname, r.user, r.port, r.proxy)
+    assert (h.hostname, h.user, h.port, h.proxy_jump) == (r.hostname, r.user, r.port_no, r.proxy)
     assert len(h.identity_files) >= 1 and h.identity_files[0].endswith("k1")
 
 

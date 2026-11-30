@@ -28,3 +28,8 @@ def test_control_application_allowed_ok(seeded):
 
 def test_control_cli_importing_adapter_caught(seeded):
     assert s.adapter_import_violations(seeded({"cli/cmd.py": "from csb.adapters.audit_file import X\n", "composition.py": "from csb.adapters import clock\n"}))
+
+
+def test_control_domain_ports_and_adapters_caught(seeded):
+    assert s.domain_violations(seeded({"domain/p.py": "from csb.ports import Clock\n"}))
+    assert s.domain_violations(seeded({"domain/q.py": "import csb.adapters.clock\n"}))

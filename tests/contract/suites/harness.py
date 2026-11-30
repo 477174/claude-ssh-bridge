@@ -106,7 +106,7 @@ def installer(kind: str, request: pytest.FixtureRequest, tmp: Path) -> SimpleNam
 def ssh_resolver(kind: str, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Both kinds know alias `web-1` -> web.example.com / deploy / 2222; `ghost` is unconfigured (ssh -G echoes the alias)."""
     from csb.ports import SshHostConfig
-    want = dict(alias="web-1", hostname="web.example.com", user="deploy", port=2222, unknown="ghost")
+    want = dict(alias="web-1", hostname="web.example.com", user="deploy", port_no=2222, unknown="ghost")
     if kind == "fake":
         table = {"web-1": SshHostConfig("web.example.com", "deploy", 2222, "bastion", ("~/.ssh/k1",))}
         return SimpleNamespace(port=FakeSshConfigResolver(table), proxy="bastion", **want)
@@ -115,7 +115,11 @@ def ssh_resolver(kind: str, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Simpl
     (tmp / ".ssh" / "config").write_text(
         "Host web-1\n  HostName web.example.com\n  User deploy\n  Port 2222\n  ProxyJump bastion\n  IdentityFile ~/.ssh/k1\n")
     monkeypatch.setenv("HOME", str(tmp))
-    return SimpleNamespace(port=load_class("ssh_config_resolver", "SshGResolver")(), proxy="bastion", **want)
+    # ssh resolves ~ via passwd, not $HOME -> force the config with -F through a wrapper
+    wrap = tmp / "ssh-wrap"
+    wrap.write_text(f'#!/bin/sh\nexec ssh -F "{tmp}/.ssh/config" "$@"\n')
+    wrap.chmod(0o755)
+    return SimpleNamespace(port=load_class("ssh_config_resolver", "SshGResolver")(str(wrap)), proxy="bastion", **want)
 
 
 # ---------- service user manager ----------
