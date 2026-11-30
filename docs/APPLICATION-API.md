@@ -16,8 +16,8 @@ async def run_op(app: App, op: str, args: dict | None = None) -> Any
     # (raises CsbError "server not running"). Server-side errors are re-raised as the CsbError subclass (code preserved).
     # args: on {"clear_panic": bool}; approve/deny {"id": <prefix>=6+ chars}
 ```
-`App` (dataclass): `cfg: Config`, `store: ConfigStore`, `clock`, `bus: AuditedBus`, `state: BridgeStateService`, `bridge: SetBridgeState`, `panic: Panic`, `status: Status`, `decide: DecideApproval`, `drift: CheckDrift`, `config_apply: ConfigApply`, `aliases: AliasAdmin`, `targets: TargetAdmin`, `tunnel_admin: TunnelAdmin`, `service: ServiceAdmin`, `keys: KeyAdmin`, `ssh: SshExecutor`, `tunnel: TunnelController`, `audit: FileAuditSink`(AuditSink), `verifier: AccessVerifier`, `notifiers`, `channels`.
-Registries (config-keyed, unknown => `ConfigError`): `TUNNEL_PROVIDERS`, `AUTH_PROVIDERS`, `APPROVAL_CHANNELS`, `NOTIFIERS`, `SUPERVISORS`. Service supervisor chosen with `build_supervisor(name)`.
+`App` (dataclass): `cfg: Config`, `store: ConfigStore`, `clock`, `bus: AuditedBus`, `state: BridgeStateService`, `bridge: SetBridgeState`, `panic: Panic`, `status: Status`, `decide: DecideApproval`, `drift: CheckDrift`, `config_apply: ConfigApply`, `aliases: AliasAdmin`, `targets: TargetAdmin`, `tunnel_admin: TunnelAdmin`, `service_admin(supervisor=None) -> ServiceAdmin` (method), `keys: KeyAdmin`, `serve_uc: Serve`, `cli_channel`, `facade`, `ssh: SshExecutor`, `tunnel: TunnelController`, `audit: FileAuditSink`(AuditSink), `verifier: AccessVerifier`, `notifiers`, `channels`.
+Registries (config-keyed, unknown => `ConfigError`): `TUNNEL_PROVIDERS`, `AUTH_PROVIDERS`, `APPROVAL_CHANNELS`, `NOTIFIERS`, `SUPERVISORS`. `app.service_admin("systemd_user|launchd|foreground")` builds the supervisor + unit text.
 
 ## Use cases (`csb.application`)
 | Use case | Call | Notes |
