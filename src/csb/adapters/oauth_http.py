@@ -157,26 +157,34 @@ def _json_route(path: str, doc: dict[str, Any]) -> Route:
     return Route(path, endpoint=cors_middleware(handle, ["GET", "OPTIONS"]), methods=["GET", "OPTIONS"])
 
 
-def _require_s256(route: Route) -> Route:
-    """RFC 7636 defaults an absent method to `plain` (the SDK to S256): this server is S256-only, so an absent/other method is rejected up front."""
-    inner = route.endpoint
+class _RequireS256:
+    """RFC 7636 defaults an absent method to `plain` (the SDK to S256): this server is S256-only, so an absent/other method is rejected up front.
+    ASGI wrapper (the SDK authorize endpoint is an ASGI app); the POST body is replayed to it."""
 
-    async def handle(request: Request) -> Response:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        request = Request(scope, receive)
         body = await request.body() if request.method == "POST" else b""
         params = dict(parse_qsl(body.decode("utf-8", "replace"))) if request.method == "POST" else dict(request.query_params)
         if params.get("code_challenge_method") != "S256":
-            return JSONResponse({"error": "invalid_request", "error_description": "code_challenge_method must be S256"}, status_code=400,
-                                headers={"Cache-Control": "no-store"})
+            await JSONResponse({"error": "invalid_request", "error_description": "code_challenge_method must be S256"}, status_code=400,
+                               headers={"Cache-Control": "no-store"})(scope, receive, send)
+            return
         sent = False
 
-        async def receive() -> Any:
+        async def replay() -> Any:
             nonlocal sent
             if sent:
                 return {"type": "http.disconnect"}
             sent = True
             return {"type": "http.request", "body": body, "more_body": False}
-        return await inner(Request(request.scope, receive))  # type: ignore[no-any-return]
-    return Route(route.path, endpoint=handle, methods=sorted(route.methods or ()))
+        await self._inner(scope, replay, send)
+
+
+def _require_s256(route: Route) -> Route:
+    return Route(route.path, endpoint=_RequireS256(route.endpoint), methods=sorted(route.methods or ()))
 
 
 def build_oauth_routes(service: OAuthService, cfg: Config) -> list[Route]:
