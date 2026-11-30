@@ -187,10 +187,18 @@ class SessionRevoked(Event):
     actor: str = "cli"
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConsentRequested(Event):  # a login awaits CLI consent; NEVER carries the consent code (owner reads it on the login page)
+    consent_request_id: str  # opaque public id; NOT the code and not derivable from it
+    client_name: str
+    created_at: datetime
+    expires_at: datetime
+
+
 ALL_EVENTS: tuple[type[Event], ...] = (
     CommandRequested, CommandClassified, CommandRejected, ApprovalRequested, ApprovalGranted,
     ApprovalDenied, ApprovalExpired, CommandStarted, CommandCompleted, CommandFailed,
     BridgeEnabled, BridgeDisabled, PanicTriggered, AccessDenied, ConfigDriftDetected, RateLimitHit,
     OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
-    LoginFailed, LoginLockedOut, SessionRevoked,
+    LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested,
 )

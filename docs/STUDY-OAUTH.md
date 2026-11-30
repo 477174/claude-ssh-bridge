@@ -242,3 +242,6 @@ Waves: **W1** WP1, WP2, WP8 · **W2** WP3, WP4 · **W3** WP5, WP6 · **W4** WP7.
 
 ## 16. Citations
 MCP authorization spec 2026-07-28 (`/basic/authorization`, `/authorization/client-registration`); RFC 9728, 8414, 7591, 8707, 7636, 7009, 9207, 6749/6750, 9700; OAuth 2.1 draft-13; draft-ietf-oauth-client-id-metadata-document-00; RFC 6238/4226; Claude Help Center "Get started with custom connectors using remote MCP"; `mcp` 1.25.0 source (`server/auth/**`, `client/auth/oauth2.py`).
+
+## Amendment 4
+See docs/CONTRACT-AMENDMENT-4.md: ConsentRequested event, grace default 10 s, TOTP label/account persisted at enrol, mirror guard test, refresh ordering expired-before-reuse.

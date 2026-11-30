@@ -44,7 +44,7 @@ def test_lifecycle(v):
     assert v.enrolled() and not v.confirmed()
     assert e.otpauth_uri.startswith("otpauth://totp/csb:h.example.com?secret=" + e.secret_b32)
     assert len(totp.from_b32(e.secret_b32)) == 20
-    assert v.show_enrolment().secret_b32 == e.secret_b32
+    assert v.show_enrolment() == e  # label/account persisted at enrol time
     assert v.match(code_for(e), NOW, 1) == totp.step_at(NOW)  # usable before confirmation (first code)
     v.mark_confirmed()
     assert v.confirmed()

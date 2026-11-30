@@ -79,7 +79,7 @@ class BuiltinAuthCfg(_M):
     # --- tokens ---
     access_token_ttl_s: int = Field(3600, ge=60, le=86400)
     session_max_age_days: int = Field(30, ge=1, le=365)  # absolute grant lifetime; afterwards TOTP (+consent) again
-    refresh_reuse_grace_s: int = Field(0, ge=0, le=60)  # >0 tolerates a retried refresh of the just-rotated token (returns 400 invalid_grant, no family revoke)
+    refresh_reuse_grace_s: int = Field(10, ge=0, le=60)  # >0 tolerates a retried refresh of the just-rotated token (returns 400 invalid_grant, no family revoke)
     auth_code_ttl_s: int = Field(60, ge=10, le=120)
     login_ttl_s: int = Field(300, ge=60, le=900)  # lifetime of a pending authorization (login page)
     max_active_grants: int = Field(5, ge=1, le=50)

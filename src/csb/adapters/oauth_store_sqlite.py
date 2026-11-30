@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
+from csb.domain.token_lifecycle import refresh_decision
 from csb.errors import OAuthStoreError
 from csb.ports import (
     AccessLookup,
@@ -31,23 +32,6 @@ from csb.ports import (
     RotateResult,
     TokenRecord,
 )
-
-try:  # WP1 (domain/token_lifecycle.py); local fallback = frozen STUDY-OAUTH §6 semantics until merged
-    from csb.domain.token_lifecycle import refresh_decision
-except ImportError:  # pragma: no cover
-    def refresh_decision(token, grant, now, grace_s):  # type: ignore[no-redef]
-        if token is None or grant is None:
-            return "unknown"
-        if grant.revoked_at is not None:
-            return "revoked"
-        if now >= grant.expires_at:
-            return "expired"
-        if token.status == "revoked":
-            return "revoked"
-        if token.status == "used":
-            used = token.used_at
-            return "reuse_in_grace" if used is not None and (now - used).total_seconds() <= grace_s else "reuse"
-        return "expired" if now >= token.expires_at else "ok"
 
 SCHEMA_VERSION = 1
 T = TypeVar("T")

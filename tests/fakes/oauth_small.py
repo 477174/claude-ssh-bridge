@@ -13,6 +13,7 @@ class FakeTotpVerifier:
     def __init__(self) -> None:
         self._secret: str | None = None
         self._confirmed = False
+        self._label, self._account = "csb", "csb"
 
     def enrolled(self) -> bool:
         return self._secret is not None
@@ -21,7 +22,7 @@ class FakeTotpVerifier:
         return self._secret is not None and self._confirmed
 
     def enrol(self, *, label: str, account: str) -> TotpEnrolment:
-        self._secret, self._confirmed = totp.b32(totp.new_secret()), False
+        self._secret, self._confirmed, self._label, self._account = totp.b32(totp.new_secret()), False, label, account
         return TotpEnrolment(self._secret, totp.otpauth_uri(self._secret, label, account))
 
     def show_enrolment(self) -> TotpEnrolment:
@@ -29,7 +30,7 @@ class FakeTotpVerifier:
             raise TotpNotEnrolledError("not enrolled")
         if self._confirmed:
             raise ConfigError("already confirmed")
-        return TotpEnrolment(self._secret, totp.otpauth_uri(self._secret, "csb", "csb"))
+        return TotpEnrolment(self._secret, totp.otpauth_uri(self._secret, self._label, self._account))
 
     def mark_confirmed(self) -> None:
         if self._secret is None:
