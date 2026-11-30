@@ -195,10 +195,16 @@ class ConsentRequested(Event):  # a login awaits CLI consent; NEVER carries the 
     expires_at: datetime
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConsentDenied(Event):  # owner denied a pending consent on the host; NEVER carries the consent code
+    client_id: str
+    actor: str
+
+
 ALL_EVENTS: tuple[type[Event], ...] = (
     CommandRequested, CommandClassified, CommandRejected, ApprovalRequested, ApprovalGranted,
     ApprovalDenied, ApprovalExpired, CommandStarted, CommandCompleted, CommandFailed,
     BridgeEnabled, BridgeDisabled, PanicTriggered, AccessDenied, ConfigDriftDetected, RateLimitHit,
     OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
-    LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested,
+    LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested, ConsentDenied,
 )

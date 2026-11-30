@@ -41,3 +41,16 @@ def test_warns(tmp_path):
 
 def test_missing_probe_fails(tmp_path):
     assert _run(tmp_path, None)["auth.builtin.probe"].status == "FAIL"
+
+
+def test_lockout_and_stale_session_warns(tmp_path):
+    async def one():
+        return ["login lockout active (global)"]
+
+    async def two():
+        return ["1 session(s) older than 80%"]
+    p = OAuthProbe(lambda: [], lambda: [], one, lockout_problems=one, stale_session_problems=two)
+    c = _run(tmp_path, p)
+    assert c["auth.builtin.lockout"].status == "WARN" and c["auth.builtin.sessions"].status == "WARN"
+    c = _run(tmp_path, _probe())
+    assert "auth.builtin.lockout" not in c

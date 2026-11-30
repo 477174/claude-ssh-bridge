@@ -33,6 +33,7 @@ SAMPLES = [
     ev.LoginLockedOut(at=AT, scope="global", client_id=None, locked_until=AT + timedelta(minutes=1), level=1),
     ev.SessionRevoked(at=AT, grant_id="g", client_id="c", count=1, reason="cli"),
     ev.ConsentRequested(at=AT, consent_request_id="r", client_name="n", created_at=AT, expires_at=AT + timedelta(minutes=5)),
+    ev.ConsentDenied(at=AT, client_id="c", actor="uid:1"),
 ]
 
 

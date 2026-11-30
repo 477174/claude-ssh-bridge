@@ -25,12 +25,13 @@ OAUTH_EVENTS = [
     ev.LoginLockedOut(at=AT, scope="client", client_id="cid", locked_until=AT + timedelta(minutes=1), level=1),
     ev.SessionRevoked(at=AT, grant_id=None, client_id=None, count=2, reason="panic"),
     ev.ConsentRequested(at=AT, consent_request_id="rq", client_name="Claude", created_at=AT, expires_at=AT + timedelta(minutes=5)),
+    ev.ConsentDenied(at=AT, client_id="cid", actor="uid:1"),
 ]
 
 
 def test_samples_cover_every_oauth_event():
     oauth = {t for t in ev.ALL_EVENTS if t.__name__ in {"OAuthClientRegistered", "AuthorizationGranted", "TokenIssued", "TokenRefreshed",
-                                                       "TokenReuseDetected", "LoginFailed", "LoginLockedOut", "SessionRevoked", "ConsentRequested"}}
+                                                       "TokenReuseDetected", "LoginFailed", "LoginLockedOut", "SessionRevoked", "ConsentRequested", "ConsentDenied"}}
     assert {type(e) for e in OAUTH_EVENTS} == oauth and len(oauth) == 9
 
 

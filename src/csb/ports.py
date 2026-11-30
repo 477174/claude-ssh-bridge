@@ -270,7 +270,7 @@ class ServiceUserManager(Protocol):
 ClientKind = Literal["dcr", "cimd"]
 TokenKind = Literal["access", "refresh"]
 TokenStatus = Literal["active", "used", "revoked"]
-ConsentState = Literal["not_required", "pending", "approved"]
+ConsentState = Literal["not_required", "pending", "approved", "denied"]
 RevokeReason = Literal["cli", "reuse", "panic", "off", "totp_reset", "expired", "client_deleted"]
 
 
@@ -404,7 +404,7 @@ class ClientRegistrationRequest:
     scope: str | None
 
 
-LoginStatus = Literal["redirect", "wait_consent", "invalid_code", "locked", "expired", "bad_csrf"]
+LoginStatus = Literal["redirect", "wait_consent", "invalid_code", "locked", "expired", "bad_csrf", "denied"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,6 +513,7 @@ class OAuthService(Protocol):
         ...
     async def poll_login(self, txn_id: str, csrf: str) -> LoginResult: ...  # wait page refresh: redirect once consent approved
     async def approve_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # `csb consent <code>`; case-insensitive, ignores '-'; ConsentNotFoundError
+    async def deny_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # Amendment 6: `csb consent --deny`; clears the code, consent="denied"; ConsentNotFoundError
     async def pending_consents(self) -> Sequence[AuthTxn]: ...
     async def gc(self) -> int: ...  # expired txns/codes/tokens/grants, idle DCR clients
     # token endpoint

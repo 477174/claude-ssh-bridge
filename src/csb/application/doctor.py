@@ -33,6 +33,8 @@ class OAuthProbe:
     totp_problems: Callable[[], list[str]]  # enrolled+confirmed, 0600, owner
     store_problems: Callable[[], list[str]]  # oauth.db perms/owner
     metadata_problems: Callable[[], Awaitable[list[str]]]  # in-process ASGI GET PRM/AS metadata + 401 challenge
+    lockout_problems: Callable[[], Awaitable[list[str]]] | None = None  # WARN: active lockout
+    stale_session_problems: Callable[[], Awaitable[list[str]]] | None = None  # WARN: sessions older than 80% of session_max_age_days
 
 
 @dataclass
@@ -114,9 +116,9 @@ async def _builtin_checks(env: DoctorEnv) -> list[Check]:
         out.append(Check("auth.builtin.probe", "FAIL", "no builtin OAuth probe available"))
         return out
 
-    def probe(name: str, ok: str, fn: Callable[[], Awaitable[list[str]]]) -> Awaitable[Check]:
+    def probe(name: str, ok: str, fn: Callable[[], Awaitable[list[str]]], level: str = "FAIL") -> Awaitable[Check]:
         async def run() -> Check:
-            return _lines(name, await fn(), ok)
+            return _lines(name, await fn(), ok, level)
         return _safe(name, run)
 
     async def sync(f: Callable[[], list[str]]) -> list[str]:
@@ -124,6 +126,10 @@ async def _builtin_checks(env: DoctorEnv) -> list[Check]:
     out.append(await probe("auth.builtin.totp", "TOTP enrolled, confirmed, 0600, owner ok", partial(sync, pr.totp_problems)))
     out.append(await probe("auth.builtin.store", "oauth store perms ok", partial(sync, pr.store_problems)))
     out.append(await probe("auth.builtin.metadata", "OAuth metadata + 401 challenge served locally", pr.metadata_problems))
+    if pr.lockout_problems is not None:
+        out.append(await probe("auth.builtin.lockout", "no active lockout", pr.lockout_problems, "WARN"))
+    if pr.stale_session_problems is not None:
+        out.append(await probe("auth.builtin.sessions", "no sessions near max age", pr.stale_session_problems, "WARN"))
     return out
 
 

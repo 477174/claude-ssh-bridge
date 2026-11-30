@@ -83,6 +83,18 @@ def test_tunnel_setup_rejects_open_token_perms(cli, svc, tmp_path):
     assert cli.js("tunnel", "setup", "--api-token-file", str(tok))[0] == 2
 
 
+def test_tunnel_setup_builtin_skips_access_provisioning(cli, svc, tmp_path):
+    _cloudflare(svc)
+    cfg = svc.store_obj.load()
+    svc.store_obj.save(cfg.model_copy(update={"auth": cfg.auth.model_copy(update={"provider": "builtin"})}))
+    svc.api_args = None
+    code, out = cli.js("tunnel", "setup")
+    assert code == 0 and out["data"]["api"] is False and svc._tunnel.setups == [] and svc.api_args is None
+    code, out = cli.js("tunnel", "setup", "--apply")
+    assert code == 0 and svc._tunnel.setups == [("tun", "csb.example.com", 8765)] and svc.api_args is None
+    assert svc.store_obj.load().auth.audience == cfg.auth.audience
+
+
 def test_connector_claude_rules_and_url(cli):
     code, out = cli.js("connector", "instructions", "--client", "claude")
     d = out["data"]

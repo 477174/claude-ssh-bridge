@@ -17,7 +17,7 @@ import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
@@ -491,19 +491,8 @@ def oauth_ops(app: App) -> Ops:
         return {"client_id": txn.client_id}
 
     async def consent_deny(a: dict[str, Any], uid: int) -> Any:
-        # No deny use case in the frozen OAuthService port: drop the pending txn (login page then reads "expired"). See contract-requests/OA-WP5.md
-        svc()
-        assert app.oauth_store is not None
-        want = token_lifecycle.hash_secret(consent_dom.normalize(str(a.get("code", ""))))
-        found = None
-        for t in await app.oauth_store.pending_consents(app.clock.now()):  # no early exit
-            if t.consent_code and hmac.compare_digest(token_lifecycle.hash_secret(consent_dom.normalize(t.consent_code)), want):
-                found = t
-        if found is None or not consent_dom.normalize(str(a.get("code", ""))):
-            raise ConsentNotFoundError("unknown or expired consent code")
-        await app.oauth_store.delete_txn(found.txn_id)
-        log.info("consent denied by uid:%s for client %s", uid, found.client_id)
-        return {"client_id": found.client_id}
+        txn = await svc().deny_consent(str(a.get("code", "")), actor=f"uid:{uid}")
+        return {"client_id": txn.client_id}
 
     async def consents(a: dict[str, Any], uid: int) -> Any:
         out = []
@@ -661,7 +650,22 @@ def oauth_doctor_probe(app: App) -> OAuthProbe | None:
                 out.append(f"unauthenticated POST {cfg.server.path} -> {r.status_code} without resource_metadata challenge")
         return out
 
-    return OAuthProbe(totp_problems=totp_problems, store_problems=store_problems, metadata_problems=metadata_problems)
+    async def lockout_problems() -> list[str]:
+        now = app.clock.now()
+        out = []
+        for key in ("global", *(f"client:{c.client_id}" for c in await app.oauth.list_clients())):  # type: ignore[union-attr]
+            st = await app.oauth_store.get_lockout(key)  # type: ignore[union-attr]
+            if st.locked_until is not None and st.locked_until > now:
+                out.append(f"login lockout active ({key}) until {st.locked_until.isoformat()} (`csb auth unlock` to clear)")
+        return out
+
+    async def stale_session_problems() -> list[str]:
+        now, limit = app.clock.now(), timedelta(days=b.session_max_age_days) * 0.8
+        n = sum(1 for g in await app.oauth_store.list_grants(active_only=True, now=now) if now - g.created_at > limit)  # type: ignore[union-attr]
+        return [f"{n} session(s) older than 80% of session_max_age_days={b.session_max_age_days}"] if n else []
+
+    return OAuthProbe(totp_problems=totp_problems, store_problems=store_problems, metadata_problems=metadata_problems,
+                      lockout_problems=lockout_problems, stale_session_problems=stale_session_problems)
 
 
 async def serve(config_path: Path | None = None, *, start_enabled: bool = False,

@@ -22,6 +22,7 @@ from csb.events import (
     CommandStarted,
     ConfigDriftDetected,
     AuthorizationGranted,
+    ConsentDenied,
     ConsentRequested,
     Event,
     LoginFailed,
@@ -198,6 +199,7 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(LoginLockedOut, bus.on_audit)
     bus.subscribe(SessionRevoked, bus.on_audit)
     bus.subscribe(ConsentRequested, bus.on_audit)
+    bus.subscribe(ConsentDenied, bus.on_audit)
     bus.subscribe(OAuthClientRegistered, notify.on_oauth_client)  # type: ignore[arg-type]
     bus.subscribe(AuthorizationGranted, notify.on_authorization_granted)  # type: ignore[arg-type]
     bus.subscribe(LoginLockedOut, notify.on_login_lockout)  # type: ignore[arg-type]

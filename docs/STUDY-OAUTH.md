@@ -248,3 +248,6 @@ See docs/CONTRACT-AMENDMENT-4.md: ConsentRequested event, grace default 10 s, TO
 
 ## Amendment 5
 See docs/CONTRACT-AMENDMENT-5.md: OAuthStore.peek_code, refresh token format accepted, consent-code plaintext rules, OAuthService.gc, locked login -> 429, event guard fixes.
+
+## Amendment 6 addendum: consent denial
+Owner denial (`csb consent <code> --deny`) sets the txn `consent="denied"` (code cleared atomically), publishes the audited `ConsentDenied` event (no code), and the browser's next poll/login ends with the OAuth `access_denied` redirect (RFC 6749 §4.1.2.1, with `state` and `iss`). See docs/CONTRACT-AMENDMENT-6.md.

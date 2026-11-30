@@ -116,6 +116,8 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
         txn = await service.get_login(txn_id)
         if txn is None:
             return err(400)
+        if txn.consent == "denied":
+            return err(403, "Access was denied on the host.")
         common = dict(hostname=hostname, client_name=await client_name(txn.client_id), scope=" ".join(txn.scopes) or OAUTH_SCOPE,
                       txn_id=txn.txn_id, csrf=txn.csrf, consent_code=txn.consent_code if txn.consent == "pending" else None)
         return html(status, render_wait(**common) if wait else render_login(error=error, **common))
@@ -123,6 +125,8 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
     async def outcome(res: LoginResult, txn_id: str) -> Response:
         match res.status:
             case "redirect" if res.redirect_url:
+                return Response(status_code=302, headers={**headers, "Location": res.redirect_url})
+            case "denied" if res.redirect_url:  # OAuth: authorization ends with an access_denied redirect
                 return Response(status_code=302, headers={**headers, "Location": res.redirect_url})
             case "wait_consent":
                 return await page(txn_id, wait=True)

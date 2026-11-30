@@ -25,6 +25,7 @@ from csb.errors import (
 )
 from csb.events import (
     AuthorizationGranted,
+    ConsentDenied,
     ConsentRequested,
     LoginFailed,
     LoginLockedOut,
@@ -220,6 +221,8 @@ class OAuthServiceImpl:
             await self._failed(now, txn.client_id, "replayed_code", remote_addr)
             return LoginResult("invalid_code")
         await self._register_success(txn.client_id)
+        if txn.consent == "denied":
+            return self._denied(txn)
         if txn.consent == "pending":
             await self._store.update_txn(replace(txn, totp_ok=True))
             return LoginResult("wait_consent")
@@ -233,6 +236,8 @@ class OAuthServiceImpl:
         if not _eq(csrf, txn.csrf):
             await self._failed(now, txn.client_id, "bad_csrf", None)
             return LoginResult("bad_csrf")
+        if txn.consent == "denied":
+            return self._denied(txn)
         if txn.totp_ok and txn.consent in ("approved", "not_required"):
             return await self._mint(txn_id, totp_ok_now=False)
         return LoginResult("wait_consent")
@@ -244,6 +249,8 @@ class OAuthServiceImpl:
             txn = await self._store.get_txn(txn_id, now)
             if txn is None:
                 return LoginResult("expired")
+            if txn.consent == "denied":
+                return self._denied(txn)
             if txn.consent == "pending" or not (txn.totp_ok or totp_ok_now):
                 return LoginResult("wait_consent")
             grant = Grant(grant_id=uuid.uuid4().hex, client_id=txn.client_id, subject=SUBJECT, scopes=txn.scopes,
@@ -266,7 +273,7 @@ class OAuthServiceImpl:
         return LoginResult("redirect", redirect_url=url)
 
     # ---------------------------------------------------------------- consent
-    async def approve_consent(self, code: str, *, actor: str) -> AuthTxn:
+    async def _find_pending(self, code: str) -> AuthTxn:
         want = token_lifecycle.hash_secret(consent_dom.normalize(code))
         found: AuthTxn | None = None
         for t in await self._store.pending_consents(self._now()):  # no early exit
@@ -274,6 +281,25 @@ class OAuthServiceImpl:
                 found = t
         if found is None or not consent_dom.normalize(code):
             raise ConsentNotFoundError("unknown or expired consent code")
+        return found
+
+    async def deny_consent(self, code: str, *, actor: str) -> AuthTxn:
+        async with self._lock:
+            found = await self._find_pending(code)
+            denied = replace(found, consent="denied", consent_code=None)  # code cleared atomically with the denial
+            await self._store.update_txn(denied)
+        await self._bus.publish(ConsentDenied(at=self._now(), client_id=found.client_id, actor=actor))
+        log.info("consent denied by %s for client %s", actor, found.client_id)
+        return denied
+
+    def _denied(self, txn: AuthTxn) -> LoginResult:
+        q = {"error": "access_denied", **({"state": txn.state} if txn.state is not None else {}), "iss": self.issuer()}
+        p = urlsplit(txn.redirect_uri)
+        query = f"{p.query}&{urlencode(q)}" if p.query else urlencode(q)
+        return LoginResult("denied", redirect_url=urlunsplit((p.scheme, p.netloc, p.path, query, "")))
+
+    async def approve_consent(self, code: str, *, actor: str) -> AuthTxn:
+        found = await self._find_pending(code)
         approved = replace(found, consent="approved", consent_code=None)  # Amendment 5: plaintext code cleared atomically with approval
         await self._store.update_txn(approved)
         if self._b.consent_scope == "client":

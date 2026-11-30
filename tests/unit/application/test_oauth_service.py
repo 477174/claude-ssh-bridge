@@ -591,3 +591,26 @@ async def test_gc_delegates():
     w = make_world()
     assert await w.svc.gc() == 0
 
+
+
+async def test_deny_consent_clears_code_redirects_access_denied_and_audits():
+    from csb.application.common import event_payload
+    w = make_world()
+    t = await w.begin()
+    code = t.consent_code
+    assert (await w.login(t)).status == "wait_consent"
+    d = await w.svc.deny_consent(code, actor="uid:1")
+    assert d.consent == "denied" and d.consent_code is None
+    stored = await w.store.get_txn(t.txn_id, w.clock.now())
+    assert stored.consent == "denied" and stored.consent_code is None and await w.svc.pending_consents() == []
+    r = await w.svc.poll_login(t.txn_id, t.csrf)
+    q = parse_qs(urlsplit(r.redirect_url).query)
+    assert r.status == "denied" and q["error"] == ["access_denied"] and q["state"] == ["st"] and "code" not in q
+    assert (await w.login(t)).status == "denied"
+    assert not w.events(ev.AuthorizationGranted)
+    (e,) = w.events(ev.ConsentDenied)
+    assert e.actor == "uid:1" and code not in repr(event_payload(e))
+    with pytest.raises(ConsentNotFoundError):
+        await w.svc.deny_consent(code, actor="x")
+    with pytest.raises(ConsentNotFoundError):
+        await w.svc.approve_consent(code, actor="x")

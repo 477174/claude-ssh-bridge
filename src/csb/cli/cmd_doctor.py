@@ -52,7 +52,7 @@ def build_env(st: State, app: Any, prod: bool) -> DoctorEnv:
         perm_problems=lambda: _perm_problems(st, cfg), drift=lambda: drift_list(st, cfg),
         hostkey_problems=lambda: _hostkey_problems(cfg), path_exists=lambda p: expand(p).exists(),
         socket_present=lambda: st.rt.control_socket_path(st.store.state_dir()).exists(),
-        public_url=connector.url(cfg), running_as_root=_is_root(), prod=prod)
+        oauth=st.rt.oauth_doctor(app), public_url=connector.url(cfg), running_as_root=_is_root(), prod=prod)
 
 
 def _render(st: State, checks: list[Check], strict: bool) -> None:
