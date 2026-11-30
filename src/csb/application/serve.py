@@ -15,14 +15,17 @@ from .execute_command import ExecuteCommand
 from .idle import IdleMonitor
 
 log = logging.getLogger("csb.serve")
+OAUTH_GC_INTERVAL_S = 3600
 
 
 class Serve:
     def __init__(self, *, cfg: Config, state: BridgeStateService, set_state: SetBridgeState, drift: CheckDrift,
                  execute: ExecuteCommand, idle: IdleMonitor, start_tunnel: Callable[[], Awaitable[None]],
-                 stop_tunnel: Callable[[], Awaitable[None]], disable_ingress: Callable[[], Awaitable[None]]) -> None:
+                 stop_tunnel: Callable[[], Awaitable[None]], disable_ingress: Callable[[], Awaitable[None]],
+                 oauth_gc: Callable[[], Awaitable[object]] | None = None) -> None:
         self._cfg, self._state, self._set, self._drift, self._exec, self._idle = cfg, state, set_state, drift, execute, idle
         self._start_tunnel, self._stop_tunnel, self._off_ingress = start_tunnel, stop_tunnel, disable_ingress
+        self._oauth_gc = oauth_gc
 
     async def egress_warnings(self) -> list[str]:
         """Global startup warning only; the refusal itself is per alias at call time."""
@@ -33,6 +36,15 @@ class Serve:
             except CsbError as e:
                 out.append(f"{name}: {e}")
         return out
+
+    async def _gc_loop(self) -> None:
+        assert self._oauth_gc is not None
+        while True:
+            try:
+                await self._oauth_gc()
+            except Exception:  # noqa: BLE001
+                log.exception("oauth gc failed")
+            await asyncio.sleep(OAUTH_GC_INTERVAL_S)
 
     async def run(self, run_server: Callable[[], Awaitable[None]], stop_server: Callable[[], None],
                   *, start_enabled: bool = False) -> None:
@@ -49,10 +61,15 @@ class Serve:
             except CsbError:
                 log.exception("could not disable ingress at startup")
         idle = asyncio.create_task(self._idle.run()) if self._cfg.bridge.idle_auto_off_minutes > 0 else None
+        gc = asyncio.create_task(self._gc_loop()) if self._oauth_gc is not None else None
         try:
             await run_server()
         finally:
             stop_server()
+            if gc is not None:
+                gc.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await gc
             if idle is not None:
                 idle.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
