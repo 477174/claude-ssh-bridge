@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import typer
@@ -46,12 +46,12 @@ def _decide(ctx: typer.Context, op: str, prefix: str, yes: bool) -> None:
 def _since(raw: str) -> datetime:
     m = _DUR.match(raw)
     if m:
-        return datetime.now(timezone.utc) - timedelta(seconds=int(m[1]) * _UNIT[m[2]])
+        return datetime.now(UTC) - timedelta(seconds=int(m[1]) * _UNIT[m[2]])
     try:
         d = datetime.fromisoformat(raw)
     except ValueError as e:
         raise ConfigError(f"--since must be like 10m/2h/1d or ISO-8601: {raw}") from e
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    return d if d.tzinfo else d.replace(tzinfo=UTC)
 
 
 def _rec(r: AuditRecord) -> dict[str, Any]:

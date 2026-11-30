@@ -1,9 +1,10 @@
 """Doctor: read-only health checks. Pure evaluation over injected probes + ports (no adapters, no writes)."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
+from typing import Any, Literal
 
 from csb.config.schema import AliasCfg, Config
 from csb.domain.egress import egress_allowed
@@ -151,7 +152,7 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
             return Check(f"ssh.{name}", "PASS" if ok else "FAIL",
                          r.stdout.strip() if ok else f"probe failed: {(r.stderr or r.stdout).strip()[:200]}")
         add(await _safe(f"ssh.{name}", probe))
-        add(await _safe(f"egress.{name}", lambda name=name, a=a: _egress(env, name, a)))
+        add(await _safe(f"egress.{name}", partial(_egress, env, name, a)))
 
     if env.prod and cfg.tunnel.provider != "none":
         async def public() -> Check:

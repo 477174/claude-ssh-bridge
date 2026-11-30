@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from functools import partial
 from typing import Annotated, Any
 
 import typer
@@ -23,7 +24,7 @@ def _is_root() -> bool:
 
 def _perm_problems(st: State, cfg: Config) -> list[str]:
     out: list[str] = []
-    for fn in (lambda: check_config_perms(st.store.path()), lambda: check_secret_perms(cfg)):
+    for fn in (partial(check_config_perms, st.store.path()), partial(check_secret_perms, cfg)):
         try:
             fn()
         except (InsecurePermissionsError, OSError) as e:

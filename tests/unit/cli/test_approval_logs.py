@@ -73,7 +73,8 @@ def test_logs_tail_filter_type(cli, svc):
 def test_logs_since(cli, svc):
     import asyncio
     asyncio.run(_fill(svc))
-    assert cli.js("logs", "--since", "1h")[1]["data"] == []  # fake clock is far in the past
+    assert cli.js("logs", "--since", "1h")[1]["data"]  # fake clock (2030) is after now-1h
+    assert cli.js("logs", "--since", "2031-01-01T00:00:00")[1]["data"] == []
     assert cli.js("logs", "--since", "2000-01-01T00:00:00")[1]["data"]
     assert cli.js("logs", "--since", "garbage")[0] == 2
 

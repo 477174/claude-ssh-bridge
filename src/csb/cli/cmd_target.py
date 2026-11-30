@@ -5,7 +5,7 @@ from typing import Annotated
 
 import typer
 
-from csb.cli.state import State, S
+from csb.cli.state import S, State
 from csb.config.generators import authorized_keys
 from csb.errors import AliasNotAllowedError
 
