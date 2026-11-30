@@ -21,7 +21,7 @@ def run(shell, cmd, conf="mode=enforce\n", tmp=None):
         env["CSB_GATE_CONF"] = str(p)
     else:
         env["CSB_GATE_CONF"] = str(tmp / "absent")
-    return subprocess.run([shell, str(GATE)], env=env, capture_output=True, text=True)
+    return subprocess.run([shell, str(GATE)], env=env, capture_output=True, text=True, check=False)
 
 
 @pytest.mark.parametrize("shell", SHELLS)

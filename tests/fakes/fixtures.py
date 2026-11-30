@@ -46,7 +46,7 @@ def sshd_target(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-un
         port = int(_run(docker, "port", name, "22/tcp").stdout.strip().rsplit(":", 1)[1])
         line = ""
         for _ in range(60):
-            r = subprocess.run([keyscan, "-t", "ed25519", "-p", str(port), "127.0.0.1"], capture_output=True, text=True)
+            r = subprocess.run([keyscan, "-t", "ed25519", "-p", str(port), "127.0.0.1"], capture_output=True, text=True, check=False)
             line = next((ln for ln in r.stdout.splitlines() if ln and not ln.startswith("#")), "")
             if line:
                 break
@@ -57,4 +57,4 @@ def sshd_target(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-un
         fp = _run(keygen, "-lf", str(kh)).stdout.split()[1]
         yield SshdTarget("127.0.0.1", port, key, kh, fp, line)
     finally:
-        subprocess.run([docker, "rm", "-f", name], capture_output=True)
+        subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)

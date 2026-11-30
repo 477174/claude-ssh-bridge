@@ -2,7 +2,7 @@
 Each event: producer(s) and consumer(s) documented in docs/STUDY.md §6 (guard test enforces)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 

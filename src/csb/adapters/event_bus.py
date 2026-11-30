@@ -20,5 +20,5 @@ class InProcessEventBus:
         for h in list(self._handlers.get(type(event), ())):
             try:
                 await h(event)
-            except Exception:  # noqa: BLE001 - isolation is the contract
+            except Exception:
                 log.exception("subscriber failed for %s", type(event).__name__)

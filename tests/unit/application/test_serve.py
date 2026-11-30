@@ -3,9 +3,9 @@ import asyncio
 import pytest
 
 from csb import application as app
-from csb.errors import ConfigDriftError
 from csb import events as ev
-from tests.unit.application.world import make_cfg, make_world
+from csb.errors import ConfigDriftError
+from tests.unit.application.world import make_world
 
 
 def make_serve(w, drift=()):

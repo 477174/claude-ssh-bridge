@@ -7,9 +7,23 @@ from collections.abc import Sequence
 from csb.domain.classification import redact
 from csb.errors import CsbError
 from csb.events import (
-    AccessDenied, ApprovalDenied, ApprovalExpired, ApprovalGranted, ApprovalRequested, BridgeDisabled,
-    BridgeEnabled, CommandClassified, CommandCompleted, CommandFailed, CommandRejected, CommandRequested,
-    CommandStarted, ConfigDriftDetected, Event, PanicTriggered, RateLimitHit,
+    AccessDenied,
+    ApprovalDenied,
+    ApprovalExpired,
+    ApprovalGranted,
+    ApprovalRequested,
+    BridgeDisabled,
+    BridgeEnabled,
+    CommandClassified,
+    CommandCompleted,
+    CommandFailed,
+    CommandRejected,
+    CommandRequested,
+    CommandStarted,
+    ConfigDriftDetected,
+    Event,
+    PanicTriggered,
+    RateLimitHit,
 )
 from csb.ports import AuditSink, Clock, EventBus, Handler, Notification, Notifier
 
@@ -39,7 +53,7 @@ class AuditedBus:
         if isinstance(event, WRITE_AHEAD):
             try:
                 await self._audit.append(type(event).__name__, event_payload(event))
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 log.error("write-ahead audit failed: %s", type(e).__name__)
                 raise CsbError("audit write failed; refusing to act") from e
             self._written.add(id(event))
@@ -61,7 +75,7 @@ class NotifySubscriber:
         for x in self._n:
             try:
                 await x.notify(n)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("notifier %s failed", x.name)
 
     def _cmd(self, argv: Sequence[str]) -> str:

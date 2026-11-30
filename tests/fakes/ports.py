@@ -5,19 +5,37 @@ import asyncio
 import hashlib
 import json
 import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Sequence
+from typing import Any
 
 from csb.errors import (
-    AccessDeniedError, ConfigError, HostKeyMismatchError, InsecurePermissionsError, InvalidTokenError,
-    CsbError, SshError, SshTimeoutError, UserAbortError,
+    AccessDeniedError,
+    ConfigError,
+    CsbError,
+    HostKeyMismatchError,
+    InsecurePermissionsError,
+    InvalidTokenError,
+    SshError,
+    SshTimeoutError,
+    UserAbortError,
 )
 from csb.events import Event
 from csb.ports import (
-    AccessClaims, ApprovalDecision, ApprovalRequest, AuditRecord, AuditVerifyReport, Handler, Notification,
-    ProcessStatus, SshHostConfig, SshRequest, SshResult, TunnelStatus,
+    AccessClaims,
+    ApprovalDecision,
+    ApprovalRequest,
+    AuditRecord,
+    AuditVerifyReport,
+    Handler,
+    Notification,
+    ProcessStatus,
+    SshHostConfig,
+    SshRequest,
+    SshResult,
+    TunnelStatus,
 )
 from tests.fakes.samples import T0
 
@@ -113,7 +131,7 @@ class FakeApprovalChannel:
         self._futs[req.approval_id] = fut
         try:
             return await asyncio.wait_for(fut, timeout=remaining)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return ApprovalDecision(req.approval_id, req.request_hash, "expired", self.name, "")
         except asyncio.CancelledError:
             return ApprovalDecision(req.approval_id, req.request_hash, "expired", self.name, "")
@@ -217,7 +235,7 @@ class FakeAccessVerifier:
             raise AccessDeniedError("email not allowed")
         aud = c["aud"] if isinstance(c["aud"], list) else [c["aud"]]
         return AccessClaims(email, str(c.get("sub", email)), tuple(aud), c["iss"],
-                            datetime.fromtimestamp(c["exp"], timezone.utc))
+                            datetime.fromtimestamp(c["exp"], UTC))
 
 
 class FakeConfigStore:

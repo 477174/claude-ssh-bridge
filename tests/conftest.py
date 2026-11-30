@@ -49,4 +49,4 @@ def repo_root() -> Path:
 
 
 
-from tests.fakes.fixtures import sshd_target  # noqa: E402,F401  (session fixture, needs docker)
+from tests.fakes.fixtures import sshd_target  # noqa: F401  (session fixture, needs docker)

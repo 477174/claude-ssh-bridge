@@ -73,7 +73,7 @@ class JwksCache:
                 try:
                     if jwk.get("kid") and jwk.get("kty") in ("RSA", "EC") and jwk.get("use", "sig") == "sig":
                         keys[jwk["kid"]] = jwt.PyJWK(jwk).key
-                except Exception:  # skip unusable key, keep others
+                except Exception:  # noqa: BLE001, S112  # fail-closed: unusable key is skipped (never trusted); others kept
                     continue
             if not keys:
                 raise ValueError("no usable keys")

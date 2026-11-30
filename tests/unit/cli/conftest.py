@@ -18,8 +18,18 @@ from csb.config.loader import validate_semantics
 from csb.config.schema import SshCfg
 from csb.errors import ConfigError, CsbError, PanicLockedError, SshError, UserAbortError
 from csb.ports import SshHostConfig, SshResult
-from tests.fakes.ports import (FakeAuditSink, FakeClock, FakeCloudflareApi, FakeConfigStore, FakeEventBus,
-                               FakeProcessSupervisor, FakeServiceUserManager, FakeSshConfigResolver, FakeSshExecutor, FakeTargetInstaller, FakeTunnelController)
+from tests.fakes.ports import (
+    FakeAuditSink,
+    FakeClock,
+    FakeCloudflareApi,
+    FakeConfigStore,
+    FakeEventBus,
+    FakeProcessSupervisor,
+    FakeServiceUserManager,
+    FakeSshExecutor,
+    FakeTargetInstaller,
+    FakeTunnelController,
+)
 from tests.fakes.samples import HOST_FP, HOST_KEY, sample_config
 
 PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPUBKEYPLACEHOLDER csb-bridge"
@@ -82,7 +92,7 @@ class MissingSshResolver:
 class FakeApp:
     """Same attribute surface as composition.App, built from real use cases + fakes."""
 
-    def __init__(self, rt: "FakeRuntime", confirm: Any) -> None:
+    def __init__(self, rt: FakeRuntime, confirm: Any) -> None:
         root, self.store = rt.root, rt.store_obj
         self.clock, self.bus = FakeClock(), FakeEventBus()
         self.audit, self.ssh, self.tunnel = rt.audit, rt.exec, rt.tunnel
@@ -127,7 +137,7 @@ async def _refuse(_: str) -> bool:
 class _Confirming:
     """Mirrors OpenSshTargetInstaller: install/uninstall call confirm(plan) and raise UserAbortError unless True."""
 
-    def __init__(self, inner: FakeTargetInstaller, confirm: Any, rt: "FakeRuntime") -> None:
+    def __init__(self, inner: FakeTargetInstaller, confirm: Any, rt: FakeRuntime) -> None:
         self.inner, self.confirm, self.rt = inner, confirm, rt
 
     def plan(self, *a: Any, **k: Any) -> str:

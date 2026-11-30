@@ -30,7 +30,7 @@ async def run_argv(argv: list[str], timeout_s: float = 30.0) -> tuple[int, str, 
         return 127, "", f"{argv[0]}: not found"
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout_s)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         proc.kill()
         await proc.wait()
         return 124, "", f"{argv[0]}: timeout"
@@ -139,7 +139,7 @@ class LaunchdSupervisor:
         rc, out, _ = await self._run([self._ctl, "print", self._target(name)])
         if rc != 0:
             return ProcessStatus(name=name, running=False, pid=None)
-        m = re.search(r"^\s*pid = (\d+)", out, re.M)
+        m = re.search(r"^\s*pid = (\d+)", out, re.MULTILINE)
         pid = int(m.group(1)) if m else None
         return ProcessStatus(name=name, running=pid is not None, pid=pid)
 

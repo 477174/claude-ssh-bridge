@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import stat
 
-import pytest
-
 from csb.adapters.audit_file import FileAuditSink
 from csb.domain.audit_chain import GENESIS
 
@@ -64,8 +62,8 @@ async def test_deleted_record_detected(tmp_path):
 async def test_garbage_line_detected(tmp_path):
     s = _sink(tmp_path)
     await s.append("E", {})
-    with open(tmp_path / "audit.jsonl", "a") as f:
-        f.write("not json\n")
+    p = tmp_path / "audit.jsonl"
+    p.write_text(p.read_text() + "not json\n")
     assert not (await s.verify()).ok
 
 

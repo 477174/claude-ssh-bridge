@@ -1,4 +1,3 @@
-from csb.adapters.egress_ip import EGRESS_CACHE_S
 import os
 import stat
 
@@ -7,6 +6,7 @@ import tomli_w
 
 from csb import composition as c
 from csb.adapters.clock import SystemClock
+from csb.adapters.egress_ip import EGRESS_CACHE_S
 from csb.adapters.event_bus import InProcessEventBus
 from csb.config.schema import ApprovalCfg, AuditCfg, SshCfg
 from csb.errors import BridgeDisabledError, ConfigError, CsbError, PanicLockedError
@@ -140,7 +140,7 @@ async def test_egress_resolve_unknown_on_empty_url_bad_body_and_error():
     for handler in (lambda req: httpx.Response(200, text="<html>nope</html>"), lambda req: httpx.Response(500, text="198.51.100.4"),
                     lambda req: (_ for _ in ()).throw(httpx.ConnectError("x"))):
         real = httpx.AsyncClient
-        monkey = lambda *a, _h=handler, **k: real(*a, transport=httpx.MockTransport(_h), **k)  # noqa: E731
+        monkey = lambda *a, _h=handler, _real=real, **k: _real(*a, transport=httpx.MockTransport(_h), **k)
         orig = c.httpx.AsyncClient
         c.httpx.AsyncClient = monkey
         try:
@@ -164,6 +164,7 @@ def test_validate_providers_calls_auth_hook(monkeypatch):
 
 def test_validate_providers_rejects_http_jwks():
     import pytest
+
     from csb.config.schema import AuthCfg
     from tests.fakes.samples import sample_config
     cfg = sample_config()

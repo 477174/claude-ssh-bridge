@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION: Literal[1] = 1
 DEFAULT_PORT = 8765
 DEFAULT_SERVICE_USER = "csb"
 MCP_PATH = "/mcp"
@@ -151,7 +151,7 @@ class Config(_M):
     aliases: dict[str, AliasCfg] = Field(default_factory=dict)  # key = ssh alias name (allowlist)
 
     @model_validator(mode="after")
-    def _egress_check_disabled_needs_any_source(self) -> "Config":
+    def _egress_check_disabled_needs_any_source(self) -> Config:
         bad = sorted(n for n, a in self.aliases.items() if not a.allow_any_source)
         if not self.bridge.egress_check_url and bad:
             raise ValueError(f"bridge.egress_check_url is empty (egress check disabled) but aliases lack allow_any_source: {', '.join(bad)}")

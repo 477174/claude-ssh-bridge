@@ -7,7 +7,7 @@ import re
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from csb.errors import PolicyDeniedError
 from csb.events import CommandClass
@@ -31,13 +31,17 @@ UNSAFE_FLAGS: dict[str, tuple[str, ...]] = {
 
 
 class PolicyLike(Protocol):  # csb.config.schema.PolicyCfg
-    read_allowlist: Sequence[str]
-    deny_patterns: Sequence[str]
-    forbid_metachars_in_read: bool
+    @property
+    def read_allowlist(self) -> Sequence[str]: ...
+    @property
+    def deny_patterns(self) -> Sequence[str]: ...
+    @property
+    def forbid_metachars_in_read(self) -> bool: ...
 
 
 class AliasLike(Protocol):  # csb.config.schema.AliasCfg
-    read_patterns: Sequence[str]
+    @property
+    def read_patterns(self) -> Sequence[str]: ...
 
 
 @dataclass(frozen=True, slots=True)

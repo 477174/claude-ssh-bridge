@@ -97,7 +97,7 @@ class CliApprovalChannel:
         if fut.done():
             raise ApprovalNotFoundError("already decided")
         d = ApprovalDecision(
-            req.approval_id, req.request_hash, verdict, self.name, approver
+            req.approval_id, req.request_hash, "granted" if verdict == "granted" else "denied", self.name, approver
         )
         fut.set_result(d)
         return d

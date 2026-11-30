@@ -17,7 +17,7 @@ class NoneTunnelController:
         try:
             _, w = await asyncio.wait_for(
                 asyncio.open_connection("127.0.0.1", self._port), self._timeout)
-        except (OSError, asyncio.TimeoutError):
+        except (TimeoutError, OSError):
             return False
         w.close()
         return True

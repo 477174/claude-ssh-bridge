@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
 
 from csb.config.schema import Config
 from csb.ports import ProcessStatus, ProcessSupervisor, TunnelController, TunnelStatus

@@ -4,7 +4,6 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
-from pathlib import Path
 
 import pytest
 
@@ -60,12 +59,12 @@ def sshd(tmp_path_factory):
         pub = (d / "admin.pub").read_text()
         _run("docker", "exec", "-u", "deploy", cid, "sh", "-c", f"printf %s '{pub}' > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
         for _ in range(50):
-            if subprocess.run(["ssh-keyscan", "-p", port, "-t", "ed25519", "127.0.0.1"], capture_output=True).stdout:
+            if subprocess.run(["ssh-keyscan", "-p", port, "-t", "ed25519", "127.0.0.1"], capture_output=True, check=False).stdout:
                 break
             time.sleep(0.2)
         yield d, port
     finally:
-        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
 
 
 async def test_install_run_probe_uninstall(sshd, tmp_path):
@@ -100,7 +99,7 @@ async def test_install_run_probe_uninstall(sshd, tmp_path):
     auth = f'restrict,command="{GATE_PATH}" {pub}'
 
     # not yet pinned -> strict checking refuses
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017  # any executor failure is acceptable: host not pinned
         await ex.probe("web-1")
 
     await inst.install("web-1", GATE, auth, "mode=open\n", via_user_ssh="admin-box")

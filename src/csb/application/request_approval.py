@@ -49,7 +49,7 @@ class RequestApproval:
             return ApprovalDecision(req.approval_id, req.request_hash, "expired", ch.name, "")
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - a broken channel is "unavailable"
+        except Exception:
             log.exception("approval channel %s failed", ch.name)
             return None
         return None if d.verdict == "unavailable" else d
@@ -69,14 +69,14 @@ class RequestApproval:
                 if ch is not used:
                     try:
                         await ch.cancel(a.approval_id)
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         log.exception("cancel failed on %s", ch.name)
             await self._decide.apply(a.approval_id, decision)
         except asyncio.CancelledError:
             raise
         except CsbError:
             log.exception("approval %s resolution failed (fail closed)", a.approval_id)
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("approval %s resolution crashed (fail closed)", a.approval_id)
         finally:
             e.done.set()

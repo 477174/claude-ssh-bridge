@@ -4,11 +4,27 @@ import pytest
 
 from csb import events as ev
 from csb.errors import (
-    AliasNotAllowedError, ApprovalDeniedError, ApprovalExpiredError, ApprovalNotFoundError, ApprovalReplayError,
-    BridgeDisabledError, CsbError, EgressMismatchError, PanicLockedError, PolicyDeniedError, RateLimitedError,
+    AliasNotAllowedError,
+    ApprovalDeniedError,
+    ApprovalExpiredError,
+    ApprovalNotFoundError,
+    ApprovalReplayError,
+    BridgeDisabledError,
+    CsbError,
+    EgressMismatchError,
+    PanicLockedError,
+    PolicyDeniedError,
+    RateLimitedError,
 )
-from tests.fakes.ports import FakeApprovalChannel
-from tests.unit.application.world import CALLER, OTHER, FailingSsh, GatedSsh, ScriptedChannel, make_cfg, make_world
+from tests.unit.application.world import (
+    CALLER,
+    OTHER,
+    FailingSsh,
+    GatedSsh,
+    ScriptedChannel,
+    make_cfg,
+    make_world,
+)
 
 LS = ("ls", "/tmp")
 

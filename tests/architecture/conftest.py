@@ -1,4 +1,5 @@
 import pytest
+
 from tests.architecture._scan import ROOT
 
 

@@ -1,10 +1,17 @@
-import hashlib
 import base64
-import warnings
+import hashlib
 
 import pytest
 
-from csb.config.generators import authorized_keys, cloudflared, connector, gate, known_hosts, service, ssh_config
+from csb.config.generators import (
+    authorized_keys,
+    cloudflared,
+    connector,
+    gate,
+    known_hosts,
+    service,
+    ssh_config,
+)
 from csb.config.schema import GATE_PATH
 from csb.errors import ConfigError
 from tests.unit.config.conftest import PUB

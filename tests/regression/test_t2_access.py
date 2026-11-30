@@ -1,13 +1,12 @@
 """T2: forged/expired/wrong-app JWTs, non-allowlisted identity, JWKS outage => denied (fail closed)."""
 import httpx
+import jwt
 import pytest
 
 from csb.adapters.jwks_verifier import build_verifier
 from csb.errors import AccessDeniedError, InvalidTokenError
 from tests.contract.test_access_verifier import iss_for
 from tests.integration.test_mcp_support import Keys, auth_cfg, jwks_doc, mock_client
-
-import jwt
 
 P = ["oidc_jwt", "cloudflare_access"]
 
