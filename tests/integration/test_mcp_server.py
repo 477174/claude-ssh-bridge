@@ -6,7 +6,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-from tests.integration.test_mcp_support import ISS, Keys, mcp_stack
+from tests.integration.test_mcp_support import Keys, mcp_stack
 
 pytestmark = pytest.mark.integration
 
@@ -55,18 +55,16 @@ async def test_every_request_is_verified_not_cached():
 
 async def test_host_header_checked():
     keys = Keys()
-    async with mcp_stack(keys) as (url, _f, _):
-        async with httpx.AsyncClient() as c:
-            r = await c.post(url, json={}, headers={**bearer(keys), "Host": "evil.example.net"})
-            assert r.status_code == 421
+    async with mcp_stack(keys) as (url, _f, _), httpx.AsyncClient() as c:
+        r = await c.post(url, json={}, headers={**bearer(keys), "Host": "evil.example.net"})
+        assert r.status_code == 421
 
 
 async def test_denied_requests_publish_access_denied():
     keys, ev = Keys(), []
-    async with mcp_stack(keys, published=ev) as (url, _f, _):
-        async with httpx.AsyncClient() as c:
-            await c.post(url, json={})
-            await c.post(url, json={}, headers=bearer(keys, aud="x"))
+    async with mcp_stack(keys, published=ev) as (url, _f, _), httpx.AsyncClient() as c:
+        await c.post(url, json={})
+        await c.post(url, json={}, headers=bearer(keys, aud="x"))
     assert [e.reason_code for e in ev] == ["invalid_token", "invalid_token"]
 
 

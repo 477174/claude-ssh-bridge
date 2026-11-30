@@ -3,7 +3,8 @@ Tools delegate to the ToolFacade port (csb.ports; implemented by the application
 from __future__ import annotations
 
 import json
-from typing import Any, Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 
 import uvicorn
 from mcp.server.fastmcp import Context, FastMCP

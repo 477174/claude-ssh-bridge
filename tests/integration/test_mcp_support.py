@@ -6,8 +6,9 @@ import contextlib
 import json
 import socket
 import time
-from datetime import datetime, timezone
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 import jwt
@@ -39,8 +40,7 @@ class Keys:
             self.alg = "ES256"
 
     def jwk(self) -> dict[str, Any]:
-        d = json.loads(jwt.PyJWK.from_dict.__func__ and  # noqa: keep import used
-                       jwt.algorithms.get_default_algorithms()[self.alg].to_jwk(self.private.public_key()))
+        d = json.loads(jwt.algorithms.get_default_algorithms()[self.alg].to_jwk(self.private.public_key()))
         d.update(kid=self.kid, use="sig", alg=self.alg)
         return d
 
@@ -54,7 +54,8 @@ class Keys:
         if nbf_in is not None:
             claims["nbf"] = now + nbf_in
         claims.update(extra or {})
-        headers = {"kid": self.kid if kid == "default" else kid}
+        k = self.kid if kid == "default" else kid
+        headers = {"kid": k} if k is not None else {}
         return jwt.encode(claims, self.private, algorithm=alg or self.alg, headers=headers)
 
 
@@ -84,10 +85,10 @@ def mock_client(doc_fn: Any, calls: list[str] | None = None) -> httpx.AsyncClien
 
 class FakeClock:
     def __init__(self) -> None:
-        self.t = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        self.t = datetime(2030, 1, 1, tzinfo=UTC)
 
     def now(self) -> datetime:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
     def monotonic(self) -> float:
         return time.monotonic()
