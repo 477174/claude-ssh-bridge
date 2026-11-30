@@ -1,0 +1,3 @@
+# sha256 of lowercased, non-alnum-stripped forbidden tokens (one per line). Add: python -c "import hashlib,sys;print(hashlib.sha256(sys.argv[1].lower().encode()).hexdigest())" token
+# Extra list: CSB_FORBIDDEN_TOKENS_FILE=/path (same format).
+0b316c59c7877810d42436f6712d41d44a23b38cdd6f831230dda5bf0df7701c
