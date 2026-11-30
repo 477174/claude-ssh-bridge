@@ -15,7 +15,7 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamablehttp_client
 
 URL = os.environ.get("CSB_URL", "http://127.0.0.1:8765/mcp")
-IDP = os.environ.get("CSB_IDP", "http://fake-access:8080")
+IDP = os.environ.get("CSB_IDP", "https://fake-access:8080")
 CFG = os.environ.get("CSB_CONFIG", "/data/config/csb/config.toml")
 REFUSAL_CODES = ("bridge_disabled", "panic_locked")
 
@@ -186,6 +186,9 @@ async def egress_mismatch_refused():
     async with Client() as c:
         r = await c.call("ssh_read", alias="web-badegress", argv=["echo", "x"])
         assert r.is_error and r.has("egress_mismatch"), r.text
+        # refused per alias at call time; server keeps serving other aliases
+        ok = await c.call("ssh_read", alias="web-1", argv=["uptime"])
+        assert not ok.is_error, ok.text
 
 
 async def kill_switch_off():

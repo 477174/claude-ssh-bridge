@@ -18,8 +18,11 @@ sed -e "s|__HOSTKEY_FP__|$FP|g" -e "s|__HOSTKEY__|$HK|g" /app/docker/csb/config.
 chown root:csb "$CFG"; chmod 0640 "$CFG"
 # known_hosts + ssh_config are GENERATED from the pinned host_key (part of drift detection); never hand-written
 as_csb csb --config "$CFG" config apply
+# trust the e2e CA published by fake-access (verifier keeps its https-only rule; httpx honours SSL_CERT_FILE)
+i=0; while [ ! -s /shared/ca.pem ]; do i=$((i+1)); [ "$i" -gt 120 ] && { echo "no e2e CA" >&2; exit 1; }; sleep 1; done
+export SSL_CERT_FILE=/shared/ca.pem
 touch /data/ready
 while :; do
-  as_csb csb --config "$CFG" serve || true
+  as_csb csb --config "$CFG" serve --start-enabled || true
   sleep 1
 done
