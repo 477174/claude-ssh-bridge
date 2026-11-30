@@ -35,7 +35,9 @@ uv run pytest -m integration tests -q
 
 # e2e (compose stack: sshd-target + bridge + fake-access (https, throwaway CA) + mcp-sim)
 uv run pytest -m e2e tests/e2e -q
-#   or by hand (same stack, exit code = mcp-sim):
+#   profiles: CSB_E2E_PROFILE=oidc|builtin (unset = both, sequentially; CI matrix runs one each)
+#   builtin = built-in OAuth AS: mcp-sim does the real dance (DCR, /authorize, TOTP from a per-run test secret, `csb consent`, PKCE token, refresh rotation/reuse, lockout, revoke, panic)
+#   or by hand (same stack, exit code = mcp-sim; add CSB_E2E_PROFILE=builtin for the OAuth profile):
 docker compose -f docker/compose.e2e.yml up --build --abort-on-container-exit --exit-code-from mcp-sim
 docker compose -f docker/compose.e2e.yml logs --no-color | tail -n 400      # after a failure
 docker compose -f docker/compose.e2e.yml down -v --remove-orphans           # always clean up
