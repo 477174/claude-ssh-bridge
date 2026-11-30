@@ -1,0 +1,95 @@
+"""ApprovalChannel "elicitation": asks the connected MCP client (form mode) to approve/deny."""
+from __future__ import annotations
+
+import asyncio
+import json
+import shlex
+from contextvars import ContextVar
+from typing import Any
+
+import mcp.types as mt
+
+from csb.ports import ApprovalDecision, ApprovalRequest, Clock
+
+# Set by the MCP tool wrapper for the duration of one tool call (ServerSession).
+CURRENT_SESSION: ContextVar[Any | None] = ContextVar("csb_mcp_session", default=None)
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": ["approve", "deny"], "title": "Decision"},
+    },
+    "required": ["decision"],
+}
+
+
+def short_code(request_hash: str) -> str:
+    return request_hash[:8]
+
+
+def render_message(req: ApprovalRequest) -> str:
+    return (
+        "csb approval required\n"
+        f"alias: {req.alias}\n"
+        f"command: {shlex.join(req.argv)}\n"
+        f"argv(json): {json.dumps(list(req.argv))}\n"
+        f"request id: {req.request_id}\n"
+        f"code: {short_code(req.request_hash)}\n"
+        f"expires: {req.expires_at.isoformat()}"
+    )
+
+
+class ElicitationChannel:
+    name = "elicitation"
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._tasks: dict[str, asyncio.Task[Any]] = {}
+
+    def _decision(self, req: ApprovalRequest, verdict: Any, approver: str = "") -> ApprovalDecision:
+        # request_hash always comes from OUR request, never from client-supplied data
+        return ApprovalDecision(req.approval_id, req.request_hash, verdict, self.name, approver)
+
+    async def request(self, req: ApprovalRequest) -> ApprovalDecision:
+        session = CURRENT_SESSION.get()
+        if session is None:
+            return self._decision(req, "unavailable")
+        try:
+            supported = session.check_client_capability(
+                mt.ClientCapabilities(elicitation=mt.ElicitationCapability()))
+        except Exception:
+            supported = False
+        if not supported:
+            return self._decision(req, "unavailable")
+        remaining = (req.expires_at - self._clock.now()).total_seconds()
+        if remaining <= 0:
+            return self._decision(req, "expired")
+        task = asyncio.ensure_future(session.elicit_form(render_message(req), SCHEMA))
+        self._tasks[req.approval_id] = task
+        try:
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            if not done:
+                task.cancel()
+                return self._decision(req, "expired")
+            if task.cancelled():
+                return self._decision(req, "expired")
+            res = task.result()
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        except Exception:
+            return self._decision(req, "unavailable")
+        finally:
+            self._tasks.pop(req.approval_id, None)
+        if res.action != "accept" or not isinstance(res.content, dict):
+            return self._decision(req, "denied", "client")
+        choice = res.content.get("decision")
+        if choice == "approve":
+            return self._decision(req, "granted", "client")
+        # "deny" or anything unrecognised => deny (fail closed)
+        return self._decision(req, "denied", "client")
+
+    async def cancel(self, approval_id: str) -> None:
+        task = self._tasks.pop(approval_id, None)
+        if task is not None:
+            task.cancel()
