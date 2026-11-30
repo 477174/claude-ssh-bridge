@@ -1,3 +1,4 @@
+from csb.adapters.egress_ip import EGRESS_CACHE_S
 import os
 import stat
 
@@ -128,7 +129,7 @@ async def test_egress_resolver_url_cache_and_fail_closed(monkeypatch):
     r = c.EgressIp(clk, "https://echo.example.com/")
     assert await r("web-1", alias()) == "198.51.100.7" and await r("web-2", alias()) == "198.51.100.7"
     assert calls == ["https://echo.example.com/"]
-    clk.advance(c.EGRESS_CACHE_S + 1)
+    clk.advance(EGRESS_CACHE_S + 1)
     await r("web-1", alias())
     assert len(calls) == 2
 
