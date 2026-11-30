@@ -2,22 +2,22 @@
 from __future__ import annotations
 
 import io
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 import typer
 
 from csb.cli.state import S, State
-from csb.errors import ConfigError, CsbError
+from csb.errors import ConfigError
 
-ACTOR = "cli"
 CODE_TRIES = 3
 auth_app = typer.Typer(help="Builtin OAuth: TOTP enrolment, lockout", no_args_is_help=True)
 totp_app = typer.Typer(help="TOTP enrolment", no_args_is_help=True)
 
 
-def oauth(st: State) -> Any:
-    """OAuthService via the runtime seam (control socket if the daemon runs, local store otherwise)."""
-    return st.rt.oauth_service(st.config)  # type: ignore[attr-defined]
+def op(st: State, name: str, args: dict[str, Any] | None = None) -> Any:
+    """Control op via the runtime seam (control socket when the daemon runs; WP5 local fallback otherwise). docs/OAUTH-RUNTIME-API.md."""
+    return st.run(st.rt.run_op(st.app(), name, args or {}))
 
 
 def qr_text(uri: str) -> str:
@@ -35,29 +35,28 @@ def show_enrolment(enrol: Any) -> None:
     typer.echo("Scan the QR code (or enter the secret) in your authenticator app. This is shown once.")
 
 
-def ask_confirm(st: State, svc: Any, code: str | None) -> bool:
+def ask_confirm(st: State, code: str | None) -> bool:
     """Confirm enrolment with a current 6-digit code (prompt up to CODE_TRIES times when `code` is None)."""
     tries = [code] if code is not None else [None] * CODE_TRIES
     for c in tries:
         val = (c if c is not None else typer.prompt("Current 6-digit code from your app", hide_input=False)).strip().replace(" ", "")
-        if st.run(svc.totp_confirm(val)):
+        if op(st, "totp_confirm", {"code": val})["confirmed"]:
             return True
         typer.echo("code did not match", err=True)
     return False
 
 
 def enrol_flow(st: State, *, reset: bool, code: str | None, show_secret: bool) -> dict[str, Any]:
-    svc = oauth(st)
-    enrol = st.run(svc.totp_enrol(reset=reset, actor=ACTOR))
+    enrol = SimpleNamespace(**op(st, "totp_reset" if reset else "totp_enroll", {}))
     data: dict[str, Any] = {"enrolled": True, "confirmed": False, "reset": reset}
     if st.json:
         if show_secret:
             data |= {"secret_b32": enrol.secret_b32, "otpauth_uri": enrol.otpauth_uri}
         if code is not None:
-            data["confirmed"] = bool(st.run(svc.totp_confirm(code.strip())))
+            data["confirmed"] = bool(op(st, "totp_confirm", {"code": code.strip()})["confirmed"])
         return data
     show_enrolment(enrol)
-    data["confirmed"] = ask_confirm(st, svc, code)
+    data["confirmed"] = ask_confirm(st, code)
     return data
 
 
@@ -96,10 +95,9 @@ def confirm(ctx: typer.Context, code: Annotated[str | None, typer.Argument()] = 
     """Confirm a pending enrolment with a current code."""
     st = S(ctx)
     with st.guard():
-        svc = oauth(st)
         if code is None and st.json:
             raise ConfigError("code argument required with --json")
-        ok = st.run(svc.totp_confirm(code.strip())) if code is not None else ask_confirm(st, svc, None)
+        ok = op(st, "totp_confirm", {"code": code.strip()})["confirmed"] if code is not None else ask_confirm(st, None)
         _finish(st, {"enrolled": True, "confirmed": bool(ok)})
 
 
@@ -114,8 +112,7 @@ def show_uri(ctx: typer.Context, show_secret: Annotated[bool, typer.Option("--sh
             raise ConfigError("show-uri with --json requires --yes and --show-secret")
         if not st.json and not st.confirm("Print the TOTP secret on this terminal?", assume_yes=ok):
             raise typer.Abort()
-        res = st.run(st.rt.run_op(st.app(), "totp_show", None))
-        enrol = type("E", (), {"otpauth_uri": res["otpauth_uri"], "secret_b32": res["secret_b32"]})()
+        enrol = SimpleNamespace(**op(st, "totp_show_uri", {}))
         if st.json:
             st.out({"otpauth_uri": enrol.otpauth_uri, "secret_b32": enrol.secret_b32})
         else:
@@ -127,7 +124,7 @@ def unlock(ctx: typer.Context) -> None:
     """Clear login lockouts."""
     st = S(ctx)
     with st.guard():
-        st.run(oauth(st).unlock())
+        op(st, "unlock", {})
         st.out({"unlocked": True}, "lockouts cleared")
 
 
@@ -136,4 +133,4 @@ def register(app: typer.Typer) -> None:
     app.add_typer(auth_app, name="auth")
 
 
-__all__ = ["CsbError", "register"]
+__all__ = ["register"]

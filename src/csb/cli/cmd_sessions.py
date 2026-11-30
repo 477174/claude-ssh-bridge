@@ -3,37 +3,22 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Annotated, Any
-from urllib.parse import urlparse
 
 import typer
 
-from csb.cli.cmd_auth import ACTOR, oauth
+from csb.cli.cmd_auth import op
 from csb.cli.state import S
 from csb.errors import ConfigError
 
 
-def _ts(d: Any) -> str | None:
-    return d.isoformat() if d else None
+def _age(iso: str) -> str:
+    d = datetime.fromisoformat(iso)
+    sec = int((datetime.now(UTC) - (d if d.tzinfo else d.replace(tzinfo=UTC))).total_seconds())
+    return f"{sec}s" if sec < 120 else f"{sec // 60}m"
 
 
-def _age(d: datetime) -> str:
-    s = int((datetime.now(UTC) - (d if d.tzinfo else d.replace(tzinfo=UTC))).total_seconds())
-    return f"{s}s" if s < 120 else f"{s // 60}m"
-
-
-def _session(v: Any) -> dict[str, Any]:
-    g = v.grant
-    return {"grant_id": g.grant_id, "client_id": g.client_id, "client_name": v.client_name, "client_kind": v.client_kind,
-            "created_at": _ts(g.created_at), "last_used_at": _ts(g.last_used_at), "expires_at": _ts(g.expires_at),
-            "revoked_at": _ts(g.revoked_at)}
-
-
-def _pending(t: Any, *, with_code: bool) -> dict[str, Any]:
-    d = {"txn": t.txn_id[:8], "client_id": t.client_id, "redirect_host": urlparse(t.redirect_uri).hostname,
-         "created_at": _ts(t.created_at), "expires_at": _ts(t.expires_at), "totp_ok": t.totp_ok}
-    if with_code:
-        d["code"] = t.consent_code
-    return d
+def _pending(t: dict[str, Any], *, with_code: bool) -> dict[str, Any]:
+    return {k: v for k, v in t.items() if with_code or k != "code"}
 
 
 def register(app: typer.Typer) -> None:
@@ -42,9 +27,8 @@ def register(app: typer.Typer) -> None:
         """Connector sessions (grants) and pending consents."""
         st = S(ctx)
         with st.guard():
-            svc = oauth(st)
-            rows = [_session(v) for v in st.run(svc.list_sessions())]
-            pend = [_pending(t, with_code=False) for t in st.run(svc.pending_consents())]
+            rows = [r for r in op(st, "sessions") if not r.get("revoked_at")]
+            pend = [_pending(t, with_code=False) for t in op(st, "consents")]
             text = st.table([(r["grant_id"][:8], r["client_name"], r["created_at"] or "-", r["last_used_at"] or "never", r["expires_at"] or "-")
                              for r in rows], ("ID", "CLIENT", "CREATED", "LAST USED", "EXPIRES")) if rows else "no sessions"
             if pend:
@@ -69,7 +53,7 @@ def register(app: typer.Typer) -> None:
                 raise ConfigError("use `csb revoke all`")
             if not st.confirm(f"Revoke {what}?", assume_yes=yes or st.yes):
                 raise typer.Abort()
-            n = st.run(oauth(st).revoke(tgt, actor=ACTOR))
+            n = op(st, "revoke", {"target": tgt})["revoked"]
             st.out({"revoked": n}, f"revoked {n} session(s)")
 
     @app.command("consent")
@@ -79,19 +63,18 @@ def register(app: typer.Typer) -> None:
         """No code: list pending consents. With code (dash optional, case-insensitive): approve (or --deny)."""
         st = S(ctx)
         with st.guard():
-            svc = oauth(st)
             if code is None:
                 if deny:
                     raise ConfigError("--deny needs a code")
-                items = list(st.run(svc.pending_consents()))
+                items = op(st, "consents")
                 rows = [_pending(t, with_code=not st.json or show_code) for t in items]
-                text = "\n".join(f'{r["code"]}  {r["client_id"]}  redirect={r["redirect_host"]}  age={_age(t.created_at)}'
-                                 for r, t in zip(rows, items, strict=True)) or "no pending consents"
+                text = "\n".join(f'{t["code"]}  {t["client_name"]}  redirect={t["redirect_host"]}  age={_age(t["created_at"])}'
+                                 for t in items) or "no pending consents"
                 st.out(rows, text)
                 return
-            if deny:
-                data = st.run(st.rt.run_op(st.app(), "consent", {"code": code, "deny": True}))
-                st.out({"denied": True, **(data if isinstance(data, dict) else {})}, "denied")
+            if deny:  # needs control op `consent_deny` (not in WP5 API yet): never fall back to `consent` (that approves)
+                op(st, "consent_deny", {"code": code})
+                st.out({"denied": True}, "denied")
                 return
-            txn = st.run(svc.approve_consent(code, actor=ACTOR))
-            st.out({"approved": True, "client_id": txn.client_id}, f"approved consent for {txn.client_id}")
+            data = op(st, "consent", {"code": code})
+            st.out({"approved": True, **data}, f"approved consent for {data.get('client_id')}")
