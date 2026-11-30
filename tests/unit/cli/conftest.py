@@ -186,6 +186,9 @@ class FakeRuntime(Runtime):
         self.edit_text: str | None = None
         self.api_args: tuple[Any, ...] = ()
         self.http_code, self.jwks, self.selftest_error = 401, "ok", None
+        self.oauth_service = lambda app: getattr(app, "oauth", None)  # builtin OAuth seam defaults
+        self.oauth_doctor = lambda app: None
+        self.service_owner = lambda cfg: None
         self.built: list[Any] = []
 
     # --- Runtime surface ---
