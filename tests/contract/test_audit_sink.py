@@ -79,11 +79,11 @@ async def test_redaction_nested(tmp_path):
 
 
 async def test_rotation_keeps_chain(tmp_path):
-    s = _sink(tmp_path, rotate_mb=1)
+    s = _sink(tmp_path, rotate_mb=1, max_arg_chars=700_000)
     big = "x" * 600_000
     for _ in range(5):
         await s.append("E", {"b": big})
     assert len(list(tmp_path.glob("audit.jsonl.*"))) >= 1
     rep = await s.verify()
     assert rep.ok and rep.records == 5
-    assert (await _sink(tmp_path, rotate_mb=1).append("E", {})).seq == 6
+    assert (await _sink(tmp_path, rotate_mb=1, max_arg_chars=700_000).append("E", {})).seq == 6
