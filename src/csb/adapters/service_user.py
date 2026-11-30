@@ -2,7 +2,6 @@
 explicit confirmation (`confirm(plan)`); privileges via `sudo -n` (never prompts)."""
 from __future__ import annotations
 
-import asyncio
 import pwd
 import re
 import sys
@@ -46,7 +45,7 @@ class OsServiceUserManager:
             raise UserAbortError("service user creation declined")
         try:
             rc, _out, err, _t, _ms = await run_capped(argv, timeout_s=_TIMEOUT_S, max_bytes=_MAX_OUT)
-        except (FileNotFoundError, asyncio.TimeoutError, OSError) as e:
+        except (TimeoutError, FileNotFoundError, OSError) as e:
             raise CsbError(f"cannot create service user {name!r}: {type(e).__name__}") from None
         if rc != 0:
             raise CsbError(f"creating service user {name!r} failed (rc={rc}): {err.decode(errors='replace').strip()[:200]}")
