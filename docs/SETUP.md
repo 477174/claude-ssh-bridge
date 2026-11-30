@@ -2,6 +2,8 @@
 
 Fresh Linux, macOS, or WSL2 machine. Placeholders: `csb.example.com`, `prod-db`, `web-1`, `example.com`, `<owner>`, `<connector>`, `<AUD tag>`, `<team>`.
 
+Default path: `auth.provider = "builtin"`. csb is its own OAuth 2.1 authorization server and checks a TOTP code from your authenticator app. You need no identity provider, no Cloudflare Access, and no Cloudflare API token. Only a tunnel to csb is required. Alternatives (Cloudflare Access, OIDC JWT) are in §14.
+
 Platform notes:
 - Linux and macOS: first-class.
 - WSL2: supported. Needs `systemd=true` in `/etc/wsl.conf` for `csb service install`; otherwise run `csb serve` in foreground. A VM idle stop also stops the service.
@@ -12,7 +14,8 @@ Platform notes:
 - Python >= 3.12
 - `uv` (https://docs.astral.sh/uv/getting-started/installation/)
 - OpenSSH client (`ssh`)
-- `cloudflared` (only for `tunnel.provider = "cloudflare"`)
+- `cloudflared`, with an existing named tunnel or permission to create one, and a DNS name in a zone you control (default transport)
+- An authenticator app that supports TOTP (RFC 6238), e.g. Google Authenticator, 1Password, Aegis
 - Git access to the private repository (`git` + credentials for `github.com/<owner>/claude-ssh-bridge`)
 
 ## 2. Install
@@ -38,14 +41,51 @@ csb --version
 csb init
 ```
 
-Wizard writes `~/.config/csb/config.toml` (mode 0640), creates state/audit dirs, and generates the bridge key. Non-interactive example:
+The wizard:
+1. Asks for the public hostname, e.g. `csb.example.com` (no scheme, port or path).
+2. Writes `~/.config/csb/config.toml` (mode 0640) with `[auth] provider = "builtin"`.
+3. Creates state/audit dirs and generates the bridge key (§5 can be run later).
+4. Enrols TOTP (§3.1).
+
+Non-interactive form (enrol afterwards, §3.1):
 
 ```sh
-csb init --non-interactive --auth-provider cloudflare_access \
-  --team-domain <team>.cloudflareaccess.com --audience "<AUD tag>" \
-  --email you@example.com --tunnel-provider cloudflare \
-  --hostname csb.example.com --tunnel-name my-tunnel --import-aliases prod-db,web-1
+csb init --non-interactive --hostname csb.example.com --tunnel-name my-tunnel --import-aliases prod-db,web-1
+csb auth totp enroll
 ```
+
+Check:
+
+```sh
+csb config validate --strict
+```
+
+### 3.1 TOTP enrolment (scan the QR code)
+
+`csb init` and `csb auth totp enroll` print a QR code, an `otpauth://` URI and the base32 secret. They are shown **once**. Scan the QR code with your authenticator app (or enter the base32 secret manually). Then type the 6-digit code the app shows. csb asks for one code to confirm; enrolment is complete when it matches.
+
+- Enrolment refuses to run if TOTP is already confirmed. Use `csb auth totp reset` (§3.2).
+- While enrolment is unconfirmed, `csb auth totp show-uri` prints the URI again. After confirmation it exits 2.
+- The secret file is `totp_secret_file` (default `~/.local/state/csb/totp.secret`, mode 0600).
+- `csb serve` starts without enrolment, but the login page says "not enrolled" and `csb doctor` FAILs.
+
+### 3.2 TOTP maintenance
+
+| Command | Effect |
+|---|---|
+| `csb auth totp enroll` | First-time enrolment (refused once confirmed). |
+| `csb auth totp show-uri` | Re-show the URI while unconfirmed only; exit 2 otherwise. |
+| `csb auth totp reset --yes` | New secret, **revokes all sessions**, clears lockouts. Re-enrol by scanning the new QR code. Run it on the host shell. |
+| `csb auth unlock` | Clear login lockouts (§3.3). |
+
+Use `reset` when you lose the authenticator device (SECURITY.md, residual risks).
+
+### 3.3 Tokens, sessions, lockout
+
+- Access token: 1 hour. Refresh token: rotates on every use; reuse of an old refresh token revokes that grant.
+- Session: absolute maximum 30 days per grant (`session_max_age_days`). After that the connector needs a new login (TOTP + consent).
+- Login lockout: 5 failures per client or 10 global within 600 s triggers exponential lockout, 60 s up to 24 h. Locked attempts are refused before the code is checked. Existing sessions keep refreshing without TOTP.
+- Clear a lockout with `csb auth unlock` (host shell). Otherwise it expires on its own.
 
 Check:
 
@@ -93,52 +133,31 @@ csb alias test prod-db                               # expect: csb-gate ok
 - Idempotent: marker block; re-running updates in place. `csb target uninstall prod-db` reverses it.
 - Check: `csb target status prod-db`.
 
-## 7. Cloudflare
+## 7. Tunnel
 
-csb runs its own `cloudflared` with a local ingress file (`$state/cloudflared.yml`). `csb off` removes the hostname from ingress.
+csb runs its own `cloudflared` with a local ingress file (`$state/cloudflared.yml`). `csb off` removes the hostname from ingress. The tunnel only carries traffic; it does not authenticate anyone. Authentication is done by csb (§9).
 
-### 7.1 Tunnel
+Requirements: HTTPS on port 443 for `https://<hostname>`. Claude connects from Anthropic's servers, so an IP allowlist at the edge cannot be used.
 
-Reuse an existing named tunnel or create one (`--tunnel-name`). Put the credentials path in config.
+### 7.1 Reuse a named tunnel
 
-### 7.2 Access application and policy
+Reuse an existing named tunnel (or create one once with `cloudflared tunnel create my-tunnel`). Put the tunnel name (`--tunnel-name`) and credentials path in config.
 
-Zero Trust → Access → Applications → Self-hosted:
-- Hostname: `csb.example.com`
-- Policy: **Allow**, include only your own email (owner identity). No groups, no "Everyone".
-- Require MFA in the policy.
-
-### 7.3 Managed OAuth
-
-Enable Managed OAuth for the app. Redirect URI:
-
-```
-https://claude.ai/api/mcp/auth_callback
-```
-
-### 7.4 MCP server portal (optional)
-
-Add the app to an MCP server portal if you want a portal URL instead of the direct one.
-
-### 7.5 AUD tag and team domain
-
-Copy the application **AUD tag** and team domain (`<team>.cloudflareaccess.com`) into `config.toml` (`auth.audience`, `auth.team_domain`).
-
-### 7.6 Automated alternative
-
-Create a scoped API token (permissions: Access Apps & Policies Edit, Tunnel Edit, DNS Edit). Store it in a 0600 file, then:
+### 7.2 DNS route
 
 ```sh
-csb tunnel setup --api-token-file ~/.config/csb/cf_api_token
+cloudflared tunnel route dns my-tunnel csb.example.com
 ```
 
-This automates DNS route, Access app + policy (owner emails + MFA), Managed OAuth, portal, and redirect URI. The token is used by the CLI only, never by the server process. Without a token, use `csb tunnel setup --no-api` (prints the steps above).
+Run once per hostname. No Cloudflare API token and no dashboard step is needed.
 
-Verify:
+### 7.3 Verify
 
 ```sh
 csb tunnel status
 ```
+
+Next: `csb on` (§8).
 
 ## 8. Start
 
@@ -147,16 +166,36 @@ csb on
 csb status
 ```
 
-`csb status` shows tunnel, server, public reachability (an unauthenticated request must NOT get 200 from csb), recent calls, pending approvals, audit head, and drift.
+`csb status` shows tunnel, server, public reachability (an unauthenticated request must NOT get 200 from csb; it gets 401 with a `WWW-Authenticate` challenge), recent calls, pending approvals, pending consents, audit head, and drift.
 
-## 9. Add the connector in claude.ai
+## 9. Add the connector in Claude Desktop
 
-1. Open https://claude.ai/customize/connectors.
-2. Add custom connector: `https://csb.example.com/mcp`.
-3. Complete the OAuth flow (Cloudflare Access login + MFA).
-4. Name it, e.g. `csb`. Tool names become `mcp__<connector>__ssh_exec` etc.
+1. Open Claude Desktop → Settings → Connectors → **Add custom connector**.
+2. URL: `https://csb.example.com/mcp`. If asked for OAuth client details, choose **Use Claude's published identity** (recommended). No client ID or secret is needed.
+3. Claude opens the csb login page in your browser. Enter the 6-digit code from your authenticator app and submit.
+4. If this is a new grant, the page shows a consent code (e.g. `K7QM-2XPD`) and waits. On the host run:
+   ```sh
+   csb consent K7QM-2XPD
+   ```
+   The page then continues and returns you to Claude. `csb consent` without a code lists pending requests.
+5. Connector shows as connected. Name it, e.g. `csb`. Tool names become `mcp__<connector>__ssh_exec` etc.
 
 Print client steps: `csb connector instructions --client claude`.
+
+Note: `csb init` prints the same steps. `csb consent` needs csb running (§8).
+
+### 9.1 Sessions, consent, revocation
+
+| Command | Effect |
+|---|---|
+| `csb sessions` | Grants (short id, client name, created, expires, last used) and pending consents. `--json` for scripts. |
+| `csb consent` | List pending consent requests (client, redirect host, age, code). |
+| `csb consent <code>` | Approve one pending grant (case-insensitive; dash optional). Exit 18 if unknown. |
+| `csb revoke <client_id\|grant_id\|prefix\|all>` | Revoke matching grants. Exit 19 if none. |
+
+- Every new grant needs TOTP on the page plus `csb consent <code>` on the host. Refresh needs neither until the 30-day maximum.
+- `csb sessions` and `csb revoke` work when csb is down (they act on the state database directly). `csb consent` needs csb running.
+- `csb off` keeps grants unless `revoke_grants_on_off = true`. `csb panic` always revokes all grants.
 
 ## 10. Client-side ask rules
 
@@ -181,7 +220,8 @@ In the project's `.claude/settings.json` (replace `<connector>` with the connect
 | `csb off` | disable: ingress cut, server stopped |
 | `csb on --clear-panic` | resume after `csb panic` |
 | `csb status` | state, reachability, pending, audit head |
-| `csb panic --yes` | off + lock + revoke steps printed (see SECURITY.md) |
+| `csb sessions` | connector sessions and pending consents |
+| `csb panic --yes` | off + lock + revoke all grants + revoke steps printed (see SECURITY.md) |
 
 ### 11.1 Persistent service
 
@@ -192,6 +232,8 @@ csb service uninstall
 ```
 
 Supervisors: `systemd_user` (default on Linux), `launchd` (macOS), `foreground` (`csb serve`).
+
+With a separate service user, `csb init` tells you to start the service and then run `csb auth totp enroll`; the server process generates and owns the secret file.
 
 ### 11.2 Idle auto-off
 
@@ -233,8 +275,13 @@ csb doctor --json
 | config perms too open | `chmod 0640 ~/.config/csb/config.toml`; not group-writable by service user |
 | config drift | `csb config apply`, then `csb config validate --strict` |
 | tunnel agent missing | install `cloudflared`, re-run `csb tunnel status` |
-| unauthenticated request reached csb | check Access app covers hostname; `csb off` immediately |
-| JWKS unreachable | network/DNS to `<team>.cloudflareaccess.com`; csb fails closed until fixed |
+| unauthenticated request reached csb | `csb off` immediately; check the tunnel ingress and hostname |
+| TOTP not enrolled | `csb auth totp enroll` (host shell) |
+| login page says "not enrolled" | same as above; then `csb status` |
+| login returns 429 (locked out) | wait for `Retry-After`, or `csb auth unlock` on the host; see §3.3 |
+| connector waits on consent | `csb consent` to list, then `csb consent <code>` |
+| lost authenticator device | `csb auth totp reset --yes` on the host (revokes all sessions); re-scan (§3.2) |
+| connector reconnect asks for login after 30 days | expected (`session_max_age_days`); log in and approve consent again |
 | host key mismatch | do not accept blindly; verify server, then `csb alias remove` + `alias add` |
 | `from=` mismatch | egress IP changed; update `egress_cidrs` + `csb target install` |
 | `alias test` fails | check gate installed (`csb target status`), key line present, `from=` matches |
@@ -242,3 +289,42 @@ csb doctor --json
 | WSL2 service not running | enable `systemd=true` in `/etc/wsl.conf`, `wsl --shutdown`, or use `csb serve` |
 
 Logs: `csb logs -n 50`, `csb logs --follow --type CommandRejected`.
+
+## 14. Alternative: external identity provider
+
+Optional. Use only if you already run an identity provider and do not want csb's own login. `auth.provider` is then `cloudflare_access` or `oidc_jwt`. Builtin is the default and needs none of this.
+
+### 14.1 Cloudflare Access
+
+Zero Trust → Access → Applications → Self-hosted:
+- Hostname: `csb.example.com`
+- Policy: **Allow**, include only your own email (owner identity). No groups, no "Everyone".
+- Require MFA in the policy.
+- Enable Managed OAuth for the app. Redirect URI: `https://claude.ai/api/mcp/auth_callback`
+- Optional: add the app to an MCP server portal for a portal URL.
+- Copy the application **AUD tag** and team domain (`<team>.cloudflareaccess.com`) into `config.toml` (`auth.audience`, `auth.team_domain`).
+
+Non-interactive:
+
+```sh
+csb init --non-interactive --auth-provider cloudflare_access \
+  --team-domain <team>.cloudflareaccess.com --audience "<AUD tag>" \
+  --email you@example.com --tunnel-provider cloudflare \
+  --hostname csb.example.com --tunnel-name my-tunnel --import-aliases prod-db,web-1
+```
+
+Automated alternative (needs a scoped API token: Access Apps & Policies Edit, Tunnel Edit, DNS Edit). Store it in a 0600 file, then:
+
+```sh
+csb tunnel setup --api-token-file ~/.config/csb/cf_api_token
+```
+
+This automates DNS route, Access app + policy (owner emails + MFA), Managed OAuth, portal, and redirect URI. The token is used by the CLI only, never by the server process. Without a token, use `csb tunnel setup --no-api` (prints the steps above). `csb tunnel setup` skips Access provisioning when `auth.provider = "builtin"`.
+
+Connector: `https://csb.example.com/mcp` and complete the Cloudflare Access login + MFA when claude.ai asks.
+
+Do not put Cloudflare Access in front of builtin; that combination is unsupported.
+
+### 14.2 OIDC JWT
+
+Set `auth.provider = "oidc_jwt"` with the issuer, audience and allowed identities in config. csb verifies the JWT on every request (SECURITY.md, T2).

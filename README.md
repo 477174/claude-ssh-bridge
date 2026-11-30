@@ -3,7 +3,7 @@
 Let an MCP client, such as a Claude Code cloud session, run SSH commands on your own servers through your machine. Aliases come from your SSH config. Every command that is not on the read allowlist needs your approval. You turn the bridge on and off from the CLI.
 
 - Transport: Cloudflare Tunnel (csb runs its own `cloudflared`) or bring-your-own reverse proxy.
-- Identity: Cloudflare Access (owner email + MFA) or generic OIDC JWT.
+- Identity: built-in OAuth 2.1 authorization server with TOTP (default, no IdP or API token needed). Alternatives: Cloudflare Access or generic OIDC JWT.
 - Targets: any SSH server. Gate is POSIX `sh`.
 - Platforms: Linux, macOS, WSL2.
 
@@ -11,20 +11,22 @@ Let an MCP client, such as a Claude Code cloud session, run SSH commands on your
 
 ```sh
 CSB_OWNER=<owner> sh install.sh      # or: uv tool install git+https://github.com/<owner>/claude-ssh-bridge
-csb init
+csb init                             # scan the QR code with an authenticator app
 csb alias add prod-db
 csb key generate
 csb target install prod-db --via prod-db
-csb tunnel setup --no-api            # or --api-token-file (automated)
+cloudflared tunnel route dns my-tunnel csb.example.com   # reuse an existing named tunnel
 csb on
 csb status
 ```
 
-Then add the custom connector in claude.ai and set `ask` rules for `ssh_exec`.
+Then in Claude Desktop: Settings → Connectors → Add custom connector `https://csb.example.com/mcp`, enter the 6-digit code, and run `csb consent <code>` on the host for a new grant. Set `ask` rules for `ssh_exec`.
+
+Sessions: `csb sessions`, `csb revoke <id|all>`, `csb auth totp reset` (lost device).
 
 ## Docs
 
-- [docs/SETUP.md](docs/SETUP.md): full step-by-step setup, Cloudflare, connector, approvals, troubleshooting.
+- [docs/SETUP.md](docs/SETUP.md): full step-by-step setup, TOTP, tunnel, connector, approvals, troubleshooting, alternative identity providers.
 - [docs/SECURITY.md](docs/SECURITY.md): threat model, controls, residual risks, revocation runbook.
 - [docs/STUDY.md](docs/STUDY.md): design study and work breakdown.
 
