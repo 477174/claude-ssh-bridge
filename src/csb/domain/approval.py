@@ -1,0 +1,72 @@
+"""Approval FSM. PENDING->GRANTED->CONSUMED; PENDING->DENIED|EXPIRED; GRANTED->EXPIRED. First decision wins."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import Literal
+
+from csb.domain.hashing import hashes_equal, request_hash
+from csb.errors import ApprovalDeniedError, ApprovalExpiredError, ApprovalReplayError
+
+State = Literal["PENDING", "GRANTED", "DENIED", "EXPIRED", "CONSUMED"]
+
+
+@dataclass(frozen=True, slots=True)
+class Approval:
+    approval_id: str
+    request_hash: str
+    request_id: str
+    alias: str
+    argv: tuple[str, ...]
+    state: State
+    created_at: datetime
+    expires_at: datetime
+    decided_by: str | None = None
+    channel: str | None = None
+
+
+def new_approval(approval_id: str, request_id: str, alias: str, argv: Sequence[str], now: datetime, ttl_s: int) -> Approval:
+    argv_t = tuple(argv)
+    return Approval(approval_id, request_hash(alias, argv_t, request_id), request_id, alias, argv_t,
+                    "PENDING", now, now + timedelta(seconds=ttl_s))
+
+
+def _decide(a: Approval, state: State, approver: str, channel: str, now: datetime) -> Approval:
+    if a.state != "PENDING":
+        if a.state == "EXPIRED":
+            raise ApprovalExpiredError("approval expired", approval_id=a.approval_id)
+        raise ApprovalReplayError("approval already decided", approval_id=a.approval_id, state=a.state)
+    if now >= a.expires_at:
+        raise ApprovalExpiredError("approval expired", approval_id=a.approval_id)
+    return replace(a, state=state, decided_by=approver, channel=channel)
+
+
+def grant(a: Approval, approver: str, channel: str, now: datetime) -> Approval:
+    return _decide(a, "GRANTED", approver, channel, now)
+
+
+def deny(a: Approval, approver: str, channel: str, now: datetime) -> Approval:
+    return _decide(a, "DENIED", approver, channel, now)
+
+
+def expire(a: Approval, now: datetime) -> Approval:
+    """PENDING/GRANTED past expires_at => EXPIRED. Otherwise unchanged (terminal states stay)."""
+    if a.state in ("PENDING", "GRANTED") and now >= a.expires_at:
+        return replace(a, state="EXPIRED")
+    return a
+
+
+def consume(a: Approval, actual_request_hash: str, now: datetime) -> Approval:
+    """One-time use right before spawn: needs GRANTED, unexpired, constant-time hash match."""
+    if a.state == "CONSUMED":
+        raise ApprovalReplayError("approval already consumed", approval_id=a.approval_id)
+    if a.state == "EXPIRED":
+        raise ApprovalExpiredError("approval expired", approval_id=a.approval_id)
+    if a.state != "GRANTED":
+        raise ApprovalDeniedError("approval not granted", approval_id=a.approval_id, state=a.state)
+    if now >= a.expires_at:
+        raise ApprovalExpiredError("approval expired", approval_id=a.approval_id)
+    if not hashes_equal(a.request_hash, actual_request_hash):
+        raise ApprovalDeniedError("request hash mismatch", approval_id=a.approval_id)
+    return replace(a, state="CONSUMED")
