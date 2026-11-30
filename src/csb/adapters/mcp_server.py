@@ -131,22 +131,22 @@ def build_mcp(facade: ToolFacade, server: ServerCfg, public_hostname: str) -> Fa
 
     @mcp.tool(name="ssh_read", annotations=ToolAnnotations(readOnlyHint=True))
     async def ssh_read(alias: str, argv: list[str], ctx: Context) -> dict[str, Any]:  # type: ignore[type-arg]
-        return await _run(ctx, lambda c: facade.execute(  # type: ignore[no-any-return,arg-type,return-value]
+        return await _run(ctx, lambda c: facade.execute(  # type: ignore[no-any-return]
             tool="ssh_read", alias=alias, argv=tuple(argv), reason=None, caller=c))
 
     @mcp.tool(name="ssh_exec", annotations=ToolAnnotations(destructiveHint=True, readOnlyHint=False))
     async def ssh_exec(alias: str, argv: list[str], ctx: Context,  # type: ignore[type-arg]
                        reason: str | None = None) -> dict[str, Any]:
-        return await _run(ctx, lambda c: facade.execute(  # type: ignore[no-any-return,arg-type,return-value]
+        return await _run(ctx, lambda c: facade.execute(  # type: ignore[no-any-return]
             tool="ssh_exec", alias=alias, argv=tuple(argv), reason=reason, caller=c))
 
     @mcp.tool(name="ssh_poll")
     async def ssh_poll(approval_id: str, ctx: Context) -> dict[str, Any]:  # type: ignore[type-arg]
-        return await _run(ctx, lambda c: facade.poll(approval_id=approval_id, caller=c))  # type: ignore[no-any-return,arg-type,return-value]
+        return await _run(ctx, lambda c: facade.poll(approval_id=approval_id, caller=c))  # type: ignore[no-any-return]
 
     @mcp.tool(name="bridge_status", annotations=ToolAnnotations(readOnlyHint=True))
     async def bridge_status(ctx: Context) -> dict[str, Any]:  # type: ignore[type-arg]
-        return await _run(ctx, lambda c: facade.status(caller=c))  # type: ignore[no-any-return,arg-type,return-value]
+        return await _run(ctx, lambda c: facade.status(caller=c))  # type: ignore[no-any-return]
 
     return mcp
 
