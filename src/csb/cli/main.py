@@ -9,6 +9,7 @@ import typer
 from csb.cli import (
     cmd_alias,
     cmd_approval,
+    cmd_auth,
     cmd_bridge,
     cmd_config,
     cmd_connector,
@@ -16,6 +17,7 @@ from csb.cli import (
     cmd_init,
     cmd_key,
     cmd_service,
+    cmd_sessions,
     cmd_target,
     cmd_tunnel,
 )
@@ -58,6 +60,8 @@ cmd_tunnel.register(app)
 cmd_bridge.register(app)
 cmd_service.register(app)
 cmd_approval.register(app)
+cmd_auth.register(app)
+cmd_sessions.register(app)
 cmd_doctor.register(app)
 cmd_connector.register(app)
 
