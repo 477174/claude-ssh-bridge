@@ -1,0 +1,169 @@
+"""Doctor: read-only health checks. Pure evaluation over injected probes + ports (no adapters, no writes)."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal, Mapping
+
+from csb.config.schema import AliasCfg, Config
+from csb.domain.egress import egress_allowed
+from csb.errors import CsbError
+from csb.ports import AuditSink, ProcessStatus, SshExecutor, TunnelController
+
+Status = Literal["PASS", "WARN", "FAIL"]
+GATE_OK = "csb-gate ok"
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    name: str
+    status: Status
+    detail: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {"name": self.name, "status": self.status, "detail": self.detail}
+
+
+@dataclass
+class DoctorEnv:
+    """Everything doctor may touch. Callables are the CLI's side-effect probes (all read-only)."""
+    cfg: Config
+    state: Mapping[str, Any]
+    executor: SshExecutor
+    tunnel: TunnelController
+    audit: AuditSink
+    service_status: Callable[[], Awaitable[ProcessStatus]]
+    which: Callable[[str], str | None]  # executable lookup (PATH)
+    jwks_status: Callable[[], Awaitable[str]]  # "ok" or failure text
+    jwt_selftest: Callable[[], Awaitable[str]]  # raises on failure
+    egress_ip: Callable[[str], Awaitable[str | None]]  # per alias
+    http_status: Callable[[str], Awaitable[int]]
+    perm_problems: Callable[[], list[str]]
+    drift: Callable[[], list[str]]
+    hostkey_problems: Callable[[], list[str]]
+    path_exists: Callable[[str], bool]
+    socket_present: Callable[[], bool]
+    public_url: str
+    running_as_root: bool = False
+    prod: bool = False
+
+
+async def _safe(name: str, fn: Callable[[], Awaitable[Check]]) -> Check:
+    try:
+        return await fn()
+    except CsbError as e:
+        return Check(name, "FAIL", f"{e.code}: {e}")
+    except Exception as e:  # noqa: BLE001 - a broken probe is a FAIL, never a crash
+        return Check(name, "FAIL", f"{type(e).__name__}: {e}")
+
+
+def _lines(name: str, bad: Sequence[str], ok: str, level: Status = "FAIL") -> Check:
+    return Check(name, level, "; ".join(bad)) if bad else Check(name, "PASS", ok)
+
+
+async def _egress(env: DoctorEnv, name: str, a: AliasCfg) -> Check:
+    if a.allow_any_source:
+        return Check(f"egress.{name}", "WARN", "allow_any_source: key has no from=")
+    if not a.egress_cidrs:
+        return Check(f"egress.{name}", "FAIL", "no egress_cidrs and allow_any_source false")
+    ip = await env.egress_ip(name)
+    if ip is None:
+        return Check(f"egress.{name}", "WARN", "cannot determine current egress IP")
+    if egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
+        return Check(f"egress.{name}", "PASS", f"{ip} within from=")
+    return Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}")
+
+
+async def run_doctor(env: DoctorEnv) -> list[Check]:
+    cfg, out = env.cfg, []
+
+    def add(c: Check) -> None:
+        out.append(c)
+
+    add(_lines("config.perms", env.perm_problems(), "permissions ok"))
+    add(_lines("config.drift", env.drift(), "generated artefacts match config", "WARN"))
+    add(_lines("config.host_keys", env.hostkey_problems(), "pinned host keys match fingerprints"))
+    add(Check("server.bind", "PASS" if cfg.server.bind_host == "127.0.0.1" else "FAIL", f"bind {cfg.server.bind_host}"))
+    if env.running_as_root or cfg.server.service_user == "root":
+        add(Check("service.user", "FAIL", "csb must not run as root"))
+    else:
+        add(Check("service.user", "PASS", f"service user {cfg.server.service_user}"))
+    state = env.state
+    if state.get("unreadable") or state.get("panic_locked"):
+        add(Check("state", "WARN", "panic-locked or unreadable state: bridge refuses to serve"))
+    else:
+        add(Check("state", "PASS", "enabled" if state.get("enabled") else "disabled"))
+
+    async def cloudflared() -> Check:
+        path = env.which(cfg.tunnel.bin)
+        if not path:
+            return Check("tunnel.cloudflared", "FAIL", f"{cfg.tunnel.bin} not found")
+        v = (await env.tunnel.status()).cloudflared_version
+        return Check("tunnel.cloudflared", "PASS", f"{path} version {v or 'unknown'}")
+
+    async def creds() -> Check:
+        p = cfg.tunnel.credentials_file
+        if not p:
+            return Check("tunnel.credentials", "WARN", "tunnel.credentials_file not set")
+        return Check("tunnel.credentials", "PASS" if env.path_exists(p) else "FAIL", p)
+
+    async def ingress() -> Check:
+        s = await env.tunnel.status()
+        enabled = bool(state.get("enabled"))
+        if enabled and not (s.process_running and s.ingress_active):
+            return Check("tunnel.ingress", "FAIL", f"enabled but running={s.process_running} ingress={s.ingress_active}")
+        if not enabled and s.ingress_active:
+            return Check("tunnel.ingress", "FAIL", "bridge disabled but ingress still active")
+        return Check("tunnel.ingress", "PASS", f"running={s.process_running} ingress={s.ingress_active} conns={s.connections}")
+
+    if cfg.tunnel.provider == "cloudflare":
+        add(await _safe("tunnel.cloudflared", cloudflared))
+        add(await _safe("tunnel.credentials", creds))
+    add(await _safe("tunnel.ingress", ingress))
+
+    async def jwks() -> Check:
+        r = await env.jwks_status()
+        return Check("auth.jwks", "PASS" if r == "ok" else "FAIL", r)
+
+    async def selftest() -> Check:
+        return Check("auth.jwt_selftest", "PASS", await env.jwt_selftest())
+
+    add(await _safe("auth.jwks", jwks))
+    add(await _safe("auth.jwt_selftest", selftest))
+
+    async def audit() -> Check:
+        r = await env.audit.verify()
+        return Check("audit.chain", "PASS" if r.ok else "FAIL",
+                     f"{r.records} records" if r.ok else f"broken at seq {r.first_bad_seq}")
+    add(await _safe("audit.chain", audit))
+
+    async def service() -> Check:
+        s = await env.service_status()
+        return Check("service.state", "PASS" if s.running else "WARN", "running" if s.running else "not running")
+    add(await _safe("service.state", service))
+    add(Check("control.socket", "PASS" if env.socket_present() else "WARN",
+              "present" if env.socket_present() else "absent (server not running?)"))
+
+    for name, a in sorted(cfg.aliases.items()):
+        async def probe(name: str = name) -> Check:
+            r = await env.executor.probe(name)
+            ok = r.exit_status == 0 and GATE_OK in r.stdout
+            return Check(f"ssh.{name}", "PASS" if ok else "FAIL",
+                         r.stdout.strip() if ok else f"probe failed: {(r.stderr or r.stdout).strip()[:200]}")
+        add(await _safe(f"ssh.{name}", probe))
+        add(await _safe(f"egress.{name}", lambda name=name, a=a: _egress(env, name, a)))
+
+    if env.prod and cfg.tunnel.provider != "none":
+        async def public() -> Check:
+            code = await env.http_status(env.public_url)
+            if code == 200:
+                return Check("public.unauthenticated", "FAIL", "unauthenticated GET returned 200")
+            return Check("public.unauthenticated", "PASS", f"unauthenticated GET -> {code}")
+        add(await _safe("public.unauthenticated", public))
+    return out
+
+
+def summarize(checks: Sequence[Check], strict: bool = False) -> dict[str, Any]:
+    n = {s: sum(1 for c in checks if c.status == s) for s in ("PASS", "WARN", "FAIL")}
+    failed = n["FAIL"] + (n["WARN"] if strict else 0)
+    return {"pass": n["PASS"], "warn": n["WARN"], "fail": n["FAIL"], "ok": failed == 0}
