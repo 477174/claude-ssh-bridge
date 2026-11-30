@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime, timezone
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 import jwt
@@ -134,7 +135,7 @@ class _JwksVerifier:
         auds = (aud,) if isinstance(aud, str) else tuple(str(a) for a in aud)
         return AccessClaims(
             email=ident, subject=str(p.get("sub", "")), audience=auds, issuer=str(p["iss"]),
-            expires_at=datetime.fromtimestamp(int(p["exp"]), tz=timezone.utc),
+            expires_at=datetime.fromtimestamp(int(p["exp"]), tz=UTC),
         )
 
 

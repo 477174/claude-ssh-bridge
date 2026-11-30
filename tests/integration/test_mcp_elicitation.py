@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import mcp.types as mt
 import pytest
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.integration
 
 def req(ttl: float = 30, argv=("systemctl", "restart", "app one"), rid="req-1") -> ApprovalRequest:
     return ApprovalRequest("ap1", "ab" * 32, rid, "prod-db", tuple(argv),
-                           datetime.now(timezone.utc) + timedelta(seconds=ttl))
+                           datetime.now(UTC) + timedelta(seconds=ttl))
 
 
 class ElicitFacade(FakeFacade):
