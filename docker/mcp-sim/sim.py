@@ -32,7 +32,8 @@ def token(**q) -> str:
 
 
 def csb(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["csb", "--config", CFG, *args], capture_output=True, text=True, timeout=60, check=False)
+    return subprocess.run(
+        ["setpriv", "--reuid=csb", "--regid=csb", "--init-groups", "csb", "--config", CFG, *args], capture_output=True, text=True, timeout=60, check=False)
 
 
 class Decider:
