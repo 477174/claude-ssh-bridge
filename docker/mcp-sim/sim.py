@@ -514,7 +514,7 @@ async def builtin_revoke():
         assert await mcp_status(d["access_token"]) == 200
         p = csb("--json", "sessions")
         assert p.returncode == 0, p.stderr
-        p = csb("revoke", "all")
+        p = csb("--yes", "revoke", "all")
         assert p.returncode == 0, p.stderr
         assert await mcp_status(d["access_token"]) == 401
         assert (await refresh(h, d["meta"], d["client_id"], d["refresh_token"])).status_code == 400
