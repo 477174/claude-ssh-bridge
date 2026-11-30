@@ -65,9 +65,21 @@ def provider(st: Stack, storage: MemStorage, **kw: Any) -> OAuthClientProvider:
     return OAuthClientProvider(MCP_URL, meta, storage, redirect_handler=redirect, callback_handler=callback, **kw)
 
 
+def _no_get_stream(app: Any) -> Any:
+    """httpx.ASGITransport buffers whole responses, so the client's never-ending standalone SSE GET would hold OAuthClientProvider's lock
+    forever (deadlocking every later request). MCP allows a server to answer that GET with 405; do so in the harness only."""
+    async def wrapped(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope["method"] == "GET" and scope["path"] == urlparse(MCP_URL).path:
+            await send({"type": "http.response.start", "status": 405, "headers": [(b"allow", b"POST, DELETE")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await app(scope, receive, send)
+    return wrapped
+
+
 def factory(st: Stack):  # type: ignore[no-untyped-def]
     def make(headers: dict[str, str] | None = None, timeout: Any = None, auth: httpx.Auth | None = None) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=st.app), headers=headers, timeout=timeout, auth=auth)
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=_no_get_stream(st.app)), headers=headers, timeout=timeout, auth=auth)
     return make
 
 
