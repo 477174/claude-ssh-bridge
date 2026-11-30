@@ -80,8 +80,10 @@ class ExecuteCommand:
         if a.allow_any_source:
             return
         ip = await self._egress(alias, a)
-        if ip is None or not egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
-            raise EgressMismatchError(f"egress address {ip or 'unknown'} not allowed for alias {alias}", alias=alias)
+        if ip is None:  # fail closed: egress could not be determined
+            raise EgressMismatchError(f"egress address unknown; alias {alias} has from= restrictions", alias=alias, reason="unknown")
+        if not egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
+            raise EgressMismatchError(f"egress address {ip} not allowed for alias {alias}", alias=alias, reason="mismatch")
 
     async def _execute(self, rid: str, tool: Literal["ssh_read", "ssh_exec"], alias: str, argv: tuple[str, ...],
                        caller: AccessClaims) -> Mapping[str, Any]:

@@ -98,6 +98,16 @@ class Notification:
 
 
 # ---------- ports ----------
+@dataclass(frozen=True, slots=True)
+class SshHostConfig:
+    """Effective ssh settings of an alias (as `ssh -G` reports them)."""
+    hostname: str
+    user: str | None
+    port: int
+    proxy_jump: str | None
+    identity_files: tuple[str, ...]
+
+
 @runtime_checkable
 class Clock(Protocol):
     def now(self) -> datetime: ...  # tz-aware UTC
@@ -234,3 +244,20 @@ class ToolFacade(Protocol):
     async def poll(self, *, approval_id: str, caller: AccessClaims) -> Mapping[str, Any]: ...
     async def list_aliases(self, *, caller: AccessClaims) -> Sequence[Mapping[str, Any]]: ...
     async def status(self, *, caller: AccessClaims) -> Mapping[str, Any]: ...
+
+
+@runtime_checkable
+class SshConfigResolver(Protocol):
+    """Resolves the user's effective ssh config for an alias (adapter: `ssh -G <alias>`, argv, no shell, timeout).
+    Raises SshError if ssh cannot resolve (binary missing => callers may fall back to an in-process reader, with a warning)."""
+    async def resolve(self, alias: str) -> SshHostConfig: ...
+
+
+@runtime_checkable
+class ServiceUserManager(Protocol):
+    """Dedicated unprivileged service user. `create` needs privileges (Linux: `sudo -n useradd --system --create-home
+    --shell /usr/sbin/nologin`; macOS: dscl/sysadminctl). The adapter is constructed with `confirm(plan)->bool`; `create`
+    raises UserAbortError unless it returns True (no default-yes). Callers degrade to same-user mode (loud warning) if declined/unavailable."""
+    def exists(self, name: str) -> bool: ...
+    def plan_create(self, name: str) -> str: ...  # side-effect-free text of what create() would run
+    async def create(self, name: str) -> None: ...

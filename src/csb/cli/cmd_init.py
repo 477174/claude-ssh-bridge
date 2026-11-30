@@ -1,25 +1,16 @@
 """csb init (interactive wizard or --non-interactive)."""
 from __future__ import annotations
 
-import pwd
 from typing import Annotated, Any
 
 import typer
 
-from csb.cli.cmd_alias import add_alias, build_draft
-from csb.cli.helpers import apply_artefacts
+from csb.cli.cmd_alias import add_alias, build_draft, ssh_effective
+from csb.cli.helpers import apply_artefacts, ensure_service_user
 from csb.cli.state import S
 from csb.config.loader import expand
 from csb.config.schema import DEFAULT_PORT, AuditCfg, AuthCfg, Config, ServerCfg, SshCfg, TunnelCfg
 from csb.errors import ConfigError
-
-
-def _service_user_exists(name: str) -> bool:
-    try:
-        pwd.getpwnam(name)
-    except KeyError:
-        return False
-    return True
 
 
 def _need(value: Any, flag: str, prompt: str, interactive: bool, default: Any = None) -> Any:
@@ -94,12 +85,10 @@ def register(app: typer.Typer) -> None:
             store.save(cfg)
             key = expand(cfg.ssh.key_path)
             pub = None if key.exists() else st.rt.keygen(key)
-            if not no_service_user and not _service_user_exists(cfg.server.service_user):
-                st.info(f"note: service user {cfg.server.service_user!r} not found; create it before `csb service install` "
-                        "(Linux: useradd --system), or run in same-user mode")
+            user_state = None if no_service_user else ensure_service_user(st, cfg.server.service_user, interactive=inter)
             apply_artefacts(st, cfg)
             names = [a.strip() for a in (import_aliases or "").split(",") if a.strip()]
             for name in names:
-                st.run(add_alias(st, st.app(), name, build_draft(name, None, None, None, None, [], True), None))
-            st.out({"config": str(store.path()), "public_key": pub, "aliases": names},
+                st.run(add_alias(st, st.app(), name, build_draft(name, None, None, None, None, [], st.run(ssh_effective(st, name, cfg.ssh.ssh_bin))), None))
+            st.out({"config": str(store.path()), "public_key": pub, "aliases": names, "service_user": user_state},
                    f"wrote {store.path()}\nnext: csb alias add <name>; csb target install <name>; csb tunnel setup")

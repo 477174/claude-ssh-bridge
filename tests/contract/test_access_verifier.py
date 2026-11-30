@@ -109,7 +109,7 @@ async def test_mfa_and_extra_claims():
     v = build_verifier(auth_cfg(require_mfa_claim=True, extra_required_claims={"hd": "example.com"}),
                        mock_client(lambda: jwks_doc(keys)))
     assert await v.verify(keys.mint(extra={"amr": ["pwd", "mfa"], "hd": "example.com"}))
-    for extra in ({"hd": "example.com"}, {"amr": ["mfa"]}, {"amr": ["mfa"], "hd": "x.com"}):
+    for extra in ({"hd": "example.com"}, {"amr": ["mfa"]}, {"amr": ["mfa"], "hd": "x.example.com"}):
         with pytest.raises(AccessDeniedError):
             await v.verify(keys.mint(extra=extra))
 

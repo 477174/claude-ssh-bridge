@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SCHEMA_VERSION = 1
 DEFAULT_PORT = 8765
@@ -15,6 +15,7 @@ GATE_PATH = "/usr/local/sbin/csb-gate"
 GATE_CONF_PATH = "/etc/csb/gate.conf"  # fail-closed: gate refuses when absent
 GATE_WIRE_VERSION = "v1"  # remote command: `csb-gate v1 <hex(arg)>...`; ping = `csb-gate v1`
 ACCESS_JWT_HEADER = "Cf-Access-Jwt-Assertion"
+DEFAULT_EGRESS_CHECK_URL = "https://api.ipify.org"  # neutral public "what is my IP" endpoint (plain-text body); replaceable via [bridge] egress_check_url
 
 
 class _M(BaseModel):
@@ -32,6 +33,14 @@ class ServerCfg(_M):
 
 class BridgeCfg(_M):
     idle_auto_off_minutes: int = Field(120, ge=0)  # no tool call for N minutes => bridge turns itself off (0 = disabled)
+    egress_check_url: str = DEFAULT_EGRESS_CHECK_URL  # https GET returning the public egress IP; "" = disabled (only if EVERY alias has allow_any_source)
+
+    @field_validator("egress_check_url")
+    @classmethod
+    def _https(cls, v: str) -> str:
+        if v and not v.startswith("https://"):
+            raise ValueError("bridge.egress_check_url must be https (or empty to disable)")
+        return v
 
 
 class AuthCfg(_M):
@@ -140,3 +149,10 @@ class Config(_M):
     approval: ApprovalCfg = ApprovalCfg()
     audit: AuditCfg = AuditCfg()
     aliases: dict[str, AliasCfg] = Field(default_factory=dict)  # key = ssh alias name (allowlist)
+
+    @model_validator(mode="after")
+    def _egress_check_disabled_needs_any_source(self) -> "Config":
+        bad = sorted(n for n, a in self.aliases.items() if not a.allow_any_source)
+        if not self.bridge.egress_check_url and bad:
+            raise ValueError(f"bridge.egress_check_url is empty (egress check disabled) but aliases lack allow_any_source: {', '.join(bad)}")
+        return self

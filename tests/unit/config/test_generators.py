@@ -48,7 +48,7 @@ def test_authorized_keys_from_required_and_optout():
     assert line.startswith(f'restrict,command="{GATE_PATH}" ') and "from=" not in line
 
 
-@pytest.mark.parametrize("bad", ["not-a-cidr", '1.2.3.4",command="x'])
+@pytest.mark.parametrize("bad", ["not-a-cidr", '198.51.100.4",command="x'])
 def test_authorized_keys_bad_cidr(bad):
     with pytest.raises(ConfigError):
         authorized_keys.render(PUB, [bad])
@@ -84,6 +84,7 @@ def test_service_units(cfg, tmp_path):
 
 def test_gate_conf_and_script():
     assert gate.render_conf("readonly", ["rm *"], ["ls *"]) == "# csb-gate policy\nmode=readonly\ndeny=rm *\nread=ls *\n"
+    assert gate.render_conf("enforce", ["rm *"], []).splitlines()[1:3] == ["mode=enforce", "deny=rm *"]
     with pytest.raises(ConfigError):
         gate.render_conf("open", ["a\nb"], [])
     s = gate.script()

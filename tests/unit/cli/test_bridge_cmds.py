@@ -95,10 +95,14 @@ def test_status_public_reachability(cli, svc):
 
 
 def test_serve_passes_start_enabled(cli, svc):
-    assert cli("serve", "--start-enabled").exit_code == 0 and svc.served == [(None, True)]
-    assert cli("serve").exit_code == 0 and svc.served[-1] == (None, False)
+    assert cli("serve", "--start-enabled").exit_code == 0 and svc.served == [(None, True, None)]
+    assert cli("serve").exit_code == 0 and svc.served[-1] == (None, False, None)
 
 
 def test_serve_accepts_config_flag_for_unit(cli, svc, tmp_path):
     assert cli("serve", "--config", str(tmp_path / "c.toml")).exit_code == 0
-    assert svc.served == [(tmp_path / "c.toml", False)]
+    assert svc.served == [(tmp_path / "c.toml", False, None)]
+
+
+def test_serve_allow_uid_repeatable(cli, svc):
+    assert cli("serve", "--allow-uid", "1000", "--allow-uid", "0").exit_code == 0 and svc.served == [(None, False, {1000, 0})]

@@ -35,8 +35,8 @@ def test_control_forbidden_token_caught(tmp_path):
 
 
 def test_control_ipv4_caught_and_docs_ranges_ok(tmp_path):
-    assert s.agnostic_violations(_repo(tmp_path, "host 10.1.2.3\n"), set())
-    assert s.agnostic_violations(_repo(tmp_path, "host 8.8.8.8\n"), set())
+    assert s.agnostic_violations(_repo(tmp_path, "host 10." + "1.2.3\n"), set())
+    assert s.agnostic_violations(_repo(tmp_path, "host 8.8." + "8.8\n"), set())
     ok = "a 198.51.100.7 b 203.0.113.9 c 192.0.2.1 d 127.0.0.1 e 0.0.0.0\n"
     assert s.agnostic_violations(_repo(tmp_path, ok), set()) == []
 

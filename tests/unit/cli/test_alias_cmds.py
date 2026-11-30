@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.fakes import FakeSshConfigResolver
 from tests.fakes.samples import HOST_FP, HOST_KEY
 
 
@@ -20,6 +21,22 @@ def test_add_imports_ssh_config_and_pins_after_confirmation(cli, svc, tmp_path, 
     assert (a.host, a.user, a.port) == ("h.example.com", "deploy", 22)
     assert a.host_key == HOST_KEY and a.host_key_fingerprint == HOST_FP
     assert HOST_KEY.split()[1] in (svc.root / "ssh" / "known_hosts").read_text()  # config apply ran
+
+
+def test_add_uses_ssh_config_resolver(cli, svc):
+    from csb.ports import SshHostConfig
+    svc.resolver = FakeSshConfigResolver({"new-2": SshHostConfig("r.example.com", "ops", 2200, None, ())})
+    r = cli("alias", "add", "new-2", "--egress-cidr", "198.51.100.9/32", input="y\n")
+    a = svc.store_obj.load().aliases["new-2"]
+    assert r.exit_code == 0 and (a.host, a.user, a.port, a.proxy_jump) == ("r.example.com", "ops", 2200, None)
+
+
+def test_add_falls_back_to_reader_with_warning_when_ssh_missing(cli, svc, tmp_path, monkeypatch):
+    conf = tmp_path / "ssh_config"
+    conf.write_text("Host fb-*\n  HostName fb.example.com\n  User deploy\n")
+    monkeypatch.setattr("csb.cli.cmd_alias.USER_SSH_CONFIG", conf)
+    r = cli("alias", "add", "fb-1", "--egress-cidr", "198.51.100.9/32", input="y\n")
+    assert r.exit_code == 0 and "ssh binary not found" in r.output
 
 
 def test_add_declined_does_not_pin(cli, svc):

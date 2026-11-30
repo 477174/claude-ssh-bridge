@@ -82,10 +82,11 @@ def register(app: typer.Typer) -> None:
 
     @app.command("serve")
     def serve(ctx: typer.Context, start_enabled: Annotated[bool, typer.Option("--start-enabled")] = False,
+              allow_uid: Annotated[list[int] | None, typer.Option("--allow-uid", help="uid allowed on the control socket (repeatable; default: current uid and 0)")] = None,
               config: Annotated[Path | None, typer.Option("--config", help="(service unit passes it here)")] = None) -> None:
         """Foreground server (used by the service unit). Stays locked after panic."""
         st = S(ctx)
         if config is not None:
             st.reset(config)
         with st.guard():
-            st.run(st.rt.serve(st.config, start_enabled))
+            st.run(st.rt.serve(st.config, start_enabled, set(allow_uid) if allow_uid else None))

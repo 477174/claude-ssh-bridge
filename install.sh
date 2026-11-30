@@ -18,7 +18,7 @@ fail=0
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)'; then
   echo "ok: python3 >= 3.12"
 else
-  echo "missing: python3 >= 3.12 (install from your OS package manager or python.org)" >&2
+  echo "missing: python3 >= 3.12 (install from your OS package manager or https://www.python.org/downloads/)" >&2
   fail=1
 fi
 

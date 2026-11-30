@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,8 +13,7 @@ from typing import Any
 import httpx
 
 from csb.config.schema import Config
-from csb.errors import CsbError
-from csb.ports import CloudflareApi, ConfigStore
+from csb.ports import CloudflareApi, ConfigStore, ServiceUserManager, SshConfigResolver
 
 Confirm = Callable[[str], Awaitable[bool]]
 HTTP_TIMEOUT_S = 5.0
@@ -26,7 +25,7 @@ class Runtime:
     build: Callable[..., Any]  # (config_path, confirm=None) -> composition.App
     run_op: Callable[[Any, str, dict[str, Any] | None], Awaitable[Any]]  # control socket, local fallback for on/off/panic/status
     control_socket_path: Callable[[Path], Path]  # state_dir -> socket path
-    serve: Callable[[Path | None, bool], Awaitable[None]]  # (config_path, start_enabled)
+    serve: Callable[[Path | None, bool, Collection[int] | None], Awaitable[None]]  # (config_path, start_enabled, allowed_uids; None = default {euid, 0})
     egress_ip: Callable[[Any, str], Awaitable[str | None]]  # (app, alias) -> current egress IP
     keygen: Callable[[Path], str]  # create bridge key, returns public line (init)
     validate_providers: Callable[[Config], None]  # provider-specific config hooks
@@ -34,6 +33,8 @@ class Runtime:
     http_status: Callable[[str], Awaitable[int]]
     jwks_status: Callable[[Config], Awaitable[str]]  # "ok" | failure text
     jwt_selftest: Callable[[Config], Awaitable[str]]  # raises on failure
+    ssh_resolver: Callable[[str], SshConfigResolver]  # (ssh_bin) -> `ssh -G` resolver
+    service_users: Callable[[Confirm], ServiceUserManager]  # (confirm(plan)) -> manager
     edit: Callable[[Path], None]
 
 
@@ -74,31 +75,14 @@ def real_runtime() -> Runtime:
     def store(p: Path | None) -> ConfigStore:
         return TomlConfigStore(p or c.default_config_path())
 
-    def validate_providers(cfg: Config) -> None:
-        hook = getattr(c, "validate_providers", None)
-        if hook is not None:
-            hook(cfg)
-            return
-        c.split_channels(cfg)  # unknown channel => ConfigError
-        for reg, key, what in ((c.TUNNEL_PROVIDERS, cfg.tunnel.provider, "tunnel"), (c.AUTH_PROVIDERS, cfg.auth.provider, "auth")):
-            if key not in reg:
-                from csb.errors import ConfigError
-                raise ConfigError(f"unknown {what} provider {key!r}")
-
-    def cf_api(token: str, account: str | None, dry_run: bool) -> CloudflareApi:
-        factory = getattr(c, "build_cf_api", None)
-        if factory is None:
-            raise CsbError("provider API client not available in this build (see docs/contract-requests/WP8.md)")
-        return factory(token, account, dry_run=dry_run)  # type: ignore[no-any-return]
-
     async def egress(app: Any, alias: str) -> str | None:
-        return await c.EgressIp(app.clock)(alias, app.cfg.aliases[alias])
+        return await app.egress(alias, app.cfg.aliases[alias])
 
-    async def serve(path: Path | None, start_enabled: bool) -> None:
-        await c.serve(path, start_enabled=start_enabled)
+    async def serve(path: Path | None, start_enabled: bool, allowed_uids: Collection[int] | None) -> None:
+        await c.serve(path, start_enabled=start_enabled, allowed_uids=allowed_uids)
 
     return Runtime(
         store=store, build=c.build, run_op=c.run_op, control_socket_path=c.control_socket_path, serve=serve,
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
-        validate_providers=validate_providers, cf_api=cf_api, http_status=http_status, jwks_status=jwks_status,
-        jwt_selftest=jwt_selftest, edit=_edit)
+        validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=jwks_status,
+        jwt_selftest=jwt_selftest, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)

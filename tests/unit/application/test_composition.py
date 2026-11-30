@@ -114,21 +114,72 @@ def test_key_store_generate_rotate_revoke(tmp_path):
     assert not (tmp_path / "k" / "id_ed25519").exists() and (tmp_path / "k" / "id_ed25519.revoked").exists()
 
 
-async def test_egress_resolver_env_echo_and_cache(monkeypatch):
-    import httpx
+async def test_egress_resolver_url_cache_and_fail_closed(monkeypatch):
     from tests.fakes.ports import FakeClock
     from tests.unit.application.world import alias
     calls = []
 
-    async def fake_resolve(a):
-        calls.append(1)
+    async def fake_resolve(url):
+        calls.append(url)
         return "198.51.100.7"
 
     monkeypatch.setattr(c.EgressIp, "_resolve", staticmethod(fake_resolve))
     clk = FakeClock()
-    r = c.EgressIp(clk)
-    assert await r("web-1", alias()) == "198.51.100.7" and await r("web-1", alias()) == "198.51.100.7"
-    assert len(calls) == 1
+    r = c.EgressIp(clk, "https://echo.example.com/")
+    assert await r("web-1", alias()) == "198.51.100.7" and await r("web-2", alias()) == "198.51.100.7"
+    assert calls == ["https://echo.example.com/"]
     clk.advance(c.EGRESS_CACHE_S + 1)
     await r("web-1", alias())
     assert len(calls) == 2
+
+
+async def test_egress_resolve_unknown_on_empty_url_bad_body_and_error():
+    import httpx
+    assert await c.EgressIp._resolve("") is None
+    for handler in (lambda req: httpx.Response(200, text="<html>nope</html>"), lambda req: httpx.Response(500, text="198.51.100.4"),
+                    lambda req: (_ for _ in ()).throw(httpx.ConnectError("x"))):
+        real = httpx.AsyncClient
+        monkey = lambda *a, _h=handler, **k: real(*a, transport=httpx.MockTransport(_h), **k)  # noqa: E731
+        orig = c.httpx.AsyncClient
+        c.httpx.AsyncClient = monkey
+        try:
+            assert await c.EgressIp._resolve("https://echo.example.com/") is None
+        finally:
+            c.httpx.AsyncClient = orig
+
+
+def test_no_env_or_local_address_fallback():
+    assert not hasattr(c, "ENV_EGRESS_ECHO_URL") and not hasattr(c, "_local_route_address")
+
+
+def test_validate_providers_calls_auth_hook(monkeypatch):
+    from tests.fakes.samples import sample_config
+    seen = []
+    monkeypatch.setitem(c.AUTH_VALIDATORS, "oidc_jwt", lambda cfg: seen.append(cfg.auth.provider))
+    cfg = sample_config()
+    c.validate_providers(cfg)
+    assert seen == [cfg.auth.provider]
+
+
+def test_validate_providers_rejects_http_jwks():
+    import pytest
+    from csb.config.schema import AuthCfg
+    from tests.fakes.samples import sample_config
+    cfg = sample_config()
+    bad = cfg.model_copy(update={"auth": AuthCfg(**{**cfg.auth.model_dump(), "provider": "oidc_jwt", "issuer": "https://i.example.com/",
+                                                     "jwks_url": "http://fake-access:8080/jwks.json"})})
+    with pytest.raises(ConfigError):
+        c.validate_providers(bad)
+
+
+def test_build_helpers_return_adapters():
+    assert c.build_cf_api("t", None, dry_run=True).dry_run is True
+    assert hasattr(c.build_ssh_resolver(), "resolve") and hasattr(c.build_service_user_manager(lambda p: None), "create")
+
+
+def test_target_payload_gate_conf_is_enforce_with_deny(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    c.FileKeyStore(tmp_path / "ssh" / "id_ed25519").generate(force=False)
+    app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
+    conf = app.targets._payload("web-1").gate_conf
+    assert "mode=enforce\n" in conf and "deny=rm -rf /*" in conf and "mode=open" not in conf

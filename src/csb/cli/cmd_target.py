@@ -7,7 +7,7 @@ import typer
 
 from csb.cli.state import State, S
 from csb.config.generators import authorized_keys
-from csb.errors import AliasNotAllowedError, ConfigError
+from csb.errors import AliasNotAllowedError
 
 target_app = typer.Typer(help="Install/inspect the restricted key + gate on a target", no_args_is_help=True)
 Via = Annotated[str | None, typer.Option("--via", help="existing ssh alias with admin access (default: the alias itself)")]
@@ -42,13 +42,10 @@ def plan(ctx: typer.Context, alias: str, via: Via = None) -> None:
 
 @target_app.command("install")
 def install(ctx: typer.Context, alias: str, via: Via = None,
-            create_user: Annotated[bool, typer.Option("--create-user")] = False,
             dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
             yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
     st = S(ctx)
     with st.guard():
-        if create_user:
-            raise ConfigError("--create-user is not supported by the installer yet (see docs/contract-requests/WP8.md)")
         app = st.app(_confirm_cb(st, yes or st.yes))
         text = st.run(app.targets.install(alias, via=via or alias, dry_run=dry_run))
         if dry_run:

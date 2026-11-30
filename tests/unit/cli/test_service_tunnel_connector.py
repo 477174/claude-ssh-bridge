@@ -12,6 +12,19 @@ def test_service_install_status_uninstall(cli, svc):
     assert cli.js("service", "uninstall")[0] == 0 and "csb" not in svc._sup.units
 
 
+def test_service_install_create_user_confirmed(cli, svc):
+    assert cli("--yes", "service", "install", "--create-user").exit_code == 0 and svc.users.created == ["csb"]
+
+
+def test_service_install_create_user_declined_warns(cli, svc):
+    r = cli("service", "install", "--create-user", input="n\n")
+    assert r.exit_code == 0 and "DEGRADED same-user mode" in r.output and svc.users.created == []
+
+
+def test_service_install_without_user_warns(cli):
+    assert "DEGRADED same-user mode" in cli("service", "install").output
+
+
 def test_service_install_no_start(cli, svc):
     assert cli("service", "install", "--no-start").exit_code == 0 and "csb" not in svc._sup.running
 

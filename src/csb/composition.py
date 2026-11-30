@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import ipaddress
 import os
 import shutil
 import signal
@@ -32,6 +33,9 @@ from csb.adapters.mcp_server import McpServer, build_app
 from csb.adapters.notify_ntfy import NtfyNotifier
 from csb.adapters.notify_telegram import TelegramNotifier
 from csb.adapters.notify_webhook import WebhookNotifier
+from csb.adapters.service_user import OsServiceUserManager
+from csb.adapters.ssh_config_resolver import SshGResolver
+from csb.adapters.cf_api import CloudflareApiClient
 from csb.adapters.process_supervisor import ForegroundSupervisor, LaunchdSupervisor, SystemdUserSupervisor
 from csb.adapters.ssh_openssh import OpenSshExecutor
 from csb.adapters.target_installer import OpenSshTargetInstaller
@@ -43,11 +47,10 @@ from csb.config.schema import AliasCfg, Config
 from csb.config.store import TomlConfigStore
 from csb.errors import ConfigError, CsbError
 from csb.ports import (
-    AccessVerifier, ApprovalChannel, AuditSink, Clock, ConfigStore, Notifier, ProcessSupervisor, SshExecutor,
-    TunnelController,
+    AccessVerifier, ApprovalChannel, AuditSink, Clock, CloudflareApi, ConfigStore, Notifier, ProcessSupervisor,
+    ServiceUserManager, SshConfigResolver, SshExecutor, TunnelController,
 )
 
-ENV_EGRESS_ECHO_URL = "CSB_EGRESS_ECHO_URL"  # optional: GET returns the public egress IP (see docs/contract-requests/WP5.md)
 EGRESS_CACHE_S = 60.0
 EGRESS_ECHO_TIMEOUT_S = 5.0
 CONTROL_SOCKET_NAME = "control.sock"
@@ -92,6 +95,35 @@ APPROVAL_CHANNELS: dict[str, Callable[[Config, Path, Clock], ApprovalChannel]] =
     "elicitation": lambda cfg, state_dir, clock: ElicitationChannel(clock),
     "cli": lambda cfg, state_dir, clock: CliApprovalChannel(state_dir, clock),
 }
+
+
+AUTH_VALIDATORS: dict[str, Callable[[Config], None]] = {  # provider-specific config hooks (fail closed)
+    "cloudflare_access": lambda cfg: jv.validate_config(cfg.auth),
+    "oidc_jwt": lambda cfg: jv.validate_config(cfg.auth),
+}
+
+
+def validate_providers(cfg: Config) -> None:
+    """Every selected provider's validate hook; unknown provider/channel => ConfigError. Used by build(), `config validate`, init."""
+    split_channels(cfg)
+    for reg, key, what in ((TUNNEL_PROVIDERS, cfg.tunnel.provider, "tunnel"), (AUTH_PROVIDERS, cfg.auth.provider, "auth")):
+        if key not in reg:
+            raise ConfigError(f"unknown {what} provider {key!r}")
+    AUTH_VALIDATORS[cfg.auth.provider](cfg)
+    for n in split_channels(cfg)[1]:
+        NOTIFIERS[n](cfg)  # missing [approval.<n>] section => ConfigError
+
+
+def build_cf_api(token: str, account_id: str | None, *, dry_run: bool) -> CloudflareApi:
+    return CloudflareApiClient(token, account_id, dry_run=dry_run)
+
+
+def build_ssh_resolver(ssh_bin: str = "ssh") -> SshConfigResolver:
+    return SshGResolver(ssh_bin)
+
+
+def build_service_user_manager(confirm: Callable[[str], Awaitable[bool]]) -> ServiceUserManager:
+    return OsServiceUserManager(confirm)
 
 
 def _need(sub: Any, name: str) -> Any:
@@ -140,38 +172,32 @@ def split_channels(cfg: Config) -> tuple[list[str], list[str]]:
 
 # ---------------- helpers ----------------
 class EgressIp:
-    """Current egress address for an alias: echo URL from env if set, else the local address routed to the alias host."""
+    """Current public egress IP from `[bridge] egress_check_url` (https GET, plain-text IP), cached. Fail closed: any problem,
+    an empty URL or a non-IP body => None (callers refuse aliases with from= restrictions, reason "unknown")."""
 
-    def __init__(self, clock: Clock) -> None:
-        self._clock = clock
-        self._cache: dict[str, tuple[float, str | None]] = {}
+    def __init__(self, clock: Clock, url: str) -> None:
+        self._clock, self._url = clock, url
+        self._cache: tuple[float, str | None] | None = None
 
     async def __call__(self, alias: str, a: AliasCfg) -> str | None:
         now = self._clock.monotonic()
-        hit = self._cache.get(alias)
-        if hit is not None and now - hit[0] < EGRESS_CACHE_S:
-            return hit[1]
-        ip = await self._resolve(a)
-        self._cache[alias] = (now, ip)
+        if self._cache is not None and now - self._cache[0] < EGRESS_CACHE_S:
+            return self._cache[1]
+        ip = await self._resolve(self._url)
+        self._cache = (now, ip)
         return ip
 
     @staticmethod
-    async def _resolve(a: AliasCfg) -> str | None:
-        url = os.environ.get(ENV_EGRESS_ECHO_URL)
-        try:
-            if url:
-                async with httpx.AsyncClient(timeout=EGRESS_ECHO_TIMEOUT_S, follow_redirects=False) as c:
-                    return (await c.get(url)).text.strip() or None
-            return await asyncio.to_thread(_local_route_address, a.host, a.port)
-        except (OSError, httpx.HTTPError):
+    async def _resolve(url: str) -> str | None:
+        if not url:
             return None
-
-
-def _local_route_address(host: str, port: int) -> str | None:
-    info = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)[0]
-    with socket.socket(info[0], socket.SOCK_DGRAM) as s:
-        s.connect(info[4])  # UDP connect sends nothing; selects the source address
-        return str(s.getsockname()[0])
+        try:
+            async with httpx.AsyncClient(timeout=EGRESS_ECHO_TIMEOUT_S, follow_redirects=False) as c:
+                r = await c.get(url)
+            r.raise_for_status()
+            return str(ipaddress.ip_address(r.text.strip()))
+        except (OSError, httpx.HTTPError, ValueError):
+            return None
 
 
 class FileKeyStore:
@@ -254,6 +280,7 @@ class App:
     facade: app_uc.BridgeFacade
     serve_uc: app_uc.Serve
     cli_channel: CliApprovalChannel | None
+    egress: EgressIp
 
     def service_admin(self, supervisor: str | None = None, *, exec_path: str | None = None) -> app_uc.ServiceAdmin:
         """`csb service install|uninstall|status` (supervisor: systemd_user|launchd|foreground; default per platform)."""
@@ -278,6 +305,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
           check_perms: bool = True, state_dir: Path | None = None) -> App:
     store = TomlConfigStore(config_path or default_config_path(), state_dir, check_perms=check_perms)
     cfg: Config = store.load()
+    validate_providers(cfg)  # fail closed: provider hooks always run (no exemptions)
     sd = store.state_dir()
     clock = SystemClock()
     audit = FileAuditSink(expand(cfg.audit.path), redact_patterns=cfg.policy.redact_patterns,
@@ -307,8 +335,9 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     panic = app_uc.Panic(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=host, cancel_pending=decide.cancel_all,
                          revoke_key=keys.revoke, aliases=sorted(cfg.aliases))
     approvals = app_uc.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=channels, clock=clock, bus=bus, book=book, decide=decide)
+    egress = EgressIp(clock, cfg.bridge.egress_check_url)
     execute = app_uc.ExecuteCommand(cfg=cfg, clock=clock, bus=bus, ssh=ssh, state=state, book=book, approvals=approvals,
-                                    decide=decide, idle=idle, egress_ip=EgressIp(clock))
+                                    decide=decide, idle=idle, egress_ip=egress)
     metrics, cache = app_uc.Metrics(), app_uc.StatusCache()
     app_uc.wire(bus, notify=app_uc.NotifySubscriber(notifiers, clock, cfg.policy.redact_patterns, cfg.audit.max_arg_chars),
                 metrics=metrics, cache=cache, idle=idle)
@@ -342,7 +371,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     def payload(alias: str) -> app_uc.TargetPayload:
         a = cfg.aliases[alias]
         line = authorized_keys.render(keys.public_key(), a.egress_cidrs, allow_any_source=a.allow_any_source)
-        conf = gate.render_conf("open", cfg.policy.deny_patterns, [*cfg.policy.read_allowlist, *a.read_patterns])
+        conf = gate.render_conf("enforce", cfg.policy.deny_patterns, [*cfg.policy.read_allowlist, *a.read_patterns])
         return app_uc.TargetPayload(gate.script(), line, conf)
 
     targets = app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases), payload=payload)
@@ -351,7 +380,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
         stop_tunnel=tunnel.stop, disable_ingress=lambda: tunnel.disable_ingress(host))
     return App(cfg, store, clock, bus, audit, ssh, tunnel, verifier, channels, notifiers, state, bridge, panic, status,
                decide, drift, apply_cfg, aliases, targets, app_uc.TunnelAdmin(cfg=cfg, tunnel=tunnel),
-               app_uc.KeyAdmin(keys=keys, store=store), facade, serve_uc, cli)
+               app_uc.KeyAdmin(keys=keys, store=store), facade, serve_uc, cli, egress)
 
 
 # ---------------- control socket ----------------

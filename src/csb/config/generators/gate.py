@@ -12,7 +12,7 @@ def script() -> str:
     return (files("csb") / "resources" / "csb-gate.sh").read_text(encoding="utf-8")
 
 
-def render_conf(mode: Literal["readonly", "open"], deny: Sequence[str], read: Sequence[str]) -> str:
+def render_conf(mode: Literal["enforce", "readonly", "open"], deny: Sequence[str], read: Sequence[str]) -> str:
     for p in (*deny, *read):
         if "\n" in p or "\r" in p or not p.strip():
             raise ConfigError("invalid gate pattern")

@@ -23,7 +23,7 @@ import pytest
 from tests.conftest import not_applicable, require, require_bin
 from tests.fakes import (
     FakeAccessVerifier, FakeApprovalChannel, FakeAuditSink, FakeClock, FakeCloudflareApi, FakeConfigStore,
-    FakeEventBus, FakeNotifier, FakeProcessSupervisor, FakeSshExecutor, FakeTargetInstaller,
+    FakeEventBus, FakeNotifier, FakeProcessSupervisor, FakeServiceUserManager, FakeSshConfigResolver, FakeSshExecutor, FakeTargetInstaller,
     FakeTunnelController,
 )
 from tests.fakes.idp import FakeIdp
@@ -100,6 +100,37 @@ def installer(kind: str, request: pytest.FixtureRequest, tmp: Path) -> SimpleNam
         return True
     port = cls(cfg.aliases, confirm, allow_any_source=set(cfg.aliases))
     return SimpleNamespace(port=port, alias="web-1", via="web-1")
+
+
+# ---------- ssh config resolver ----------
+def ssh_resolver(kind: str, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Both kinds know alias `web-1` -> web.example.com / deploy / 2222; `ghost` is unconfigured (ssh -G echoes the alias)."""
+    from csb.ports import SshHostConfig
+    want = dict(alias="web-1", hostname="web.example.com", user="deploy", port=2222, unknown="ghost")
+    if kind == "fake":
+        table = {"web-1": SshHostConfig("web.example.com", "deploy", 2222, "bastion", ("~/.ssh/k1",))}
+        return SimpleNamespace(port=FakeSshConfigResolver(table), proxy="bastion", **want)
+    require_bin("ssh")
+    (tmp / ".ssh").mkdir()
+    (tmp / ".ssh" / "config").write_text(
+        "Host web-1\n  HostName web.example.com\n  User deploy\n  Port 2222\n  ProxyJump bastion\n  IdentityFile ~/.ssh/k1\n")
+    monkeypatch.setenv("HOME", str(tmp))
+    return SimpleNamespace(port=load_class("ssh_config_resolver", "SshGResolver")(), proxy="bastion", **want)
+
+
+# ---------- service user manager ----------
+def service_user(kind: str, confirm_answer: bool) -> SimpleNamespace:
+    """`name` does not exist; `create` must be confirmed. real: only the declined path is executed (no privileges needed)."""
+    seen: list[str] = []
+
+    async def confirm(plan: str) -> bool:
+        seen.append(plan)
+        return confirm_answer
+    name = "csb-contract-nonexistent"
+    if kind == "fake":
+        return SimpleNamespace(port=FakeServiceUserManager(confirm), name=name, seen=seen, can_create=True)
+    return SimpleNamespace(port=load_class("service_user", "OsServiceUserManager")(confirm, platform="linux"),
+                           name=name, seen=seen, can_create=False)
 
 
 # ---------- approval channel ----------

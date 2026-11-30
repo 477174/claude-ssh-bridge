@@ -39,5 +39,5 @@ Control-socket approvals: `csb pending|approve|deny` go through `run_op`.
 - Approved results carry `approval_id`; a wait longer than `MCP_WAIT_S` returns `{"status":"pending","approval_id":...}` and `ssh_poll` resumes; consumed id => `approval_replay`.
 - Events: published after state persisted; write-ahead audit for `CommandRequested`, `ApprovalGranted`, `CommandStarted` (audit failure => `CsbError`, no action).
 - Panic persists `state.json` {enabled:false, panic_locked:true, key_revoked:true} first; a restarted server stays locked; `csb on --clear-panic` clears the lock only (run `csb key rotate` to clear `key_revoked`).
-- Egress IP: env `CSB_EGRESS_ECHO_URL` (GET returning the IP) else the local address routed to the alias host (see contract-requests/WP5.md).
+- Egress IP: `[bridge] egress_check_url` (https GET, plain-text IP; cached). Unknown/invalid => aliases with from= restrictions refused with `EgressMismatchError(reason="unknown")` (fail closed); mismatch => `reason="mismatch"`.
 - e2e: entrypoint should run `csb serve --start-enabled`.

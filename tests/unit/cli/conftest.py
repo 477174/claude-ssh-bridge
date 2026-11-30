@@ -17,9 +17,9 @@ from csb.config import drift
 from csb.config.loader import validate_semantics
 from csb.config.schema import SshCfg
 from csb.errors import ConfigError, CsbError, PanicLockedError, SshError, UserAbortError
-from csb.ports import SshResult
+from csb.ports import SshHostConfig, SshResult
 from tests.fakes.ports import (FakeAuditSink, FakeClock, FakeCloudflareApi, FakeConfigStore, FakeEventBus,
-                               FakeProcessSupervisor, FakeSshExecutor, FakeTargetInstaller, FakeTunnelController)
+                               FakeProcessSupervisor, FakeServiceUserManager, FakeSshConfigResolver, FakeSshExecutor, FakeTargetInstaller, FakeTunnelController)
 from tests.fakes.samples import HOST_FP, HOST_KEY, sample_config
 
 PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPUBKEYPLACEHOLDER csb-bridge"
@@ -71,6 +71,12 @@ class FakeKeys:
         self.revoked = True
         if self.p.exists():
             self.p.replace(Path(str(self.p) + ".revoked"))
+
+
+class MissingSshResolver:
+    """`ssh` binary absent: alias add must fall back to the in-process reader."""
+    async def resolve(self, alias: str) -> SshHostConfig:
+        raise SshError("ssh binary 'ssh' not found", missing_binary=True)
 
 
 class FakeApp:
@@ -162,7 +168,10 @@ class FakeRuntime(Runtime):
         self.pending: list[dict[str, Any]] = []
         self.ops: list[tuple[str, Any]] = []
         self.control_calls = self.ops
-        self.served: list[tuple[Any, bool]] = []
+        self.served: list[tuple[Any, bool, Any]] = []
+        self.resolver: Any = MissingSshResolver()
+        self.users = FakeServiceUserManager()
+        self.user_confirms: list[str] = []
         self.confirm_seen: list[bool] = []
         self.edit_text: str | None = None
         self.api_args: tuple[Any, ...] = ()
@@ -203,8 +212,15 @@ class FakeRuntime(Runtime):
     def control_socket_path(self, state_dir: Path) -> Path:  # type: ignore[override]
         return self.root / "control.sock"
 
-    async def serve(self, path: Path | None, start_enabled: bool) -> None:  # type: ignore[override]
-        self.served.append((path, start_enabled))
+    async def serve(self, path: Path | None, start_enabled: bool, allowed_uids: Any = None) -> None:  # type: ignore[override]
+        self.served.append((path, start_enabled, allowed_uids))
+
+    def ssh_resolver(self, ssh_bin: str) -> Any:  # type: ignore[override]
+        return self.resolver
+
+    def service_users(self, confirm: Any) -> Any:  # type: ignore[override]
+        self.users._confirm = confirm
+        return self.users
 
     async def egress_ip(self, app_: Any, alias: str) -> str | None:  # type: ignore[override]
         return "198.51.100.7"

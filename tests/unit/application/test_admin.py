@@ -71,7 +71,7 @@ async def test_target_admin_plan_dry_run_and_install(tmp_path):
     w = make_world(tmp_path)
     inst = FakeTargetInstaller()
     t = app.TargetAdmin(installer=inst, aliases=lambda: set(w.cfg.aliases),
-                        payload=lambda a: app.TargetPayload("#gate", "line", "mode=open\n"))
+                        payload=lambda a: app.TargetPayload("#gate", "line", "mode=enforce\n"))
     plan = t.plan("web-1", via="admin")
     assert (await t.install("web-1", via="admin", dry_run=True)) == plan
     await t.install("web-1", via="admin")

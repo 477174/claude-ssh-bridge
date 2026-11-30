@@ -3,6 +3,7 @@ schema_version = 1
 
 [bridge]
 idle_auto_off_minutes = 1      # product default 120 (0 = disabled)
+egress_check_url = "https://fake-access:8080/ip"   # https only; fake-access echoes the caller address (198.51.100.10)
 
 [server]
 bind_host = "127.0.0.1"

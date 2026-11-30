@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from tests.unit.cli.conftest import PUB, Cli, FakeServices
+from tests.unit.cli.conftest import PUB, Cli, FakeRuntime
 
 NI = ["init", "--non-interactive", "--auth-provider", "oidc_jwt", "--issuer", "https://idp.example.com/",
       "--jwks-url", "https://idp.example.com/jwks.json", "--audience", "aud1", "--email", "me@example.com",
@@ -63,7 +63,20 @@ def test_init_import_aliases_requires_fingerprint_confirmation(tmp_path, monkeyp
 
 def test_init_no_service_user(tmp_path):
     c = fresh(tmp_path)
-    assert c.js(*NI, "--no-service-user")[0] == 0
+    code, out = c.js(*NI, "--no-service-user")
+    assert code == 0 and out["data"]["service_user"] is None and c.svc.users.created == []
+
+
+def test_init_creates_service_user_only_with_confirmation(tmp_path):
+    c = fresh(tmp_path)
+    code, out = c.js("--yes", *NI)
+    assert code == 0 and out["data"]["service_user"] == "created" and c.svc.users.created == ["csb"]
+
+
+def test_init_declined_service_user_degrades_with_warning(tmp_path):
+    c = fresh(tmp_path)  # non-interactive without --yes => declined
+    r = c(*NI)
+    assert r.exit_code == 0 and "DEGRADED same-user mode" in r.output and c.svc.users.created == []
 
 
 def test_json_error_shape_and_exit_code(cli):

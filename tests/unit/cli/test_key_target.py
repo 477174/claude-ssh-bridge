@@ -52,8 +52,8 @@ def test_install_yes_skips_prompt(cli, svc):
     assert svc.confirm_seen == [True]
 
 
-def test_install_create_user_unsupported(cli):
-    assert cli.js("target", "install", "web-1", "--create-user", "--yes")[0] == 2
+def test_install_has_no_create_user_flag(cli):
+    assert cli("target", "install", "web-1", "--create-user", "--yes").exit_code == 2
 
 
 def test_uninstall_requires_confirmation_and_status(cli, svc):

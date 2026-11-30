@@ -65,7 +65,7 @@ csb alias list
 
 At `alias add` you must confirm the host key fingerprint interactively (or pass `--yes-fingerprint SHA256:...` after checking it out of band). The fingerprint and the full host key (`host_key`) are pinned in config; the known_hosts file is generated from `host_key` and is part of drift detection. Verify it matches the server (`ssh-keygen -lf` on the server's `/etc/ssh/ssh_host_ed25519_key.pub`).
 
-Set `egress_cidrs` to your machine's public egress IP (`/32`). It becomes `from=` in the target's authorized_keys. `from=` is required: an alias with empty `egress_cidrs` is refused unless you set `allow_any_source = true` on it (then the key has no `from=` and csb warns). Before serving, csb checks the current egress IP against every alias's `egress_cidrs` and refuses to serve on mismatch (`egress_mismatch`).
+Set `egress_cidrs` to your machine's public egress IP (`/32`). It becomes `from=` in the target's authorized_keys. `from=` is required: an alias with empty `egress_cidrs` is refused unless you set `allow_any_source = true` on it (then the key has no `from=` and csb warns). csb determines its public egress IP with an https GET to `[bridge] egress_check_url` (default `https://api.ipify.org`, a neutral public "what is my IP" service; replace it with your own endpoint if you prefer). Each alias is checked at call time against its `egress_cidrs`; mismatch, or an IP that cannot be determined (fail closed), refuses that alias (`egress_mismatch`, reason `mismatch`/`unknown`). `egress_check_url = ""` disables the check and is only valid if EVERY alias has `allow_any_source = true`.
 
 ## 5. Bridge key
 
@@ -89,7 +89,7 @@ csb alias test prod-db                               # expect: csb-gate ok
 - `--via` uses your existing access to the server. csb does not get new credentials.
 - Installs `/usr/local/sbin/csb-gate` (root 0755), `gate.conf` (`/etc/csb/gate.conf`; always written — the gate refuses to run without it), and one restricted `authorized_keys` line:
   `from="<egress>",restrict,command="/usr/local/sbin/csb-gate" ssh-ed25519 AAAA… csb-bridge@<host>`
-- `--create-user` creates a dedicated target user with no sudo (recommended).
+- `gate.conf` is written with `mode=enforce`: your `deny_patterns` are ALWAYS enforced on the target (defence in depth: even if local approval were bypassed); read patterns are informational. Use a least-privilege target user (create it yourself; csb does not create target users).
 - Idempotent: marker block; re-running updates in place. `csb target uninstall prod-db` reverses it.
 - Check: `csb target status prod-db`.
 
@@ -186,7 +186,7 @@ In the project's `.claude/settings.json` (replace `<connector>` with the connect
 ### 11.1 Persistent service
 
 ```sh
-csb service install            # creates service user (Linux: useradd --system; macOS: role account)
+csb service install --create-user   # asks to create the local service user (Linux: sudo -n useradd --system; macOS: sysadminctl); declined => degraded same-user mode with a warning
 csb service status
 csb service uninstall
 ```

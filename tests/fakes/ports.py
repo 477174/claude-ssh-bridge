@@ -8,16 +8,16 @@ import re
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from csb.errors import (
     AccessDeniedError, ConfigError, HostKeyMismatchError, InsecurePermissionsError, InvalidTokenError,
-    SshError, SshTimeoutError,
+    CsbError, SshError, SshTimeoutError, UserAbortError,
 )
 from csb.events import Event
 from csb.ports import (
     AccessClaims, ApprovalDecision, ApprovalRequest, AuditRecord, AuditVerifyReport, Handler, Notification,
-    ProcessStatus, SshRequest, SshResult, TunnelStatus,
+    ProcessStatus, SshHostConfig, SshRequest, SshResult, TunnelStatus,
 )
 from tests.fakes.samples import T0
 
@@ -351,9 +351,40 @@ class FakeTargetInstaller:
         return {"installed": alias in self.installed}
 
 
+class FakeSshConfigResolver:
+    """`ssh -G` semantics: unknown aliases resolve to hostname=alias, port 22 (no error)."""
+    def __init__(self, table: Mapping[str, SshHostConfig] | None = None) -> None:
+        self.table = dict(table or {})
+
+    async def resolve(self, alias: str) -> SshHostConfig:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", alias) or alias.startswith("-"):
+            raise SshError(f"invalid alias {alias!r}")
+        return self.table.get(alias) or SshHostConfig(hostname=alias, user=None, port=22, proxy_jump=None, identity_files=())
+
+
+class FakeServiceUserManager:
+    def __init__(self, confirm: Callable[[str], Awaitable[bool]] | None = None, existing: Sequence[str] = ()) -> None:
+        self._confirm, self.users, self.created = confirm, set(existing), []
+
+    def exists(self, name: str) -> bool:
+        return name in self.users
+
+    def plan_create(self, name: str) -> str:
+        return f"create service user {name}"
+
+    async def create(self, name: str) -> None:
+        if self._confirm is None or not await self._confirm(self.plan_create(name)):
+            raise UserAbortError("service user creation declined")
+        if name in self.users:
+            raise CsbError(f"user {name} exists")
+        self.users.add(name)
+        self.created.append(name)
+
+
 ALL_FAKES = {
     "Clock": FakeClock, "SshExecutor": FakeSshExecutor, "ApprovalChannel": FakeApprovalChannel,
     "AuditSink": FakeAuditSink, "TunnelController": FakeTunnelController, "AccessVerifier": FakeAccessVerifier,
     "ConfigStore": FakeConfigStore, "Notifier": FakeNotifier, "ProcessSupervisor": FakeProcessSupervisor,
     "EventBus": FakeEventBus, "CloudflareApi": FakeCloudflareApi, "TargetInstaller": FakeTargetInstaller,
+    "SshConfigResolver": FakeSshConfigResolver, "ServiceUserManager": FakeServiceUserManager,
 }

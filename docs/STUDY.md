@@ -226,20 +226,20 @@ Global: `--json` (`{ok,data|error:{code,message}}`), `--config PATH`, `-q`, `-v`
 | `csb config set <key> <value>` | | typed set, validate, atomic write |
 | `csb config edit` | | `$EDITOR` on temp copy, validate before replace |
 | `csb config apply` | `--dry-run` | regenerate artefacts |
-| `csb alias add <name>` | `--from-ssh-config` (default), `--host --user --port --proxy-jump`, `--egress-cidr`, `--yes-fingerprint SHA256:…` | `ssh -G` (HostName/User/Port/ProxyJump only), keyscan ed25519, confirm fingerprint, pin |
+| `csb alias add <name>` | `--from-ssh-config` (default), `--host --user --port --proxy-jump`, `--egress-cidr`, `--yes-fingerprint SHA256:…` | `SshConfigResolver` = `ssh -G` (HostName/User/Port/ProxyJump/IdentityFile; in-process reader only if `ssh` is missing, with warning), keyscan ed25519, confirm fingerprint, pin |
 | `csb alias remove <name>` | | removes alias + pin; target uninstall hint |
 | `csb alias list` | | table/json |
 | `csb alias test <name>` | `--all` | probe `csb-gate` with bridge key |
 | `csb key generate` / `rotate` / `show-pub` | `--force`, `--commit` | ed25519 0600 service-owned |
 | `csb target authorized-key <alias>` | | prints restricted line |
-| `csb target install <alias>` | `--via <ssh-alias>`, `--create-user`, `--dry-run`, `--yes` | via **user's existing access**; shows diff+commands; confirm; idempotent marker block; gate to `/usr/local/sbin/csb-gate` (root 0755) + `gate.conf` + key line |
+| `csb target install <alias>` | `--via <ssh-alias>`, `--dry-run`, `--yes` | via **user's existing access**; shows diff+commands; confirm; idempotent marker block; gate to `/usr/local/sbin/csb-gate` (root 0755) + `gate.conf` (`mode=enforce`, deny patterns always enforced target-side) + key line |
 | `csb target uninstall <alias>` / `status <alias>` | same | reversible removal / state |
 | `csb tunnel setup` | `--tunnel-name`, `--hostname`, `--api-token-file`, `--no-api` | provider cloudflare: with token automates DNS route, Access app + policy (emails + MFA), Managed OAuth, portal, redirect URI; else prints dashboard steps (§11). provider none: prints required proxy→`127.0.0.1:port` guidance |
 | `csb tunnel status` | | version, running, connections, ingress state |
 | `csb on` / `off` | `--clear-panic` (on) | enable/disable (S17) |
 | `csb status` | | tunnel, server, public reachability (unauthenticated GET must NOT return 200 from csb), last N calls, pending, audit head, drift |
 | `csb panic` | `--yes` | S17 |
-| `csb service install|uninstall|status` | `--system`, `--user-unit` (default), `--supervisor systemd_user|launchd|foreground` | creates service user; WSL2 needs `systemd=true` in `/etc/wsl.conf` else foreground `csb serve` |
+| `csb service install|uninstall|status` | `--system`, `--user-unit` (default), `--create-user`, `--supervisor systemd_user|launchd|foreground` | `--create-user` (and `csb init`) create the service user via `ServiceUserManager` after explicit confirmation, else degraded same-user mode with warning; WSL2 needs `systemd=true` in `/etc/wsl.conf` else foreground `csb serve` |
 | `csb serve` | | foreground server |
 | `csb pending` / `approve <id>` / `deny <id>` | `--wait`, `--yes` | via control socket; shows alias + exact argv + code |
 | `csb logs` | `-n`, `--follow`, `--since`, `--type` | audit tail |
@@ -349,3 +349,6 @@ Merge order: WP9 + WP1/2/3/4/6/7/10 parallel → WP5 → WP8 → integration loo
 ## Amendment 1
 Full list and rationale: `docs/CONTRACT-AMENDMENT-1.md`. Summary (a–v):
 a. `[bridge] idle_auto_off_minutes: int = 120` (0 = disabled). b. `AliasCfg.read_without_approval = False` (global `approve_read` removed; default: `ssh_read` needs approval). c. `AliasCfg.allow_any_source = False` (`from=` required unless true; warning). d. `AliasCfg.host_key` pinned full key; known_hosts generated from it and drift-checked. e. `EgressMismatchError` (`egress_mismatch`, exit 24); serving refused. f. Gate wire v1 authoritative (`csb-gate v1 <hex(arg)>...`, empty args rejected, ping = `csb-gate v1`). g. Gate fail-closed (missing `gate.conf` ⇒ refuse; install always writes it). h. MCP transport stateful streamable HTTP, auth on every request. i. `ApprovalChannel.request` must be awaited inside the tool-call task. j. `TargetInstaller.plan` + constructor confirm callback + `gate_conf` arg. k. `ToolFacade` is a port in `ports.py`. l. Webhook notify-only. m. MCP result contract (JSON text, `"<code>: <msg>"`, `approval_id`). n. `CliApprovalChannel.decide(approval_id, verdict, approver)` async. o. `TargetInstaller.status` ⇒ `{"installed": bool, ...}`. p. systemd `ProtectHome=tmpfs` + binds. q. audit `ts` is a tz-aware `datetime` hashed via `isoformat()` (domain and sink agree). r. `SystemdUserSupervisor.install` needs a subsequent `daemon-reload`. s. harness uses real adapters. t. forbidden list holds only sha256 hashes. u. frozen hashes re-recorded. v. SETUP/SECURITY/README updated.
+
+## Amendment 2
+Full list: `docs/CONTRACT-AMENDMENT-2.md`. Summary: a. `[bridge] egress_check_url: str` (https; default neutral public IP echo; `""` only with every alias `allow_any_source`); `CSB_EGRESS_ECHO_URL` env and local-address fallback removed (fail closed, `EgressMismatchError(reason="unknown")`). b. `composition.build` always calls the auth provider's validate hook (no exemption). c. `composition.build_cf_api`, `composition.validate_providers` used by the CLI. d. Port `SshConfigResolver` (`ssh -G`, adapter `ssh_config_resolver.py`). e. Port `ServiceUserManager` (adapter `service_user.py`), wired into `csb init` and `csb service install --create-user`; `target install --create-user` removed. f. `csb serve --allow-uid` (repeatable). g. `target install` writes `gate.conf` `mode=enforce` (deny always enforced target-side). h. INTEGRATION-NOTES https bullet fixed. i. forbidden-token re-scan.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 import typer
@@ -16,12 +17,24 @@ alias_app = typer.Typer(help="Manage allowed ssh aliases", no_args_is_help=True)
 USER_SSH_CONFIG = Path("~/.ssh/config")
 
 
+async def ssh_effective(st: State, name: str, ssh_bin: str) -> dict[str, str]:
+    """User's effective ssh settings via the SshConfigResolver port (`ssh -G`); in-process reader only if ssh is missing."""
+    try:
+        h = await st.rt.ssh_resolver(ssh_bin).resolve(name)
+    except SshError as e:
+        if not e.details.get("missing_binary"):
+            raise
+        st.info("warning: ssh binary not found; falling back to the built-in ~/.ssh/config reader "
+                "(HostName/User/Port/ProxyJump only; Include/Match ignored)")
+        return sshconf.effective(name, USER_SSH_CONFIG.expanduser())
+    return {"hostname": h.hostname, **({"user": h.user} if h.user else {}), "port": str(h.port),
+            "proxyjump": h.proxy_jump or "none"}
+
+
 def build_draft(name: str, host: str | None, user: str | None, port: int | None, proxy_jump: str | None,
-                cidrs: list[str], from_ssh_config: bool) -> AliasCfg:
-    """Alias without a pin yet (host_key fields are filled by AliasAdmin.add after confirmation)."""
-    eff: dict[str, str] = {}
-    if from_ssh_config and not (host and user):
-        eff = sshconf.effective(name, USER_SSH_CONFIG.expanduser())
+                cidrs: list[str], eff: Mapping[str, str] | None = None) -> AliasCfg:
+    """Alias without a pin yet (host_key fields are filled by AliasAdmin.add after confirmation). `eff` = ssh -G settings."""
+    eff = eff or {}
     h, u = host or eff.get("hostname"), user or eff.get("user")
     if not h or not u:
         raise ConfigError("host/user unknown: pass --host and --user or define the alias in ~/.ssh/config")
@@ -56,7 +69,8 @@ def add(ctx: typer.Context, name: str,
     with st.guard():
         if not ALIAS_RE.match(name):
             raise ConfigError(f"invalid alias name {name!r}")
-        draft = build_draft(name, host, user, port, proxy_jump, list(egress_cidr or []), from_ssh_config)
+        eff = st.run(ssh_effective(st, name, st.cfg().ssh.ssh_bin)) if from_ssh_config and not (host and user) else {}
+        draft = build_draft(name, host, user, port, proxy_jump, list(egress_cidr or []), eff)
         if not draft.egress_cidrs:
             st.info("warning: no --egress-cidr: authorized_keys needs from=; set allow_any_source or add CIDRs")
         pinned = st.run(add_alias(st, st.app(), name, draft, yes_fingerprint))

@@ -1,4 +1,4 @@
-"""Fake OIDC / Access JWT issuer for e2e. GET /jwks.json ; GET /token?email=&aud=&iss=&ttl=&forge=1&alg=none.
+"""Fake OIDC / Access JWT issuer for e2e. GET /jwks.json ; GET /ip ; GET /token?email=&aud=&iss=&ttl=&forge=1&alg=none.
 Placeholders only. Never use outside tests."""
 import datetime as dt
 import json
@@ -39,6 +39,8 @@ class H(BaseHTTPRequestHandler):
             jwk = json.loads(RSAAlgorithm.to_jwk(GOOD.public_key()))
             jwk.update(kid=KID, use="sig", alg="RS256")
             return self._send(200, json.dumps({"keys": [jwk]}))
+        if u.path == "/ip":  # egress-check endpoint: plain-text address the caller connects from
+            return self._send(200, self.client_address[0], "text/plain")
         if u.path == "/health":
             return self._send(200, "ok", "text/plain")
         if u.path == "/token":

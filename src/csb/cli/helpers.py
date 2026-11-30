@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import typer
+
 from csb.cli.state import State
 from csb.config import drift
 from csb.config.schema import Config
-from csb.errors import ConfigError
+from csb.errors import ConfigError, CsbError
 
 MIN_ID_PREFIX = 6
 
@@ -30,3 +32,27 @@ def check_prefix(prefix: str) -> str:
     if len(prefix) < MIN_ID_PREFIX:
         raise ConfigError(f"approval id prefix must be at least {MIN_ID_PREFIX} characters")
     return prefix
+
+
+def ensure_service_user(st: State, name: str, *, interactive: bool = True) -> str:
+    """exists | created | degraded. Creation only after explicit confirmation (`--yes` or an interactive 'y');
+    declined/unavailable => degraded same-user mode with a loud warning."""
+    async def confirm(plan: str) -> bool:
+        typer.echo(plan, err=True)
+        return st.yes or (interactive and st.confirm(f"Create service user {name!r}?"))
+
+    mgr = st.rt.service_users(confirm)
+    if mgr.exists(name):
+        return "exists"
+    try:
+        st.run(mgr.create(name))
+    except CsbError as e:
+        try:
+            hint = mgr.plan_create(name)
+        except CsbError:
+            hint = "unsupported on this platform"
+        typer.echo(f"WARNING: service user {name!r} NOT created ({e}). Running in DEGRADED same-user mode: the bridge key "
+                "and config are readable by your own account, so a compromised bridge process is not isolated from you. "
+                f"Create it later with `csb service install --create-user` (or: {hint}).", err=True)
+        return "degraded"
+    return "created"

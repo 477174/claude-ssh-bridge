@@ -1,5 +1,5 @@
-"""Minimal ~/.ssh/config reader for `alias add` (HostName/User/Port/ProxyJump only; Include/Match ignored).
-Pure python: the CLI must not spawn `ssh -G`. First obtained value wins, as in ssh."""
+"""FALLBACK ~/.ssh/config reader for `alias add`, used only when the `ssh` binary is missing (HostName/User/Port/ProxyJump only;
+Include/Match ignored). Normal path = SshConfigResolver (`ssh -G`). Pure python: the CLI never spawns processes. First value wins."""
 from __future__ import annotations
 
 import re

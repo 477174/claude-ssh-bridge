@@ -2,6 +2,7 @@
 # csb-gate: target-side forced command (authorized_keys command=). POSIX sh only.
 # Wire format: SSH_ORIGINAL_COMMAND = "csb-gate v1 <hex(arg0)> <hex(arg1)> ..."
 # After the fixed prefix only [0-9a-f ] is accepted, so args are never shell-interpreted. Ping = "csb-gate v1" (zero args).
+# Modes: enforce (default written by `csb target install`): deny= ALWAYS enforced, read= informational; readonly: deny + only read= allowed; open: legacy alias of enforce.
 # FAIL-CLOSED: a missing/unreadable gate.conf refuses everything (incl. ping).
 set -eu
 VERSION=1
@@ -11,7 +12,7 @@ MAX_CMD=65536
 log() { logger -t csb-gate -- "$*" >/dev/null 2>&1 || :; }
 die() { log "reject: $1"; printf 'csb-gate: %s\n' "$1" >&2; exit 126; }
 
-mode=open
+mode=enforce
 deny=""
 read_pats=""
 # FAIL-CLOSED: missing/unreadable gate.conf => refuse (`csb target install` always writes it)
@@ -19,7 +20,7 @@ read_pats=""
 while IFS= read -r line || [ -n "$line" ]; do
   case $line in
     ""|"#"*) ;;
-    mode=readonly|mode=open) mode=${line#mode=} ;;
+    mode=enforce|mode=readonly|mode=open) mode=${line#mode=} ;;
     deny=?*) deny="$deny
 ${line#deny=}" ;;
     read=?*) read_pats="$read_pats

@@ -104,15 +104,17 @@ async def test_alias_outside_allowlist(tmp_path):
 
 async def test_egress_mismatch_refuses_only_that_alias(tmp_path):
     w = make_world(tmp_path)
-    with pytest.raises(EgressMismatchError):
+    with pytest.raises(EgressMismatchError) as ei:
         await ex(w, "ssh_read", "bad-egress", LS)
+    assert ei.value.details["reason"] == "mismatch"
     assert (await ex(w, "ssh_read", "open-1", LS))["exit_status"] in (0, 127)
 
 
 async def test_egress_unknown_ip_refused(tmp_path):
     w = make_world(tmp_path, egress_ip=None)
-    with pytest.raises(EgressMismatchError):
+    with pytest.raises(EgressMismatchError) as ei:
         await ex(w, "ssh_read", "open-1", LS)
+    assert ei.value.details["reason"] == "unknown"
 
 
 async def test_bridge_disabled_and_panic_locked(tmp_path):
