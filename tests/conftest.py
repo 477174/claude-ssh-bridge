@@ -47,4 +47,6 @@ def repo_root() -> Path:
     return ROOT
 
 
-pytest_plugins = ["tests.fakes.fixtures"]
+
+
+from tests.fakes.fixtures import sshd_target  # noqa: E402,F401  (session fixture, needs docker)

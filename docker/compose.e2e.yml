@@ -1,0 +1,56 @@
+# e2e: sshd target (csb-gate) + bridge + fake OIDC issuer + MCP client simulator.
+# Run: docker compose -f docker/compose.e2e.yml up --build --abort-on-container-exit --exit-code-from mcp-sim
+# Network uses RFC 5737 TEST-NET-2 so the bridge's egress address is stable for `from=`.
+name: csb-e2e
+
+networks:
+  e2e:
+    ipam:
+      config:
+        - subnet: 198.51.100.0/24
+
+volumes:
+  shared: {}
+  data: {}
+
+services:
+  sshd-target:
+    build: { context: .., dockerfile: docker/sshd-target/Dockerfile }
+    environment:
+      CSB_FROM: "198.51.100.10"
+    volumes: [ "shared:/shared" ]
+    networks: { e2e: { ipv4_address: 198.51.100.20 } }
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /shared/host_key.pub"]
+      interval: 2s
+      retries: 60
+
+  fake-access:
+    build: { context: .., dockerfile: docker/csb/Dockerfile }
+    command: ["python", "/app/docker/fake-access/app.py"]
+    networks: { e2e: { ipv4_address: 198.51.100.30 } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 2s
+      retries: 30
+
+  csb:
+    build: { context: .., dockerfile: docker/csb/Dockerfile }
+    entrypoint: ["/app/docker/csb/entrypoint.sh"]
+    depends_on:
+      sshd-target: { condition: service_started }
+      fake-access: { condition: service_healthy }
+    volumes: [ "shared:/shared", "data:/data" ]
+    networks: { e2e: { ipv4_address: 198.51.100.10 } }
+    healthcheck:
+      test: ["CMD", "python", "/app/docker/csb/healthcheck.py"]
+      interval: 3s
+      retries: 60
+
+  mcp-sim:
+    build: { context: .., dockerfile: docker/csb/Dockerfile }
+    command: ["python", "/app/docker/mcp-sim/sim.py"]
+    network_mode: "service:csb"   # bridge listens on 127.0.0.1 only: share its network namespace
+    depends_on:
+      csb: { condition: service_healthy }
+    volumes: [ "data:/data" ]

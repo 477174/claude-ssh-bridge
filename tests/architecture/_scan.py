@@ -201,7 +201,7 @@ HOST_ALLOW = ("example.com", "example.org", "example.net", "localhost", "cloudfl
               "anthropic.com", "githubusercontent.com")
 TLDS = "com|org|net|cloud|xyz|info|biz"
 HOST_RE = re.compile(rf"(?<![\w@./-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:{TLDS}))(?![\w-])", re.I)
-IPV4_RE = re.compile(r"X")
+IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?!\.?\d)")
 IPV6_RE = re.compile(r"(?<![\w:])((?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}|::[0-9a-f:]+)(?![\w:])", re.I)
 SKIP_SUFFIX = (".lock", ".png", ".jpg", ".ico", ".pyc")
 

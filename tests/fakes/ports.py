@@ -168,7 +168,8 @@ class FakeTunnelController:
     provider = "fake"
 
     def __init__(self) -> None:
-        self.running, self.ingress, self.setups = False, True, []
+        self.running, self.ingress = False, True
+        self.setups: list[tuple[str, str, int]] = []
 
     async def status(self) -> TunnelStatus:
         return TunnelStatus("fake-1.0", self.running, self.ingress and self.running, 4 if self.running else 0)
@@ -223,7 +224,8 @@ class FakeConfigStore:
     """In-memory store; `insecure=True` makes load() refuse like the real one."""
 
     def __init__(self, cfg: Any, root: Path) -> None:
-        self._cfg, self._root, self._state: dict[str, Any] = cfg, root, {}
+        self._cfg, self._root = cfg, root
+        self._state: dict[str, Any] = {}
         self.insecure = False
 
     def load(self) -> Any:
@@ -251,7 +253,8 @@ class FakeConfigStore:
 
 class FakeNotifier:
     def __init__(self, name: str = "fake") -> None:
-        self.name, self.sent = name, []
+        self.name = name
+        self.sent: list[Notification] = []
 
     async def notify(self, n: Notification) -> None:
         self.sent.append(n)
@@ -259,7 +262,9 @@ class FakeNotifier:
 
 class FakeProcessSupervisor:
     def __init__(self, root: Path) -> None:
-        self.root, self.units, self.running = root, {}, set()
+        self.root = root
+        self.units: dict[str, Path] = {}
+        self.running: set[str] = set()
 
     def install(self, name: str, unit_text: str) -> Path:
         p = self.root / f"{name}.unit"
