@@ -30,7 +30,7 @@ class TotpFileVerifier:
             try:
                 d = json.loads(f.read())
                 if not (isinstance(d, dict) and isinstance(d["secret_b32"], str) and isinstance(d["confirmed"], bool)):
-                    raise ValueError
+                    raise ValueError  # noqa: TRY004  (caught below -> ConfigError)
                 totp.from_b32(d["secret_b32"])
             except (ValueError, KeyError) as e:
                 raise ConfigError("totp secret file is corrupt", path=str(self._path)) from e

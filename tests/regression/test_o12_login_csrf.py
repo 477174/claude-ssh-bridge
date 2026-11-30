@@ -38,6 +38,6 @@ async def test_csrf_not_reusable_across_txns():
     async with oauth_stack(require_cli_consent_for_new_client=False) as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
-        t1, c1, _a = await st.open_login(cid, ch)
+        _t1, c1, _a = await st.open_login(cid, ch)
         t2, _c2, _b = await st.open_login(cid, ch)
         assert (await st.login(t2, c1, st.code())).status_code == 400

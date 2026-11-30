@@ -21,7 +21,7 @@ class BuiltinAccessVerifier:
             return claims
         except InvalidTokenError:
             raise
-        except Exception as exc:  # noqa: BLE001  # store error, service bug, anything: deny
+        except Exception as exc:  # store error, service bug, anything: deny
             raise InvalidTokenError("token rejected") from exc
 
 

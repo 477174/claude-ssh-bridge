@@ -16,7 +16,13 @@ import httpx
 from csb.adapters.builtin_verifier import BuiltinAccessVerifier, builtin_extractor
 from csb.adapters.mcp_server import build_app
 from csb.adapters.oauth_http import build_oauth_routes, oauth_public_paths, resource_metadata_url
-from csb.config.schema import CLAUDE_CLIENT_METADATA_URL, CLAUDE_REDIRECT_URI, AuthCfg, BuiltinAuthCfg, Config
+from csb.config.schema import (
+    CLAUDE_CLIENT_METADATA_URL,
+    CLAUDE_REDIRECT_URI,
+    AuthCfg,
+    BuiltinAuthCfg,
+    Config,
+)
 from csb.ports import ClientMetadataDoc
 from tests.fakes.oauth_small import FakeClientMetadataFetcher, FakeTotpVerifier
 from tests.fakes.oauth_store import FakeOAuthStore
@@ -88,7 +94,7 @@ class Stack:
 
     async def full_login(self, client_id: str, challenge: str, **kw: Any) -> str:
         """authorize -> TOTP -> (CLI consent) -> returns the authorization code."""
-        txn, csrf, html = await self.open_login(client_id, challenge, **kw)
+        txn, csrf, _html = await self.open_login(client_id, challenge, **kw)
         r = await self.login(txn, csrf, self.code())
         if r.status_code == 200:  # consent pending
             m = re.search(r"csb consent ([A-Z0-9]{4}-[A-Z0-9]{4})", r.text)
@@ -147,6 +153,5 @@ async def oauth_stack(*, docs: dict[str, ClientMetadataDoc] | None = None, **bui
     app = build_app(facade, server=cfg.server, auth=cfg.auth, verifier=BuiltinAccessVerifier(svc), extract=builtin_extractor,
                     public_hostname=HOST, clock=clock, oauth_routes=build_oauth_routes(svc, cfg),
                     public_paths=oauth_public_paths(svc, cfg), resource_metadata_url=resource_metadata_url(svc))
-    async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as http:
-            yield Stack(app, http, svc, store, totp, clock, bus, cfg, fetcher, facade)
+    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as http:
+        yield Stack(app, http, svc, store, totp, clock, bus, cfg, fetcher, facade)

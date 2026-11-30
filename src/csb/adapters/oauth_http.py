@@ -50,7 +50,7 @@ class CsbAuthProvider:
     @staticmethod
     def _info(c: OAuthClient) -> OAuthClientInformationFull:
         return OAuthClientInformationFull(
-            client_id=c.client_id, client_name=c.client_name, redirect_uris=list(c.redirect_uris),  # type: ignore[arg-type]
+            client_id=c.client_id, client_name=c.client_name, redirect_uris=list(c.redirect_uris),
             token_endpoint_auth_method="none", grant_types=list(_GRANTS), response_types=["code"], scope=OAUTH_SCOPE,
             client_id_issued_at=int(c.registered_at.timestamp()))
 
@@ -75,7 +75,7 @@ class CsbAuthProvider:
         # the SDK serialises this very object: replace metadata with what the server really registered (RFC 7591 §3.2.1)
         client_info.client_id, client_info.client_secret, client_info.client_secret_expires_at = c.client_id, None, None
         client_info.token_endpoint_auth_method, client_info.scope = "none", OAUTH_SCOPE
-        client_info.redirect_uris = list(c.redirect_uris)  # type: ignore[assignment]
+        client_info.redirect_uris = list(c.redirect_uris)  # type: ignore[arg-type]
         client_info.client_name = c.client_name
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
@@ -97,7 +97,7 @@ class CsbAuthProvider:
             return None
         return AuthorizationCode(
             code=authorization_code, scopes=list(c.scopes), expires_at=c.expires_at.timestamp(), client_id=c.client_id,
-            code_challenge=c.code_challenge, redirect_uri=c.redirect_uri,  # type: ignore[arg-type]
+            code_challenge=c.code_challenge, redirect_uri=c.redirect_uri,
             redirect_uri_provided_explicitly=c.redirect_uri_provided_explicitly, resource=c.resource, subject="owner")
 
     @staticmethod

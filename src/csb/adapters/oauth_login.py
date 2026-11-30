@@ -3,6 +3,7 @@ Never echoes the TOTP value, tokens or codes other than the (by-design visible) 
 from __future__ import annotations
 
 from html import escape
+from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
 from starlette.requests import Request
@@ -118,8 +119,8 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
             return err(400)
         if txn.consent == "denied":
             return err(403, "Access was denied on the host.")
-        common = dict(hostname=hostname, client_name=await client_name(txn.client_id), scope=" ".join(txn.scopes) or OAUTH_SCOPE,
-                      txn_id=txn.txn_id, csrf=txn.csrf, consent_code=txn.consent_code if txn.consent == "pending" else None)
+        common: dict[str, Any] = {"hostname": hostname, "client_name": await client_name(txn.client_id), "scope": " ".join(txn.scopes) or OAUTH_SCOPE,
+                      "txn_id": txn.txn_id, "csrf": txn.csrf, "consent_code": txn.consent_code if txn.consent == "pending" else None}
         return html(status, render_wait(**common) if wait else render_login(error=error, **common))
 
     async def outcome(res: LoginResult, txn_id: str) -> Response:
@@ -140,7 +141,7 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
 
     async def guarded(coro_fn) -> Response:  # type: ignore[no-untyped-def]
         try:
-            return await coro_fn()
+            return await coro_fn()  # type: ignore[no-any-return]
         except TotpNotEnrolledError:
             return err(503, "Not enrolled. Run `csb auth totp enroll` on the host.")
         except OAuthStoreError:

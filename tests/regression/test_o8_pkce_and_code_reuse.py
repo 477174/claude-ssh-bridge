@@ -53,7 +53,7 @@ async def test_code_reuse_revokes_grant():
         cid = (await st.register()).json()["client_id"]
         v, ch = pkce()
         code = await st.full_login(cid, ch)
-        form = dict(grant_type="authorization_code", code=code, client_id=cid, redirect_uri=CB, code_verifier=v)
+        form = {"grant_type": "authorization_code", "code": code, "client_id": cid, "redirect_uri": CB, "code_verifier": v}
         first = await st.token(**form)
         assert first.status_code == 200
         assert (await st.mcp(first.json()["access_token"])).status_code == 200

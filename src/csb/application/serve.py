@@ -42,7 +42,7 @@ class Serve:
         while True:
             try:
                 await self._oauth_gc()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("oauth gc failed")
             await asyncio.sleep(OAUTH_GC_INTERVAL_S)
 

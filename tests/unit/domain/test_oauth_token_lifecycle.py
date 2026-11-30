@@ -10,12 +10,12 @@ R = "https://h.example.com/mcp"
 
 
 def grant(**k):
-    d = dict(grant_id="g", client_id="c", subject="owner", scopes=("csb",), resource=R, created_at=N - timedelta(days=1), expires_at=N + timedelta(days=1))
+    d = {"grant_id": "g", "client_id": "c", "subject": "owner", "scopes": ("csb",), "resource": R, "created_at": N - timedelta(days=1), "expires_at": N + timedelta(days=1)}
     return Grant(**{**d, **k})
 
 
 def tok(**k):
-    d = dict(token_hash="h", kind="refresh", grant_id="g", expires_at=N + timedelta(hours=1))
+    d = {"token_hash": "h", "kind": "refresh", "grant_id": "g", "expires_at": N + timedelta(hours=1)}
     return TokenRecord(**{**d, **k})
 
 
@@ -32,7 +32,7 @@ def test_grant_active():
 
 
 G = 10
-used = lambda ago: tok(status="used", used_at=N - timedelta(seconds=ago))  # noqa: E731
+used = lambda ago: tok(status="used", used_at=N - timedelta(seconds=ago))
 CASES = [
     ("none token", None, grant(), "unknown"),
     ("none grant", tok(), None, "unknown"),
@@ -60,7 +60,7 @@ def test_zero_grace_is_strict():
     assert tl.refresh_decision(tok(status="used", used_at=N), grant(), N, 0) == "reuse_in_grace"  # same instant: documented edge
 
 
-A = lambda **k: tok(kind="access", **k)  # noqa: E731
+A = lambda **k: tok(kind="access", **k)
 
 
 def test_access_valid():

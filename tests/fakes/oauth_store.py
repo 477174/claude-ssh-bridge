@@ -5,7 +5,9 @@ import dataclasses
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
-from csb.adapters.oauth_store_sqlite import refresh_decision  # WP1's domain fn when merged, frozen-spec fallback before
+from csb.adapters.oauth_store_sqlite import (
+    refresh_decision,  # WP1's domain fn when merged, frozen-spec fallback before
+)
 from csb.ports import (
     AccessLookup,
     AuthCode,

@@ -49,7 +49,7 @@ def test_lockout_and_stale_session_warns(tmp_path):
 
     async def two():
         return ["1 session(s) older than 80%"]
-    p = OAuthProbe(lambda: [], lambda: [], one, lockout_problems=one, stale_session_problems=two)
+    p = OAuthProbe(list, list, one, lockout_problems=one, stale_session_problems=two)
     c = _run(tmp_path, p)
     assert c["auth.builtin.lockout"].status == "WARN" and c["auth.builtin.sessions"].status == "WARN"
     c = _run(tmp_path, _probe())

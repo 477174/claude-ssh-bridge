@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
 import inspect
 import logging
 import os
@@ -18,9 +17,9 @@ import tempfile
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,21 +28,21 @@ from csb import errors as errors_mod
 from csb.adapters import jwks_verifier as jv
 from csb.adapters.approval_elicitation import ElicitationChannel
 from csb.adapters.approval_oob import CliApprovalChannel, Ops, approval_ops
-from csb.adapters.builtin_verifier import BuiltinAccessVerifier, builtin_extractor
 from csb.adapters.audit_file import FileAuditSink
+from csb.adapters.builtin_verifier import BuiltinAccessVerifier, builtin_extractor
 from csb.adapters.cf_api import CloudflareApiClient
-from csb.adapters.clock import SystemClock
 from csb.adapters.client_metadata_http import HttpClientMetadataFetcher
+from csb.adapters.clock import SystemClock
 from csb.adapters.cloudflared import CloudflaredController
 from csb.adapters.control_socket import ControlSocketServer, control_request
 from csb.adapters.egress_ip import EgressIp
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.mcp_server import McpServer, build_app
-from csb.adapters.oauth_http import build_oauth_routes, oauth_public_paths, resource_metadata_url
-from csb.adapters.oauth_store_sqlite import SqliteOAuthStore
 from csb.adapters.notify_ntfy import NtfyNotifier
 from csb.adapters.notify_telegram import TelegramNotifier
 from csb.adapters.notify_webhook import WebhookNotifier
+from csb.adapters.oauth_http import build_oauth_routes, oauth_public_paths, resource_metadata_url
+from csb.adapters.oauth_store_sqlite import SqliteOAuthStore
 from csb.adapters.process_supervisor import (
     ForegroundSupervisor,
     LaunchdSupervisor,
@@ -63,9 +62,8 @@ from csb.config.generators import cloudflared as cloudflared_gen
 from csb.config.loader import config_hash, expand, validate_semantics
 from csb.config.schema import OAUTH_AS_METADATA_PATH, AliasCfg, Config
 from csb.config.store import TomlConfigStore
-from csb.domain import consent as consent_dom
-from csb.domain import redirects, token_lifecycle
-from csb.errors import ConfigError, ConsentNotFoundError, CsbError
+from csb.domain import redirects
+from csb.errors import ConfigError, CsbError
 from csb.ports import (
     AccessVerifier,
     ApprovalChannel,
@@ -661,7 +659,7 @@ def oauth_doctor_probe(app: App) -> OAuthProbe | None:
 
     async def stale_session_problems() -> list[str]:
         now, limit = app.clock.now(), timedelta(days=b.session_max_age_days) * 0.8
-        n = sum(1 for g in await app.oauth_store.list_grants(active_only=True, now=now) if now - g.created_at > limit)  # type: ignore[union-attr]
+        n = len([g for g in await app.oauth_store.list_grants(active_only=True, now=now) if now - g.created_at > limit])  # type: ignore[union-attr]
         return [f"{n} session(s) older than 80% of session_max_age_days={b.session_max_age_days}"] if n else []
 
     return OAuthProbe(totp_problems=totp_problems, store_problems=store_problems, metadata_problems=metadata_problems,

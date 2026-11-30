@@ -53,7 +53,7 @@ def _enc(o: Any) -> str:
     return json.dumps({k: f(v) for k, v in dataclasses.asdict(o).items()}, separators=(",", ":"))
 
 
-def _dec(cls: type[T], raw: str) -> T:
+def _dec[T](cls: type[T], raw: str) -> T:
     d = json.loads(raw)
     for k, v in d.items():
         if k in _DT and v is not None:
@@ -66,21 +66,7 @@ def _dec(cls: type[T], raw: str) -> T:
 
 
 def _migrate_1(c: sqlite3.Connection) -> None:
-    for stmt in (
-        """
-        CREATE TABLE clients(client_id TEXT PRIMARY KEY, kind TEXT NOT NULL, registered_at TEXT NOT NULL, last_used_at TEXT, data TEXT NOT NULL);
-        CREATE TABLE txns(txn_id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, consent TEXT NOT NULL, data TEXT NOT NULL);
-        CREATE TABLE codes(code_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
-        CREATE TABLE grants(grant_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT, data TEXT NOT NULL);
-        CREATE INDEX grants_client ON grants(client_id);
-        CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, grant_id TEXT NOT NULL, expires_at TEXT NOT NULL,
-                            status TEXT NOT NULL, data TEXT NOT NULL);
-        CREATE INDEX tokens_grant ON tokens(grant_id);
-        CREATE TABLE lockouts(key TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE registrations(at TEXT NOT NULL);
-        CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
-        """
-    ).split(";"):  # executescript would COMMIT the surrounding transaction
+    for stmt in ["\n        CREATE TABLE clients(client_id TEXT PRIMARY KEY, kind TEXT NOT NULL, registered_at TEXT NOT NULL, last_used_at TEXT, data TEXT NOT NULL)", "\n        CREATE TABLE txns(txn_id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, consent TEXT NOT NULL, data TEXT NOT NULL)", "\n        CREATE TABLE codes(code_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL)", "\n        CREATE TABLE grants(grant_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT, data TEXT NOT NULL)", "\n        CREATE INDEX grants_client ON grants(client_id)", "\n        CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, grant_id TEXT NOT NULL, expires_at TEXT NOT NULL,\n                            status TEXT NOT NULL, data TEXT NOT NULL)", "\n        CREATE INDEX tokens_grant ON tokens(grant_id)", "\n        CREATE TABLE lockouts(key TEXT PRIMARY KEY, data TEXT NOT NULL)", "\n        CREATE TABLE registrations(at TEXT NOT NULL)", "\n        CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)", "\n        "]:  # executescript would COMMIT the surrounding transaction
         if stmt.strip():
             c.execute(stmt)
 
@@ -178,7 +164,7 @@ class SqliteOAuthStore:
             lo = _ts(at - timedelta(seconds=window_s))
             c.execute("DELETE FROM registrations WHERE at<=?", (lo,))
             c.execute("INSERT INTO registrations VALUES(?)", (_ts(at),))
-            return c.execute("SELECT COUNT(*) FROM registrations WHERE at>?", (lo,)).fetchone()[0]
+            return int(c.execute("SELECT COUNT(*) FROM registrations WHERE at>?", (lo,)).fetchone()[0])
         return await self._w(f)
 
     # ---------- txns ----------
@@ -324,7 +310,7 @@ class SqliteOAuthStore:
             return g is not None and self._revoke(c, g, reason, now) is not None
         return await self._w(f)
 
-    def _revoke_where(self, c: sqlite3.Connection, where: str, args: tuple, reason: RevokeReason, now: datetime) -> int:
+    def _revoke_where(self, c: sqlite3.Connection, where: str, args: tuple[Any, ...], reason: RevokeReason, now: datetime) -> int:
         rows = c.execute(f"SELECT data FROM grants WHERE revoked_at IS NULL{where}", args).fetchall()
         return sum(self._revoke(c, _dec(Grant, r[0]), reason, now) is not None for r in rows)
 
@@ -365,8 +351,8 @@ class SqliteOAuthStore:
                 ("DELETE FROM tokens WHERE expires_at<=?", (t,)),
                 ("DELETE FROM tokens WHERE grant_id IN (SELECT grant_id FROM grants WHERE expires_at<=?)", (t,)),
                 ("DELETE FROM grants WHERE expires_at<=?", (t,)),
-                ("DELETE FROM clients WHERE kind='dcr' AND COALESCE(last_used_at, registered_at)<=? "
-                 "AND client_id NOT IN (SELECT client_id FROM grants)", (_ts(now - timedelta(days=client_idle_days)),)),
+                (("DELETE FROM clients WHERE kind='dcr' AND COALESCE(last_used_at, registered_at)<=? "
+                 "AND client_id NOT IN (SELECT client_id FROM grants)"), (_ts(now - timedelta(days=client_idle_days)),)),
             ):
                 n += c.execute(sql, a).rowcount
             c.execute("DELETE FROM registrations WHERE at<=?", (_ts(now - timedelta(days=1)),))

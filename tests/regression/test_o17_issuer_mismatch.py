@@ -32,7 +32,7 @@ async def test_dcr_disabled_hides_registration():
 async def test_redirect_carries_iss():
     async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
-        v, ch = pkce()
+        _v, ch = pkce()
         await st.full_login(cid, ch)  # asserts iss == BASE and state echoed
 
 

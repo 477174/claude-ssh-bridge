@@ -1,12 +1,13 @@
 from datetime import UTC, datetime, timedelta
 
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 
 from csb.domain import lockout
 from csb.ports import LockoutState
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
-KW = dict(max_failures=3, window_s=100, base_s=60, max_s=600)
+KW = {"max_failures": 3, "window_s": 100, "base_s": 60, "max_s": 600}
 
 
 def s(**k): return LockoutState(key="global", **k)

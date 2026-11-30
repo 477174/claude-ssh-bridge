@@ -6,9 +6,21 @@ from urllib.parse import parse_qs, urlsplit
 
 from csb import events as ev
 from csb.application.oauth_service import OAuthServiceImpl
-from csb.config.schema import CLAUDE_CLIENT_METADATA_URL, CLAUDE_REDIRECT_URI, AuthCfg, BuiltinAuthCfg, Config
+from csb.config.schema import (
+    CLAUDE_CLIENT_METADATA_URL,
+    CLAUDE_REDIRECT_URI,
+    AuthCfg,
+    BuiltinAuthCfg,
+    Config,
+)
 from csb.domain import pkce
-from csb.ports import ClientMetadataDoc, ClientRegistrationRequest, IssuedTokens, LoginResult, OAuthClient
+from csb.ports import (
+    ClientMetadataDoc,
+    ClientRegistrationRequest,
+    IssuedTokens,
+    LoginResult,
+    OAuthClient,
+)
 from tests.fakes.oauth_small import FakeClientMetadataFetcher, FakeTotpVerifier
 from tests.fakes.oauth_store import FakeOAuthStore
 from tests.fakes.ports import FakeClock, FakeEventBus
@@ -42,7 +54,7 @@ class W:
 
     async def begin(self, client: OAuthClient | None = None, **kw):
         client = client or await self.dcr()
-        args = dict(client=client, redirect_uri=CLAUDE_REDIRECT_URI, explicit=True, code_challenge=CHALLENGE, scopes=(), state="st", resource=None)
+        args = {"client": client, "redirect_uri": CLAUDE_REDIRECT_URI, "explicit": True, "code_challenge": CHALLENGE, "scopes": (), "state": "st", "resource": None}
         args.update(kw)
         return await self.svc.begin_authorization(**args)  # type: ignore[arg-type]
 

@@ -16,6 +16,7 @@ mode=enforce
 deny=""
 read_pats=""
 # FAIL-CLOSED: missing/unreadable gate.conf => refuse (`csb target install` always writes it)
+# shellcheck disable=SC2015
 [ -f "$CONF" ] && [ -r "$CONF" ] || die "missing or unreadable gate.conf"
 while IFS= read -r line || [ -n "$line" ]; do
   case $line in

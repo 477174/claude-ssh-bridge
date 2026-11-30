@@ -116,7 +116,7 @@ async def _builtin_checks(env: DoctorEnv) -> list[Check]:
         out.append(Check("auth.builtin.probe", "FAIL", "no builtin OAuth probe available"))
         return out
 
-    def probe(name: str, ok: str, fn: Callable[[], Awaitable[list[str]]], level: str = "FAIL") -> Awaitable[Check]:
+    def probe(name: str, ok: str, fn: Callable[[], Awaitable[list[str]]], level: Status = "FAIL") -> Awaitable[Check]:
         async def run() -> Check:
             return _lines(name, await fn(), ok, level)
         return _safe(name, run)

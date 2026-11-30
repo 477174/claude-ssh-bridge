@@ -14,7 +14,7 @@ def retry_after(state: Any, now: datetime) -> int | None:
     return max(1, math.ceil((lu - now).total_seconds())) if lu is not None and lu > now else None
 
 
-def register_failure(state: S, now: datetime, *, max_failures: int, window_s: int, base_s: int, max_s: int) -> tuple[S, bool]:
+def register_failure[S](state: S, now: datetime, *, max_failures: int, window_s: int, base_s: int, max_s: int) -> tuple[S, bool]:
     level = state.level  # type: ignore[attr-defined]
     lu = state.locked_until  # type: ignore[attr-defined]
     if level and lu is not None and now - lu >= timedelta(seconds=max_s):
@@ -28,5 +28,5 @@ def register_failure(state: S, now: datetime, *, max_failures: int, window_s: in
     return replace(state, failures=failures, level=level), False  # type: ignore[type-var]
 
 
-def register_success(state: S) -> S:
+def register_success[S](state: S) -> S:
     return replace(state, failures=(), level=0, locked_until=None)  # type: ignore[type-var]

@@ -114,8 +114,8 @@ def panic_with(w, svc):
 async def test_panic_revokes_all_grants(tmp_path):
     w = make_core(tmp_path)
     o = oauth_on(w, max_active_grants=10)
-    _, t1 = await o.tokens()
-    _, t2 = await o.tokens()
+    _, _t1 = await o.tokens()
+    _, _t2 = await o.tokens()
     rep = await panic_with(w, o.svc).trigger(actor="me")
     assert not rep.warnings and await o.svc.list_sessions() == []
     e = o.events(ev.SessionRevoked)[-1]
@@ -179,7 +179,7 @@ async def test_serve_runs_oauth_gc(tmp_path):
 
     async def nop():
         pass
-    d = app.CheckDrift(detect=lambda: [], clock=w.clock, bus=w.bus)
+    d = app.CheckDrift(detect=list, clock=w.clock, bus=w.bus)
     s = app.Serve(cfg=w.cfg, state=w.state, set_state=w.bridge, drift=d, execute=w.execute, idle=w.idle,
                   start_tunnel=nop, stop_tunnel=nop, disable_ingress=nop, oauth_gc=gc)
 

@@ -16,7 +16,13 @@ from csb.errors import (
     TotpNotEnrolledError,
 )
 from csb.ports import ClientRegistrationRequest
-from tests.unit.application.test_oauth_world import CHALLENGE, CLAUDE_DOC, HOST, RESOURCE, make_world
+from tests.unit.application.test_oauth_world import (
+    CHALLENGE,
+    CLAUDE_DOC,
+    HOST,
+    RESOURCE,
+    make_world,
+)
 
 
 def req(uris=(CLAUDE_REDIRECT_URI,), name="Claude"):
@@ -490,7 +496,7 @@ async def test_refresh_rejections():
 
 async def test_refresh_forged_grant_prefix_on_foreign_secret():
     w = make_world(max_active_grants=10)
-    c1, t1 = await w.tokens()
+    _c1, t1 = await w.tokens()
     c2, t2 = await w.tokens()
     forged = t2.refresh_token.partition(".")[0] + "." + t1.refresh_token.partition(".")[2]
     with pytest.raises(AccessDeniedError):
@@ -508,7 +514,7 @@ async def test_revoke_token_access_and_refresh_and_noop():
     await w.svc.revoke_token(a.access_token)
     with pytest.raises(InvalidTokenError):
         await w.svc.verify_access(a.access_token)
-    c, b = await w.tokens()
+    _c, b = await w.tokens()
     gid = b.refresh_token.partition(".")[0]
     await w.svc.revoke_token(gid + ".forged")  # grant id alone revokes nothing
     assert await w.svc.verify_access(b.access_token)
@@ -521,8 +527,8 @@ async def test_revoke_token_access_and_refresh_and_noop():
 # ---------------- admin
 async def test_list_sessions_and_revoke_targets():
     w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
-    c1, t1 = await w.tokens()
-    c2, t2 = await w.tokens()
+    _c1, t1 = await w.tokens()
+    c2, _t2 = await w.tokens()
     s = await w.svc.list_sessions()
     assert len(s) == 2 and {x.client_name for x in s} == {"Claude"} and all(x.client_kind == "dcr" for x in s)
     g1 = s[0].grant.grant_id
