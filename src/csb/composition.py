@@ -313,7 +313,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     app_uc.wire(bus, notify=app_uc.NotifySubscriber(notifiers, clock, cfg.policy.redact_patterns, cfg.audit.max_arg_chars),
                 metrics=metrics, cache=cache, idle=idle)
     status = app_uc.Status(state=state, cache=cache, metrics=metrics, pending=book.pending_count, tunnel=tunnel,
-                           audit=audit, audit_head=audit.head_hash)
+                           audit=audit, audit_head=lambda: audit.head_hash)
     facade = app_uc.BridgeFacade(cfg=cfg, execute=execute, state=state, status=status, idle=idle)
 
     def _ingress_on() -> bool:
