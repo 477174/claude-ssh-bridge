@@ -355,3 +355,6 @@ Full list: `docs/CONTRACT-AMENDMENT-2.md`. Summary: a. `[bridge] egress_check_ur
 
 ## Amendment 3
 Builtin OAuth authorization server (TOTP): `docs/STUDY-OAUTH.md`, `docs/CONTRACT-AMENDMENT-3.md`. New provider `builtin` (default of `csb init`), ports OAuthStore/TotpVerifier/ClientMetadataFetcher/OAuthService, 8 events, errors 16-19/51, `[auth.builtin]`.
+
+## Amendments 3-5 (builtin OAuth)
+See `docs/STUDY-OAUTH.md`, `docs/CONTRACT-AMENDMENT-{3,4,5}.md`, `docs/OAUTH-INTEGRATION-NOTES.md`.
