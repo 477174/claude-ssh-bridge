@@ -5,10 +5,10 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
-from csb.config.schema import Config
+from csb.config.schema import AliasCfg, Config
 from csb.domain.egress import egress_allowed
 from csb.errors import CsbError
-from csb.ports import AuditSink, ProcessSupervisor, SshExecutor, TunnelController
+from csb.ports import AuditSink, ProcessStatus, SshExecutor, TunnelController
 
 Status = Literal["PASS", "WARN", "FAIL"]
 GATE_OK = "csb-gate ok"
@@ -32,12 +32,11 @@ class DoctorEnv:
     executor: SshExecutor
     tunnel: TunnelController
     audit: AuditSink
-    supervisor: ProcessSupervisor | None
-    service_name: str
-    binary_version: Callable[[str], Awaitable[str | None]]
+    service_status: Callable[[], Awaitable[ProcessStatus]]
+    which: Callable[[str], str | None]  # executable lookup (PATH)
     jwks_status: Callable[[], Awaitable[str]]  # "ok" or failure text
     jwt_selftest: Callable[[], Awaitable[str]]  # raises on failure
-    egress_ip: Callable[[], Awaitable[str]]
+    egress_ip: Callable[[str], Awaitable[str | None]]  # per alias
     http_status: Callable[[str], Awaitable[int]]
     perm_problems: Callable[[], list[str]]
     drift: Callable[[], list[str]]
@@ -62,6 +61,19 @@ def _lines(name: str, bad: Sequence[str], ok: str, level: Status = "FAIL") -> Ch
     return Check(name, level, "; ".join(bad)) if bad else Check(name, "PASS", ok)
 
 
+async def _egress(env: DoctorEnv, name: str, a: AliasCfg) -> Check:
+    if a.allow_any_source:
+        return Check(f"egress.{name}", "WARN", "allow_any_source: key has no from=")
+    if not a.egress_cidrs:
+        return Check(f"egress.{name}", "FAIL", "no egress_cidrs and allow_any_source false")
+    ip = await env.egress_ip(name)
+    if ip is None:
+        return Check(f"egress.{name}", "WARN", "cannot determine current egress IP")
+    if egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
+        return Check(f"egress.{name}", "PASS", f"{ip} within from=")
+    return Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}")
+
+
 async def run_doctor(env: DoctorEnv) -> list[Check]:
     cfg, out = env.cfg, []
 
@@ -83,9 +95,11 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
         add(Check("state", "PASS", "enabled" if state.get("enabled") else "disabled"))
 
     async def cloudflared() -> Check:
-        v = await env.binary_version(cfg.tunnel.bin)
-        return Check("tunnel.cloudflared", "PASS", f"{cfg.tunnel.bin} {v}") if v else \
-            Check("tunnel.cloudflared", "FAIL", f"{cfg.tunnel.bin} not found")
+        path = env.which(cfg.tunnel.bin)
+        if not path:
+            return Check("tunnel.cloudflared", "FAIL", f"{cfg.tunnel.bin} not found")
+        v = (await env.tunnel.status()).cloudflared_version
+        return Check("tunnel.cloudflared", "PASS", f"{path} version {v or 'unknown'}")
 
     async def creds() -> Check:
         p = cfg.tunnel.credentials_file
@@ -124,19 +138,12 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
     add(await _safe("audit.chain", audit))
 
     async def service() -> Check:
-        if env.supervisor is None:
-            return Check("service.state", "WARN", "no supervisor")
-        s = await env.supervisor.status(env.service_name)
+        s = await env.service_status()
         return Check("service.state", "PASS" if s.running else "WARN", "running" if s.running else "not running")
     add(await _safe("service.state", service))
     add(Check("control.socket", "PASS" if env.socket_present() else "WARN",
               "present" if env.socket_present() else "absent (server not running?)"))
 
-    ip: str | None = None
-    try:
-        ip = await env.egress_ip()
-    except Exception as e:  # noqa: BLE001
-        add(Check("egress.ip", "WARN", f"cannot determine egress IP: {type(e).__name__}"))
     for name, a in sorted(cfg.aliases.items()):
         async def probe(name: str = name) -> Check:
             r = await env.executor.probe(name)
@@ -144,15 +151,7 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
             return Check(f"ssh.{name}", "PASS" if ok else "FAIL",
                          r.stdout.strip() if ok else f"probe failed: {(r.stderr or r.stdout).strip()[:200]}")
         add(await _safe(f"ssh.{name}", probe))
-        if ip is not None:
-            if a.allow_any_source:
-                add(Check(f"egress.{name}", "WARN", "allow_any_source: key has no from="))
-            elif not a.egress_cidrs:
-                add(Check(f"egress.{name}", "FAIL", "no egress_cidrs and allow_any_source false"))
-            elif egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
-                add(Check(f"egress.{name}", "PASS", f"{ip} within from="))
-            else:
-                add(Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}"))
+        add(await _safe(f"egress.{name}", lambda name=name, a=a: _egress(env, name, a)))
 
     if env.prod and cfg.tunnel.provider != "none":
         async def public() -> Check:

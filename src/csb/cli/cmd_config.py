@@ -50,7 +50,7 @@ def show(ctx: typer.Context, schema: Annotated[bool, typer.Option("--schema")] =
         if effective or st.json:
             st.out(data, json.dumps(data, indent=2, sort_keys=True))
         else:
-            st.out(data, st.svc.store.path().read_text(encoding="utf-8"))
+            st.out(data, st.store.path().read_text(encoding="utf-8"))
 
 
 @config_app.command("validate")
@@ -58,7 +58,7 @@ def validate(ctx: typer.Context, strict: Annotated[bool, typer.Option("--strict"
     st = S(ctx)
     with st.guard():
         cfg = st.cfg()  # schema + semantics + perms
-        st.svc.validate_auth(cfg)
+        st.rt.validate_providers(cfg)
         bad = drift_list(st, cfg) if strict else []
         if bad:
             raise ConfigDriftError("generated artefacts differ from config.toml: " + ", ".join(bad), artefacts=bad)
@@ -76,7 +76,7 @@ def set_(ctx: typer.Context, key: Annotated[str, typer.Argument(help="dotted pat
             new = Config.model_validate(data)
         except Exception as e:  # pydantic ValidationError
             raise ConfigError(f"invalid value for {key}: {e}") from e
-        st.svc.store.save(new)  # validates semantics, atomic 0600
+        st.store.save(new)  # validates semantics, atomic 0600
         st.out({"key": key}, f"set {key}; run `csb config apply` to regenerate artefacts")
 
 
@@ -84,12 +84,12 @@ def set_(ctx: typer.Context, key: Annotated[str, typer.Argument(help="dotted pat
 def edit(ctx: typer.Context) -> None:
     st = S(ctx)
     with st.guard():
-        path = st.svc.store.path()
+        path = st.store.path()
         original = path.read_text(encoding="utf-8")
         tmp = path.with_name(f".{path.name}.edit")
         atomic_write(tmp, original, 0o600)
         try:
-            st.run(st.svc.edit_file(tmp))
+            st.rt.edit(tmp)
             text = tmp.read_text(encoding="utf-8")
             parse_config(text)  # validate BEFORE replacing
             atomic_write(path, text, 0o600)

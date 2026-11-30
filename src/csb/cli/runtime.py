@@ -1,51 +1,104 @@
-"""Seam between the CLI and everything with side effects (adapters, subprocess, sockets).
+"""Seam between the CLI and the composition root (WP5). The CLI never imports adapters, subprocess or sockets.
 
-Only `csb.composition` may import adapters, so the CLI talks to a `Services` object. The real one is built by
-`csb.composition` (WP5, see docs/contract-requests/WP8.md); tests inject a fake via `CliRunner.invoke(app, ..., obj=fake)`.
+`Runtime` bundles the few callables the CLI needs from `csb.composition`; tests inject a fake Runtime through
+`CliRunner.invoke(app, ..., obj=runtime)`. `real_runtime()` imports composition lazily.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
+
+import httpx
 
 from csb.config.schema import Config
-from csb.ports import (AuditSink, CloudflareApi, ConfigStore, ProcessSupervisor, SshExecutor, TargetInstaller,
-                       TunnelController)
+from csb.errors import CsbError
+from csb.ports import CloudflareApi, ConfigStore
 
-SERVICE_NAME = "csb"
 Confirm = Callable[[str], Awaitable[bool]]
+HTTP_TIMEOUT_S = 5.0
 
 
-class Services(Protocol):
-    store: ConfigStore
-
-    def executor(self, cfg: Config) -> SshExecutor: ...
-    def installer(self, cfg: Config, confirm: Confirm) -> TargetInstaller: ...
-    def audit(self, cfg: Config) -> AuditSink: ...
-    def tunnel(self, cfg: Config) -> TunnelController: ...
-    def cf_api(self, token: str, account_id: str | None, *, dry_run: bool) -> CloudflareApi: ...
-    def supervisor(self, kind: str) -> ProcessSupervisor: ...
-    def default_supervisor(self) -> str: ...  # systemd_user | launchd | foreground
-    def exec_path(self) -> str: ...  # absolute path of the `csb` executable for the unit
-    def control_socket_path(self) -> Path: ...
-    async def control(self, op: str, args: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
-        """Reply `{ok, data|error}` from the daemon, or None when no daemon is listening (missing/refused socket)."""
-        ...
-    def validate_auth(self, cfg: Config) -> None: ...  # verifier `validate_config` hook; raises ConfigError
-    async def ssh_effective(self, alias: str) -> Mapping[str, str]: ...  # `ssh -G`: hostname,user,port,proxyjump (lower-case keys)
-    async def keygen(self, path: Path, *, force: bool) -> str: ...  # ed25519 0600, returns public key line
-    async def egress_ip(self) -> str: ...
-    async def http_status(self, url: str, timeout_s: float = 5.0) -> int: ...  # unauthenticated GET; raises on network error
-    async def binary_version(self, binary: str) -> str | None: ...
-    async def jwks_status(self, cfg: Config) -> str: ...  # "ok" or a failure description (reachability)
-    async def jwt_selftest(self, cfg: Config) -> str: ...  # mint JWT with a locally generated key + JWKS; raises on failure
-    async def ensure_service_user(self, name: str) -> str | None: ...  # None = unsupported/degraded mode
-    async def edit_file(self, path: Path) -> None: ...  # run $EDITOR
-    async def serve(self, cfg: Config, *, start_enabled: bool) -> None: ...  # foreground server
+@dataclass
+class Runtime:
+    store: Callable[[Path | None], ConfigStore]  # config store for --config (no config required to exist)
+    build: Callable[..., Any]  # (config_path, confirm=None) -> composition.App
+    run_op: Callable[[Any, str, dict[str, Any] | None], Awaitable[Any]]  # control socket, local fallback for on/off/panic/status
+    control_socket_path: Callable[[Path], Path]  # state_dir -> socket path
+    serve: Callable[[Path | None, bool], Awaitable[None]]  # (config_path, start_enabled)
+    egress_ip: Callable[[Any, str], Awaitable[str | None]]  # (app, alias) -> current egress IP
+    keygen: Callable[[Path], str]  # create bridge key, returns public line (init)
+    validate_providers: Callable[[Config], None]  # provider-specific config hooks
+    cf_api: Callable[[str, str | None, bool], CloudflareApi]  # (token, account_id, dry_run)
+    http_status: Callable[[str], Awaitable[int]]
+    jwks_status: Callable[[Config], Awaitable[str]]  # "ok" | failure text
+    jwt_selftest: Callable[[Config], Awaitable[str]]  # raises on failure
+    edit: Callable[[Path], None]
 
 
-def build_services(config_path: Path | None) -> Services:
-    """Real services: lazy import so the CLI is importable/testable without composition."""
-    from csb.composition import build_services as _b  # type: ignore[import-not-found,unused-ignore]  # noqa: PLC0415
-    return _b(config_path)  # type: ignore[no-any-return]
+async def http_status(url: str) -> int:
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as c:
+        return (await c.get(url)).status_code
+
+
+def jwks_url(cfg: Config) -> str:
+    a = cfg.auth
+    if a.provider == "cloudflare_access":
+        return f"https://{a.team_domain}/cdn-cgi/access/certs"
+    return a.jwks_url or ""
+
+
+async def jwks_status(cfg: Config) -> str:
+    url = jwks_url(cfg)
+    if not url:
+        return "no jwks url configured"
+    try:
+        code = await http_status(url)
+    except httpx.HTTPError as e:
+        return f"{url} unreachable: {type(e).__name__}"
+    return "ok" if code == 200 else f"{url} returned HTTP {code}"
+
+
+def _edit(path: Path) -> None:
+    import click
+    click.edit(filename=str(path))
+
+
+def real_runtime() -> Runtime:
+    from csb import composition as c
+    from csb.cli.selftest import jwt_selftest
+    from csb.config.loader import expand
+    from csb.config.store import TomlConfigStore
+
+    def store(p: Path | None) -> ConfigStore:
+        return TomlConfigStore(p or c.default_config_path())
+
+    def validate_providers(cfg: Config) -> None:
+        hook = getattr(c, "validate_providers", None)
+        if hook is not None:
+            hook(cfg)
+            return
+        c.split_channels(cfg)  # unknown channel => ConfigError
+        for reg, key, what in ((c.TUNNEL_PROVIDERS, cfg.tunnel.provider, "tunnel"), (c.AUTH_PROVIDERS, cfg.auth.provider, "auth")):
+            if key not in reg:
+                from csb.errors import ConfigError
+                raise ConfigError(f"unknown {what} provider {key!r}")
+
+    def cf_api(token: str, account: str | None, dry_run: bool) -> CloudflareApi:
+        factory = getattr(c, "build_cf_api", None)
+        if factory is None:
+            raise CsbError("provider API client not available in this build (see docs/contract-requests/WP8.md)")
+        return factory(token, account, dry_run=dry_run)  # type: ignore[no-any-return]
+
+    async def egress(app: Any, alias: str) -> str | None:
+        return await c.EgressIp(app.clock)(alias, app.cfg.aliases[alias])
+
+    async def serve(path: Path | None, start_enabled: bool) -> None:
+        await c.serve(path, start_enabled=start_enabled)
+
+    return Runtime(
+        store=store, build=c.build, run_op=c.run_op, control_socket_path=c.control_socket_path, serve=serve,
+        egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
+        validate_providers=validate_providers, cf_api=cf_api, http_status=http_status, jwks_status=jwks_status,
+        jwt_selftest=jwt_selftest, edit=_edit)

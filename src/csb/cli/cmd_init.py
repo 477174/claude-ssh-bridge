@@ -1,16 +1,25 @@
 """csb init (interactive wizard or --non-interactive)."""
 from __future__ import annotations
 
+import pwd
 from typing import Annotated, Any
 
 import typer
 
-from csb.cli.cmd_alias import build_alias, pin_alias
+from csb.cli.cmd_alias import add_alias, build_draft
 from csb.cli.helpers import apply_artefacts
 from csb.cli.state import S
 from csb.config.loader import expand
 from csb.config.schema import DEFAULT_PORT, AuditCfg, AuthCfg, Config, ServerCfg, SshCfg, TunnelCfg
-from csb.errors import ConfigError, CsbError
+from csb.errors import ConfigError
+
+
+def _service_user_exists(name: str) -> bool:
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        return False
+    return True
 
 
 def _need(value: Any, flag: str, prompt: str, interactive: bool, default: Any = None) -> Any:
@@ -45,7 +54,7 @@ def register(app: typer.Typer) -> None:
         st = S(ctx)
         with st.guard():
             inter = not non_interactive
-            store = st.svc.store
+            store = st.store
             if store.path().exists() and not force:
                 raise ConfigError(f"{store.path()} exists; use --force to overwrite")
             ap = _need(auth_provider, "auth-provider", "Auth provider (cloudflare_access/oidc_jwt)", inter, "cloudflare_access")
@@ -79,23 +88,18 @@ def register(app: typer.Typer) -> None:
                     tunnel=TunnelCfg(provider=tp, hostname=host, name=tname))
             except Exception as e:  # pydantic ValidationError
                 raise ConfigError(f"invalid settings: {e}") from e
-            st.svc.validate_auth(cfg)
+            st.rt.validate_providers(cfg)
             for d in (store.state_dir(), store.state_dir() / "ssh"):
                 d.mkdir(parents=True, exist_ok=True, mode=0o700)
             store.save(cfg)
             key = expand(cfg.ssh.key_path)
-            pub = None if key.exists() else st.run(st.svc.keygen(key, force=False))
-            user: str | None = None
-            if not no_service_user:
-                try:
-                    user = st.run(st.svc.ensure_service_user(cfg.server.service_user))
-                except CsbError as e:
-                    st.info(f"warning: service user not created: {e}")
-            for name in [a.strip() for a in (import_aliases or "").split(",") if a.strip()]:
-                a = st.run(build_alias(st, name, None, None, None, None, [], True))
-                cfg = st.run(pin_alias(st, cfg, name, a, None))
-                store.save(cfg)
+            pub = None if key.exists() else st.rt.keygen(key)
+            if not no_service_user and not _service_user_exists(cfg.server.service_user):
+                st.info(f"note: service user {cfg.server.service_user!r} not found; create it before `csb service install` "
+                        "(Linux: useradd --system), or run in same-user mode")
             apply_artefacts(st, cfg)
-            st.out({"config": str(store.path()), "public_key": pub, "service_user": user,
-                    "aliases": sorted(cfg.aliases)},
+            names = [a.strip() for a in (import_aliases or "").split(",") if a.strip()]
+            for name in names:
+                st.run(add_alias(st, st.app(), name, build_draft(name, None, None, None, None, [], True), None))
+            st.out({"config": str(store.path()), "public_key": pub, "aliases": names},
                    f"wrote {store.path()}\nnext: csb alias add <name>; csb target install <name>; csb tunnel setup")

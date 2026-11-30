@@ -12,28 +12,11 @@ from typing import Any, TypeVar
 import click
 import typer
 
-from csb import errors as _errors
-from csb.cli.runtime import Services, build_services
+from csb.cli.runtime import Confirm, Runtime, real_runtime
 from csb.config.schema import Config
 from csb.errors import CsbError, UserAbortError
 
 T = TypeVar("T")
-
-
-class ServerNotRunningError(CsbError):
-    code = "server_not_running"
-    exit_code = 1
-
-
-def error_from_reply(err: dict[str, Any]) -> CsbError:
-    """Rebuild the typed error (code + exit code) from a control-socket error reply."""
-    code = str(err.get("code", "internal"))
-    for v in vars(_errors).values():
-        if isinstance(v, type) and issubclass(v, CsbError) and v.code == code:
-            return v(str(err.get("message", "")))
-    e = CsbError(str(err.get("message", code)))
-    e.code = code
-    return e
 
 
 @dataclass
@@ -43,17 +26,34 @@ class State:
     quiet: bool = False
     verbose: bool = False
     yes: bool = False
-    injected: Services | None = None
-    _svc: Services | None = field(default=None, repr=False)
+    injected: Runtime | None = None
+    _rt: Runtime | None = field(default=None, repr=False)
+    _app: Any = field(default=None, repr=False)
+    _store: Any = field(default=None, repr=False)
 
     @property
-    def svc(self) -> Services:
-        if self._svc is None:
-            self._svc = self.injected or build_services(self.config)
-        return self._svc
+    def rt(self) -> Runtime:
+        if self._rt is None:
+            self._rt = self.injected or real_runtime()
+        return self._rt
+
+    def reset(self, config: Path | None) -> None:
+        self.config, self._app, self._store = config, None, None
+
+    @property
+    def store(self) -> Any:
+        if self._store is None:
+            self._store = self.rt.store(self.config)
+        return self._store
 
     def cfg(self) -> Config:
-        return self.svc.store.load()  # type: ignore[no-any-return]
+        return self.store.load()  # type: ignore[no-any-return]
+
+    def app(self, confirm: Confirm | None = None) -> Any:
+        """The wired composition.App (built once per invocation; `confirm` = target-install plan confirmation)."""
+        if self._app is None:
+            self._app = self.rt.build(self.config, confirm=confirm)
+        return self._app
 
     def run(self, coro: Coroutine[Any, Any, T]) -> T:
         return asyncio.run(coro)

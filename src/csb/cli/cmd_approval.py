@@ -8,8 +8,8 @@ from typing import Annotated, Any
 
 import typer
 
-from csb.cli.helpers import check_prefix, ctl
-from csb.cli.state import S, State, ServerNotRunningError
+from csb.cli.helpers import check_prefix
+from csb.cli.state import S, State
 from csb.errors import ApprovalNotFoundError, AuditTamperedError, ConfigError
 from csb.ports import AuditRecord
 
@@ -21,10 +21,8 @@ WAIT_POLL_S = 1.0
 
 
 async def _pending(st: State) -> list[dict[str, Any]]:
-    data = await ctl(st, "pending")
-    if data is None:
-        raise ServerNotRunningError("csb server is not running (no control socket)")
-    return list(data)
+    """Needs the running server (run_op raises CsbError otherwise)."""
+    return list(await st.rt.run_op(st.app(), "pending", None) or [])
 
 
 def _fmt(p: dict[str, Any]) -> str:
@@ -41,10 +39,8 @@ def _decide(ctx: typer.Context, op: str, prefix: str, yes: bool) -> None:
         typer.echo(_fmt(items[0]))
         if not st.confirm(f"{op} this request?", assume_yes=yes or st.yes):
             raise typer.Abort()
-        data = st.run(ctl(st, op, {"id": items[0]["approval_id"]}))
-        if data is None:
-            raise ServerNotRunningError("csb server is not running (no control socket)")
-        st.out(data, f"{op}d {items[0]['approval_id']}" if op == "approve" else f"denied {items[0]['approval_id']}")
+        data = st.run(st.rt.run_op(st.app(), op, {"id": items[0]["approval_id"]}))
+        st.out(data, f"{'approved' if op == 'approve' else 'denied'} {items[0]['approval_id']}")
 
 
 def _since(raw: str) -> datetime:
@@ -70,7 +66,7 @@ def _line(r: dict[str, Any]) -> str:
 def verify(ctx: typer.Context) -> None:
     st = S(ctx)
     with st.guard():
-        rep = st.run(st.svc.audit(st.cfg()).verify())
+        rep = st.run(st.app().audit.verify())
         if not rep.ok:
             raise AuditTamperedError(f"audit chain broken at seq {rep.first_bad_seq}", first_bad_seq=rep.first_bad_seq)
         st.out({"ok": True, "records": rep.records}, f"audit OK ({rep.records} records)")
@@ -111,7 +107,7 @@ def register(app: typer.Typer) -> None:
         """Audit tail."""
         st = S(ctx)
         with st.guard():
-            audit = st.svc.audit(st.cfg())
+            audit = st.app().audit
             cut = _since(since) if since else None
             types = set(type_ or [])
 

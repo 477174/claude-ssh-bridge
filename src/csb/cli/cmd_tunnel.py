@@ -59,18 +59,16 @@ def setup(ctx: typer.Context, tunnel_name: Annotated[str | None, typer.Option("-
             st.out({"provider": "cloudflare", "api": False, "steps": DASHBOARD_STEPS}, DASHBOARD_STEPS.replace("<hostname>", host))
             return
         token = read_token(token_path)
-        api = st.svc.cf_api(token, cfg.tunnel.account_id, dry_run=not apply)
+        api = st.rt.cf_api(token, cfg.tunnel.account_id, not apply)
         result: dict[str, Any] = {"dry_run": not apply, "hostname": host, "tunnel": name}
 
-        async def go() -> None:
+        async def provision() -> None:
             result["audience"] = await api.ensure_access_app(host, list(cfg.auth.allowed_emails), True)
             await api.ensure_mcp_portal(host, CLAUDE_REDIRECT_URI)
-            if apply:
-                await st.svc.tunnel(cfg).setup(name, host, cfg.server.port)
-        st.run(go())
-        if apply:
-            new = _persist(cfg, name, host, str(result["audience"]))
-            st.svc.store.save(new)
+        st.run(provision())
+        if apply:  # persist name/hostname/aud first: TunnelAdmin.setup reads the config
+            st.store.save(_persist(cfg, name, host, str(result["audience"])))
+            st.run(st.app().tunnel_admin.setup())
         st.out(result, ("applied" if apply else "dry-run (no changes made); re-run with --apply") + f": {host} via tunnel {name}")
 
 
@@ -85,7 +83,7 @@ def status(ctx: typer.Context) -> None:
     st = S(ctx)
     with st.guard():
         cfg = st.cfg()
-        s = st.run(st.svc.tunnel(cfg).status())
+        s = st.run(st.app().tunnel_admin.status())
         d = {"provider": cfg.tunnel.provider, "cloudflared_version": s.cloudflared_version,
              "process_running": s.process_running, "ingress_active": s.ingress_active, "connections": s.connections}
         st.out(d, "\n".join(f"{k}: {v}" for k, v in d.items()))
