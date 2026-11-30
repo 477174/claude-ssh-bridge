@@ -1,0 +1,63 @@
+# e2e config: placeholders only. __HOSTKEY_FP__ is substituted at start by entrypoint.sh.
+schema_version = 1
+
+[server]
+bind_host = "127.0.0.1"
+port = 8765
+path = "/mcp"
+max_concurrent = 2
+rate_limit_per_min = 120
+service_user = "csb"
+idle_off_minutes = 1          # CONTRACT-REQUEST WP9: product default is 120
+
+[auth]
+provider = "oidc_jwt"
+issuer = "http://fake-access:8080/"
+jwks_url = "http://fake-access:8080/jwks.json"
+audience = "csb-e2e-aud"
+allowed_emails = ["me@example.com"]
+leeway_s = 0
+
+[tunnel]
+provider = "none"
+hostname = "csb.example.com"
+
+[ssh]
+key_path = "/data/state/csb/ssh/id_ed25519"
+known_hosts_path = "/data/state/csb/ssh/known_hosts"
+connect_timeout_s = 10
+exec_timeout_s = 20
+max_output_bytes = 262144
+
+[policy]
+read_allowlist = ["ls *", "cat *", "uptime", "echo *"]
+deny_patterns = ["rm -rf /*"]
+
+[approval]
+channels = ["elicitation", "cli"]
+ttl_s = 10
+
+[audit]
+path = "/data/state/csb/audit.jsonl"
+
+# egress matches the compose network address of the bridge container; `from=` required, mismatch refused.
+[aliases.web-1]
+host = "sshd-target"
+user = "deploy"
+host_key_fingerprint = "__HOSTKEY_FP__"
+egress_cidrs = ["198.51.100.10/32"]
+read_patterns = ["uptime"]
+read_without_approval = true   # CONTRACT-REQUEST WP9 (default false)
+
+[aliases.web-strict]           # same target, default read policy: ssh_read still needs approval
+host = "sshd-target"
+user = "deploy"
+host_key_fingerprint = "__HOSTKEY_FP__"
+egress_cidrs = ["198.51.100.10/32"]
+
+[aliases.web-badegress]        # declared egress differs from the real one => bridge must refuse
+host = "sshd-target"
+user = "deploy"
+host_key_fingerprint = "__HOSTKEY_FP__"
+egress_cidrs = ["203.0.113.9/32"]
+read_without_approval = true

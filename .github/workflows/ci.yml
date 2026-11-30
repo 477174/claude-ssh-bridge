@@ -1,0 +1,100 @@
+name: ci
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"   # nightly e2e
+
+permissions:
+  contents: read
+
+env:
+  UV_FROZEN: "0"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - run: uv run ruff check .
+      - run: uv run mypy src
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: uv sync --group dev
+      - run: uv run pytest -m "not integration and not e2e and not prod" tests/unit tests/regression tests/contract --cov=csb --cov-report=term
+      - name: domain coverage >= 90%
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: uv run pytest -m "not integration and not e2e and not prod" tests/unit --cov=csb.domain --cov-fail-under=90
+
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - run: uv run pytest tests/architecture -q
+
+  agnostic-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - run: uv run pytest tests/architecture/test_agnostic.py -q
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: |
+          shellcheck -s sh src/csb/resources/csb-gate.sh docker/sshd-target/entrypoint.sh docker/csb/entrypoint.sh
+          if [ -f install.sh ]; then shellcheck -s sh install.sh; fi
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv lock --check
+      - run: uv sync --group dev
+      - run: uv run --with pip-audit pip-audit
+
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      CSB_REQUIRE_ALL: "1"   # a skipped test (missing docker/ssh/cloudflared stub) is a failure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - run: sudo apt-get update && sudo apt-get install -y openssh-client dash
+      - run: uv run pytest -m integration tests -q
+      - name: contract suites, real adapters included (must not skip)
+        run: uv run pytest tests/contract -q
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [architecture]
+    env:
+      CSB_REQUIRE_ALL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --group dev
+      - run: uv run pytest -m e2e tests/e2e -q
+      - name: compose logs on failure
+        if: failure()
+        run: docker compose -f docker/compose.e2e.yml logs --no-color | tail -n 400
