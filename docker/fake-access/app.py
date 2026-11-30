@@ -5,6 +5,7 @@ import json
 import ssl
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import jwt
@@ -32,7 +33,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/jwks.json":
@@ -63,8 +64,8 @@ def make_tls(host="fake-access", ca_out="/shared/ca.pem", d="/tmp/tls"):
     """Throwaway CA + server cert (SAN=host); CA published to the shared volume for the csb container."""
     import os
     os.makedirs(d, exist_ok=True)
-    now = dt.datetime.now(dt.timezone.utc)
-    name = lambda cn: x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])  # noqa: E731
+    now = dt.datetime.now(dt.UTC)
+    name = lambda cn: x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca = (x509.CertificateBuilder().subject_name(name("csb-e2e-ca")).issuer_name(name("csb-e2e-ca"))
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
@@ -78,10 +79,10 @@ def make_tls(host="fake-access", ca_out="/shared/ca.pem", d="/tmp/tls"):
            .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
            .sign(ca_key, hashes.SHA256()))
     kp, cp = f"{d}/key.pem", f"{d}/cert.pem"
-    open(kp, "wb").write(pem(key))
-    open(cp, "wb").write(crt.public_bytes(serialization.Encoding.PEM))
+    Path(kp).write_bytes(pem(key))
+    Path(cp).write_bytes(crt.public_bytes(serialization.Encoding.PEM))
     tmp = ca_out + ".tmp"
-    open(tmp, "wb").write(ca.public_bytes(serialization.Encoding.PEM))
+    Path(tmp).write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     os.chmod(tmp, 0o644)
     os.replace(tmp, ca_out)
     return cp, kp

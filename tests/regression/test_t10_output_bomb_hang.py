@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -41,5 +42,6 @@ async def test_t10_timeout_kills_process_group(tmp_path):
         # zombie reaped by init may take a moment
         await asyncio.sleep(0.1)
     # still visible: accept only if zombie
-    state = open(f"/proc/{pid}/stat").read().split()[2] if os.path.exists(f"/proc/{pid}/stat") else "Z"
+    stat = Path(f"/proc/{pid}/stat")
+    state = stat.read_text().split()[2] if stat.exists() else "Z"
     assert state == "Z"

@@ -6,8 +6,8 @@ from csb.config.loader import config_hash, load_config, parse_config
 from csb.config.schema import AliasCfg
 from csb.config.store import TomlConfigStore
 from csb.errors import ConfigError, InsecurePermissionsError
-from tests.unit.config.conftest import make_cfg
 from tests.fakes.samples import HOST_FP, HOST_KEY
+from tests.unit.config.conftest import make_cfg
 
 
 def test_roundtrip_and_mode(tmp_path, cfg):

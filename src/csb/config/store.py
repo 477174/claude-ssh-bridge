@@ -73,10 +73,10 @@ class TomlConfigStore:
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
-                raise ValueError("state not an object")
+                raise TypeError("state not an object")
         except FileNotFoundError:
             return dict(DEFAULT_STATE)
-        except (OSError, ValueError):  # unreadable => disabled + locked-down (S17)
+        except (OSError, ValueError, TypeError):  # unreadable => disabled + locked-down (S17)
             return {**DEFAULT_STATE, "unreadable": True}
         return {**DEFAULT_STATE, **raw}
 

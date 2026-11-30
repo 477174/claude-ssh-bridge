@@ -10,7 +10,7 @@ import pytest
 from csb.adapters.ssh_openssh import OpenSshExecutor
 from csb.adapters.target_installer import OpenSshTargetInstaller
 from csb.config.schema import GATE_PATH, AliasCfg, SshCfg
-from csb.errors import HostKeyMismatchError
+from csb.errors import HostKeyMismatchError, SshError
 from csb.ports import SshRequest
 from tests.fakes.samples import HOST_FP, HOST_KEY
 
@@ -99,7 +99,7 @@ async def test_install_run_probe_uninstall(sshd, tmp_path):
     auth = f'restrict,command="{GATE_PATH}" {pub}'
 
     # not yet pinned -> strict checking refuses
-    with pytest.raises(Exception):  # noqa: B017  # any executor failure is acceptable: host not pinned
+    with pytest.raises(SshError):  # host not pinned
         await ex.probe("web-1")
 
     await inst.install("web-1", GATE, auth, "mode=open\n", via_user_ssh="admin-box")

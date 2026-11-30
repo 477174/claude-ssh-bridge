@@ -32,7 +32,7 @@ def token(**q) -> str:
 
 
 def csb(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["csb", "--config", CFG, *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run(["csb", "--config", CFG, *args], capture_output=True, text=True, timeout=60, check=False)
 
 
 class Decider:
@@ -228,12 +228,13 @@ async def panic():
 
 
 async def main(names: list[str]) -> int:
-    for _ in range(60):  # wait for server socket
-        try:
-            httpx.get(URL, timeout=2)
-            break
-        except httpx.HTTPError:
-            await asyncio.sleep(1)
+    async with httpx.AsyncClient() as client:
+        for _ in range(60):  # wait for server socket
+            try:
+                await client.get(URL, timeout=2)
+                break
+            except httpx.HTTPError:
+                await asyncio.sleep(1)
     failed = 0
     for n in names:
         try:
