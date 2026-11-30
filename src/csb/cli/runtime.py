@@ -50,15 +50,41 @@ def jwks_url(cfg: Config) -> str:
     return a.jwks_url or ""
 
 
-async def jwks_status(cfg: Config) -> str:
+async def jwks_status(cfg: Config, validate: Callable[[Config], None], client: httpx.AsyncClient | None = None) -> str:
+    """"ok" only if config is non-placeholder, JWKS has >=1 key and (cloudflare_access) get-identity is Access-shaped (JSON).
+    NB: Cloudflare serves certs for ANY *.cloudflareaccess.com host (shared keys), so reachability alone proves nothing."""
+    from csb.errors import ConfigError
+    try:
+        validate(cfg)
+    except ConfigError as e:
+        return str(e)
     url = jwks_url(cfg)
     if not url:
         return "no jwks url configured"
+    own = client or httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False)
     try:
-        code = await http_status(url)
+        async with own as c:
+            r = await c.get(url)
+            if r.status_code != 200:
+                return f"{url} returned HTTP {r.status_code}"
+            try:
+                keys = r.json().get("keys")
+            except (ValueError, AttributeError):
+                keys = None
+            if not keys:
+                return f"{url} returned no signing keys"
+            if cfg.auth.provider == "cloudflare_access":
+                gi = f"https://{cfg.auth.team_domain}/cdn-cgi/access/get-identity"
+                g = await c.get(gi)
+                try:
+                    shaped = isinstance(g.json(), dict) and g.status_code in (200, 400, 401, 403)
+                except ValueError:
+                    shaped = False
+                if not shaped:
+                    return f"{gi} not Access-shaped (HTTP {g.status_code})"
     except httpx.HTTPError as e:
         return f"{url} unreachable: {type(e).__name__}"
-    return "ok" if code == 200 else f"{url} returned HTTP {code}"
+    return "ok"
 
 
 def _edit(path: Path) -> None:
@@ -85,5 +111,5 @@ def real_runtime() -> Runtime:
     return Runtime(
         store=store, build=c.build, run_op=c.run_op, control_socket_path=c.control_socket_path, serve=serve,
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
-        validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=jwks_status,
+        validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
         jwt_selftest=jwt_selftest, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
