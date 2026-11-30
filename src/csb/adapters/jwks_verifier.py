@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -162,6 +163,10 @@ def _team_host(team: str) -> str:
     return team.removeprefix("https://").rstrip("/")
 
 
+_PLACEHOLDER_RE = re.compile(r"todo|placeholder|changeme|example|<|>|xxx", re.IGNORECASE)
+_TEAM_RE = re.compile(r"^[a-z0-9-]+\.cloudflareaccess\.com$")
+
+
 def validate_config(cfg: AuthCfg) -> None:
     """Provider-specific required fields (hook for `csb config validate`)."""
     if cfg.provider == "cloudflare_access":
@@ -169,6 +174,10 @@ def validate_config(cfg: AuthCfg) -> None:
             raise ConfigError("auth.team_domain required for cloudflare_access")
         if "/" in _team_host(cfg.team_domain):
             raise ConfigError("auth.team_domain must be a bare host")
+        if _PLACEHOLDER_RE.search(cfg.team_domain) or not _TEAM_RE.match(_team_host(cfg.team_domain)):
+            raise ConfigError("auth.team_domain must be <team>.cloudflareaccess.com (placeholder/unset not allowed)")
+        if not cfg.audience.strip() or _PLACEHOLDER_RE.search(cfg.audience):
+            raise ConfigError("auth.audience is empty or a placeholder")
     else:
         if not cfg.issuer or not cfg.jwks_url:
             raise ConfigError("auth.issuer and auth.jwks_url required for oidc_jwt")

@@ -35,8 +35,8 @@ async def test_confirmed_create_fake_only(kind):
 
 
 def test_argv_shapes():
-    assert create_argv("csb", "linux-x") == ["sudo", "-n", "useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", "csb"]
-    assert create_argv("csb", "darwin")[:4] == ["sudo", "-n", "sysadminctl", "-addUser"]
+    assert create_argv("csb", "linux-x", uid=1000) == ["sudo", "-n", "useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", "csb"]
+    assert create_argv("csb", "darwin", uid=1000)[:4] == ["sudo", "-n", "sysadminctl", "-addUser"]
     for bad in ("Bad Name", "-x", "a;b", ""):
         with pytest.raises(CsbError):
             create_argv(bad, "linux")

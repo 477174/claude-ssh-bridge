@@ -2,6 +2,7 @@
 explicit confirmation (`confirm(plan)`); privileges via `sudo -n` (never prompts)."""
 from __future__ import annotations
 
+import os
 import pwd
 import re
 import sys
@@ -15,13 +16,15 @@ _TIMEOUT_S = 60
 _MAX_OUT = 65536
 
 
-def create_argv(name: str, platform: str = sys.platform) -> list[str]:
+def create_argv(name: str, platform: str = sys.platform, uid: int | None = None) -> list[str]:
+    """Root (uid 0) runs the tool directly; otherwise `sudo -n`."""
+    pre = [] if (os.geteuid() if uid is None else uid) == 0 else ["sudo", "-n"]
     if not _NAME_RE.match(name):
         raise CsbError(f"invalid service user name {name!r}")
     if platform.startswith("linux"):
-        return ["sudo", "-n", "useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", name]
+        return [*pre, "useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", name]
     if platform == "darwin":
-        return ["sudo", "-n", "sysadminctl", "-addUser", name, "-shell", "/usr/bin/false", "-home", "/var/empty"]
+        return [*pre, "sysadminctl", "-addUser", name, "-shell", "/usr/bin/false", "-home", "/var/empty"]
     raise CsbError(f"creating a service user is not supported on {platform}")
 
 
