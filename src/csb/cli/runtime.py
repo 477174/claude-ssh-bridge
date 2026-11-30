@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,10 @@ class Runtime:
     ssh_resolver: Callable[[str], SshConfigResolver]  # (ssh_bin) -> `ssh -G` resolver
     service_users: Callable[[Confirm], ServiceUserManager]  # (confirm(plan)) -> manager
     edit: Callable[[Path], None]
+    # builtin OAuth seam (docs/OAUTH-RUNTIME-API.md); defaults keep non-builtin callers/fakes valid
+    oauth_service: Callable[[Any], Any] = field(default=lambda app: app.oauth)  # (app) -> OAuthService (direct, in-process)
+    oauth_doctor: Callable[[Any], Any] = field(default=lambda app: None)  # (app) -> doctor.OAuthProbe | None
+    service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
 
 
 async def http_status(url: str) -> int:
@@ -54,6 +58,8 @@ async def jwks_status(cfg: Config, validate: Callable[[Config], None], client: h
     """"ok" only if config is non-placeholder, JWKS has >=1 key and (cloudflare_access) get-identity is Access-shaped (JSON).
     NB: Cloudflare serves certs for ANY *.cloudflareaccess.com host (shared keys), so reachability alone proves nothing."""
     from csb.errors import ConfigError
+    if cfg.auth.provider == "builtin":
+        return "ok"  # no JWKS: opaque tokens checked against the OAuth store (doctor runs auth.builtin.* instead)
     try:
         validate(cfg)
     except ConfigError as e:
@@ -87,6 +93,12 @@ async def jwks_status(cfg: Config, validate: Callable[[Config], None], client: h
     return "ok"
 
 
+def _selftest(inner: Callable[[Config], Awaitable[str]]) -> Callable[[Config], Awaitable[str]]:
+    async def run(cfg: Config) -> str:
+        return "n/a (builtin: opaque tokens)" if cfg.auth.provider == "builtin" else await inner(cfg)
+    return run
+
+
 def _edit(path: Path) -> None:
     import click
     click.edit(filename=str(path))
@@ -112,4 +124,5 @@ def real_runtime() -> Runtime:
         store=store, build=c.build, run_op=c.run_op, control_socket_path=c.control_socket_path, serve=serve,
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
         validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
-        jwt_selftest=jwt_selftest, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+        jwt_selftest=_selftest(jwt_selftest), oauth_service=lambda app: c.oauth_of(app), oauth_doctor=c.oauth_doctor_probe,
+        service_owner=c.service_owner, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)

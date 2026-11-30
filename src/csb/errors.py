@@ -26,6 +26,10 @@ class ApprovalExpiredError(CsbError): code = "approval_expired"; exit_code = 15
 class ApprovalReplayError(CsbError): code = "approval_replay"; exit_code = 15
 class ApprovalNotFoundError(CsbError): code = "approval_not_found"; exit_code = 15
 class EgressMismatchError(CsbError): code = "egress_mismatch"; exit_code = 24  # current egress IP not in alias.egress_cidrs; serving refused
+class ClientRegistrationError(CsbError): code = "client_registration_rejected"; exit_code = 16  # DCR/CIMD refused (redirect_uri not allowlisted, cap, rate)
+class LoginLockedError(CsbError): code = "login_locked"; exit_code = 17  # details: retry_after_s
+class ConsentNotFoundError(CsbError): code = "consent_not_found"; exit_code = 18
+class SessionNotFoundError(CsbError): code = "session_not_found"; exit_code = 19
 class SshError(CsbError): code = "ssh_error"; exit_code = 20
 class SshTimeoutError(SshError): code = "ssh_timeout"; exit_code = 21
 class HostKeyMismatchError(SshError): code = "host_key_mismatch"; exit_code = 22
@@ -33,6 +37,8 @@ class OutputTooLargeError(SshError): code = "output_too_large"; exit_code = 23
 class TunnelError(CsbError): code = "tunnel_error"; exit_code = 30
 class CloudflareApiError(CsbError): code = "cloudflare_api_error"; exit_code = 31
 class TargetInstallError(CsbError): code = "target_install_error"; exit_code = 40
+class TotpNotEnrolledError(ConfigError): code = "totp_not_enrolled"; exit_code = 2
+class OAuthStoreError(CsbError): code = "oauth_store_error"; exit_code = 51  # corrupt/unwritable oauth.db => builtin auth fails closed
 class AuditTamperedError(CsbError): code = "audit_tampered"; exit_code = 50
 class DoctorFailedError(CsbError): code = "doctor_failed"; exit_code = 60
 class UserAbortError(CsbError): code = "user_abort"; exit_code = 130

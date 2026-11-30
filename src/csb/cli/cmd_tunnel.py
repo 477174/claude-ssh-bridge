@@ -54,13 +54,20 @@ def setup(ctx: typer.Context, tunnel_name: Annotated[str | None, typer.Option("-
         name = tunnel_name or cfg.tunnel.name
         if not name:
             raise ConfigError("tunnel name required (--tunnel-name or tunnel.name)")
+        if cfg.auth.provider == "builtin":  # no Cloudflare Access / API token: only route + verify the tunnel with cloudflared
+            result: dict[str, Any] = {"provider": "cloudflare", "api": False, "dry_run": not apply, "hostname": host, "tunnel": name}
+            if apply:
+                st.store.save(_persist(cfg, name, host, ""))
+                st.run(st.app().tunnel_admin.setup())
+            st.out(result, ("applied" if apply else "dry-run (no changes made); re-run with --apply") + f": {host} via tunnel {name} (builtin auth: no Access provisioning)")
+            return
         token_path = str(api_token_file) if api_token_file else cfg.tunnel.api_token_file
         if no_api or not token_path:
             st.out({"provider": "cloudflare", "api": False, "steps": DASHBOARD_STEPS}, DASHBOARD_STEPS.replace("<hostname>", host))
             return
         token = read_token(token_path)
         api = st.rt.cf_api(token, cfg.tunnel.account_id, not apply)
-        result: dict[str, Any] = {"dry_run": not apply, "hostname": host, "tunnel": name}
+        result = {"dry_run": not apply, "hostname": host, "tunnel": name}
 
         async def provision() -> None:
             result["audience"] = await api.ensure_access_app(host, list(cfg.auth.allowed_emails), True)

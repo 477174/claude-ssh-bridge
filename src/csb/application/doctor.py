@@ -1,10 +1,12 @@
 """Doctor: read-only health checks. Pure evaluation over injected probes + ports (no adapters, no writes)."""
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from csb.config.schema import AliasCfg, Config
 from csb.domain.egress import egress_allowed
@@ -23,6 +25,16 @@ class Check:
 
     def as_dict(self) -> dict[str, str]:
         return {"name": self.name, "status": self.status, "detail": self.detail}
+
+
+@dataclass
+class OAuthProbe:
+    """builtin-OAuth read-only probes built by composition (problem lists; empty = ok)."""
+    totp_problems: Callable[[], list[str]]  # enrolled+confirmed, 0600, owner
+    store_problems: Callable[[], list[str]]  # oauth.db perms/owner
+    metadata_problems: Callable[[], Awaitable[list[str]]]  # in-process ASGI GET PRM/AS metadata + 401 challenge
+    lockout_problems: Callable[[], Awaitable[list[str]]] | None = None  # WARN: active lockout
+    stale_session_problems: Callable[[], Awaitable[list[str]]] | None = None  # WARN: sessions older than 80% of session_max_age_days
 
 
 @dataclass
@@ -47,6 +59,7 @@ class DoctorEnv:
     public_url: str
     running_as_root: bool = False
     prod: bool = False
+    oauth: OAuthProbe | None = None  # set for auth.provider=builtin
 
 
 async def _safe(name: str, fn: Callable[[], Awaitable[Check]]) -> Check:
@@ -73,6 +86,51 @@ async def _egress(env: DoctorEnv, name: str, a: AliasCfg) -> Check:
     if egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
         return Check(f"egress.{name}", "PASS", f"{ip} within from=")
     return Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}")
+
+
+_PLACEHOLDER = re.compile(r"todo|placeholder|changeme|<|>|xxx", re.IGNORECASE)
+MAX_CLIENTS_WARN = 20
+
+
+async def _builtin_checks(env: DoctorEnv) -> list[Check]:
+    """auth.provider=builtin: Access fields (audience/team_domain/allowed_emails) are NOT checked (not required)."""
+    cfg = env.cfg
+    b, host, pr = cfg.auth.builtin, cfg.tunnel.hostname, env.oauth
+    out = [Check("auth.builtin.fields", "PASS", "provider=builtin: audience/team_domain/allowed_emails not required")]
+    u = urlsplit(f"https://{host}")
+    bad_host = not host or _PLACEHOLDER.search(host) or u.netloc != host or u.path or u.username is not None
+    out.append(Check("auth.builtin.issuer", "FAIL", f"tunnel.hostname {host!r} is not a bare public hostname") if bad_host
+               else Check("auth.builtin.issuer", "PASS", f"issuer https://{host}"))
+    uris = b.allowed_redirect_uris
+    if not uris and not b.allow_loopback_redirects:
+        out.append(Check("auth.builtin.redirects", "FAIL", "allowed_redirect_uris is empty"))
+    elif any(not r.startswith("https://") for r in uris):
+        out.append(Check("auth.builtin.redirects", "FAIL", "non-https redirect URI in allowed_redirect_uris"))
+    else:
+        out.append(Check("auth.builtin.redirects", "PASS", f"{len(uris)} allowed redirect URI(s)"))
+    if b.allow_loopback_redirects:
+        out.append(Check("auth.builtin.loopback", "WARN", "allow_loopback_redirects enabled (testing only)"))
+    if b.max_clients > MAX_CLIENTS_WARN:
+        out.append(Check("auth.builtin.max_clients", "WARN", f"max_clients {b.max_clients} > {MAX_CLIENTS_WARN}"))
+    if pr is None:
+        out.append(Check("auth.builtin.probe", "FAIL", "no builtin OAuth probe available"))
+        return out
+
+    def probe(name: str, ok: str, fn: Callable[[], Awaitable[list[str]]], level: Status = "FAIL") -> Awaitable[Check]:
+        async def run() -> Check:
+            return _lines(name, await fn(), ok, level)
+        return _safe(name, run)
+
+    async def sync(f: Callable[[], list[str]]) -> list[str]:
+        return f()
+    out.append(await probe("auth.builtin.totp", "TOTP enrolled, confirmed, 0600, owner ok", partial(sync, pr.totp_problems)))
+    out.append(await probe("auth.builtin.store", "oauth store perms ok", partial(sync, pr.store_problems)))
+    out.append(await probe("auth.builtin.metadata", "OAuth metadata + 401 challenge served locally", pr.metadata_problems))
+    if pr.lockout_problems is not None:
+        out.append(await probe("auth.builtin.lockout", "no active lockout", pr.lockout_problems, "WARN"))
+    if pr.stale_session_problems is not None:
+        out.append(await probe("auth.builtin.sessions", "no sessions near max age", pr.stale_session_problems, "WARN"))
+    return out
 
 
 async def run_doctor(env: DoctorEnv) -> list[Check]:
@@ -129,8 +187,12 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
     async def selftest() -> Check:
         return Check("auth.jwt_selftest", "PASS", await env.jwt_selftest())
 
-    add(await _safe("auth.jwks", jwks))
-    add(await _safe("auth.jwt_selftest", selftest))
+    if cfg.auth.provider == "builtin":
+        for c in await _builtin_checks(env):
+            add(c)
+    else:
+        add(await _safe("auth.jwks", jwks))
+        add(await _safe("auth.jwt_selftest", selftest))
 
     async def audit() -> Check:
         r = await env.audit.verify()

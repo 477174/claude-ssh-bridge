@@ -7,7 +7,7 @@ from typing import Any
 
 from csb.errors import BridgeDisabledError, CsbError, PanicLockedError
 from csb.events import BridgeDisabled, BridgeEnabled
-from csb.ports import Clock, ConfigStore, EventBus, TunnelController
+from csb.ports import Clock, ConfigStore, EventBus, OAuthService, TunnelController
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,9 +49,11 @@ class SetBridgeState:
     """Write state first, then act on the tunnel, then publish (events follow persisted state)."""
 
     def __init__(self, *, store: ConfigStore, clock: Clock, bus: EventBus, tunnel: TunnelController,
-                 hostname: str, cancel_pending: Callable[[str], Awaitable[None]]) -> None:
+                 hostname: str, cancel_pending: Callable[[str], Awaitable[None]],
+                 oauth: OAuthService | None = None, revoke_grants_on_off: bool = False) -> None:
         self._store, self._clock, self._bus = store, clock, bus
         self._tunnel, self._hostname, self._cancel = tunnel, hostname, cancel_pending
+        self._oauth, self._revoke_on_off = oauth, revoke_grants_on_off
 
     def _write(self, **changes: Any) -> None:
         s = {k: v for k, v in self._store.read_state().items() if k != "unreadable"}
@@ -76,10 +78,15 @@ class SetBridgeState:
         self._write(enabled=False)
         await self._cancel("bridge disabled")
         err: CsbError | None = None
+        if self._oauth is not None and self._revoke_on_off:
+            try:
+                await self._oauth.revoke_all("off", actor=actor)
+            except Exception as e:  # noqa: BLE001
+                err = CsbError(f"OAuth sessions not revoked on off: {e}")
         try:
             await self._tunnel.disable_ingress(self._hostname)
         except CsbError as e:
-            err = e
+            err = err or e
         await self._bus.publish(BridgeDisabled(at=self._clock.now(), actor=actor))
         if err:
             raise err

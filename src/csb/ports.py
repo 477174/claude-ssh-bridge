@@ -263,3 +263,270 @@ class ServiceUserManager(Protocol):
     def exists(self, name: str) -> bool: ...
     def plan_create(self, name: str) -> str: ...  # side-effect-free text of what create() would run
     async def create(self, name: str) -> None: ...
+
+
+# ================= Amendment 3: builtin OAuth authorization server =================
+# Value types are persisted by OAuthStore. Secrets (codes, tokens, consent codes) cross these types ONLY as sha256 hex digests ("*_hash").
+ClientKind = Literal["dcr", "cimd"]
+TokenKind = Literal["access", "refresh"]
+TokenStatus = Literal["active", "used", "revoked"]
+ConsentState = Literal["not_required", "pending", "approved", "denied"]
+RevokeReason = Literal["cli", "reuse", "panic", "off", "totp_reset", "expired", "client_deleted"]
+
+
+@dataclass(frozen=True, slots=True)
+class OAuthClient:
+    client_id: str  # dcr: random; cimd: the https metadata URL
+    client_name: str
+    redirect_uris: tuple[str, ...]  # each already allowlisted
+    kind: ClientKind
+    registered_at: datetime
+    last_used_at: datetime | None = None
+    consented: bool = False  # a grant of this client was approved via CLI (consent_scope="client")
+
+
+@dataclass(frozen=True, slots=True)
+class AuthTxn:
+    """A pending /authorize request awaiting the owner's TOTP (+ optional CLI consent). Server-side; the browser only holds `txn_id` + `csrf`."""
+    txn_id: str  # >=256-bit random, URL-safe; the only handle in the login URL
+    csrf: str  # >=128-bit random, hidden form field, constant-time compared
+    client_id: str
+    redirect_uri: str
+    redirect_uri_provided_explicitly: bool
+    code_challenge: str  # PKCE S256 only
+    scopes: tuple[str, ...]
+    state: str | None
+    resource: str  # canonical resource URL (audience)
+    created_at: datetime
+    expires_at: datetime
+    consent: ConsentState
+    consent_code: str | None  # short display code ("K7QM-2XPD"), plaintext by Amendment 5: ttl=txn ttl, set None when consent is approved; never logged/audited/notified; None when not_required
+    totp_ok: bool = False  # TOTP accepted, waiting for CLI consent
+
+
+@dataclass(frozen=True, slots=True)
+class AuthCode:
+    code_hash: str
+    grant_id: str
+    client_id: str
+    redirect_uri: str
+    redirect_uri_provided_explicitly: bool
+    code_challenge: str
+    scopes: tuple[str, ...]
+    resource: str
+    expires_at: datetime  # created + auth_code_ttl_s
+    used: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class CodeTake:
+    """Result of the atomic single-use consume. code=None => unknown. reused=True => it was already consumed (caller revokes the grant)."""
+    code: AuthCode | None
+    reused: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Grant:
+    """Session family: one authorization of one client by the owner. Refresh rotation stays inside the family."""
+    grant_id: str
+    client_id: str
+    subject: str  # always "owner"
+    scopes: tuple[str, ...]
+    resource: str
+    created_at: datetime
+    expires_at: datetime  # created + session_max_age_days (absolute)
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+    revoke_reason: RevokeReason | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TokenRecord:
+    token_hash: str  # sha256 hex of the opaque token
+    kind: TokenKind
+    grant_id: str
+    expires_at: datetime
+    status: TokenStatus = "active"
+    used_at: datetime | None = None  # refresh: rotated at
+
+
+RotateOutcome = Literal["ok", "unknown", "expired", "revoked", "reuse", "reuse_in_grace"]
+
+
+@dataclass(frozen=True, slots=True)
+class RotateResult:
+    outcome: RotateOutcome  # "reuse" => store already revoked the whole grant; "reuse_in_grace" => rejected, nothing revoked
+    grant: Grant | None
+
+
+@dataclass(frozen=True, slots=True)
+class AccessLookup:
+    token: TokenRecord
+    grant: Grant
+
+
+@dataclass(frozen=True, slots=True)
+class LockoutState:
+    key: str  # "global" | "client:<client_id>"
+    failures: tuple[datetime, ...] = ()  # failure timestamps inside the window
+    level: int = 0  # consecutive lockouts
+    locked_until: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionView:
+    """What `csb sessions` lists (no secrets)."""
+    grant: Grant
+    client_name: str
+    client_kind: ClientKind
+
+
+@dataclass(frozen=True, slots=True)
+class TotpEnrolment:
+    """Returned ONCE by enrol/reset. Never persisted, never logged."""
+    secret_b32: str
+    otpauth_uri: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClientMetadataDoc:
+    client_id: str
+    client_name: str
+    redirect_uris: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ClientRegistrationRequest:
+    client_name: str
+    redirect_uris: tuple[str, ...]
+    token_endpoint_auth_method: str  # as requested; the server ALWAYS registers a public client (auth method "none", PKCE mandatory)
+    grant_types: tuple[str, ...]
+    scope: str | None
+
+
+LoginStatus = Literal["redirect", "wait_consent", "invalid_code", "locked", "expired", "bad_csrf", "denied"]
+
+
+@dataclass(frozen=True, slots=True)
+class LoginResult:
+    status: LoginStatus
+    redirect_url: str | None = None  # status=redirect: redirect_uri?code=..&state=..&iss=..
+    retry_after_s: int | None = None  # status=locked
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedTokens:
+    access_token: str  # plaintext, returned to the client once
+    refresh_token: str
+    expires_in: int
+    scope: str
+
+
+@runtime_checkable
+class OAuthStore(Protocol):
+    """Persistence for the builtin authorization server. Adapters: sqlite (real, 0600, WAL, cross-process safe), in-memory fake.
+    Compound operations marked ATOMIC MUST be a single transaction (fake and real share one contract suite). All hashes are sha256 hex.
+    Unreadable/corrupt store => raise OAuthStoreError (callers fail closed)."""
+    # clients
+    async def put_client(self, client: OAuthClient) -> None: ...
+    async def get_client(self, client_id: str) -> OAuthClient | None: ...
+    async def list_clients(self) -> Sequence[OAuthClient]: ...
+    async def delete_client(self, client_id: str) -> bool: ...  # does NOT revoke grants (use case revokes first)
+    async def record_registration(self, at: datetime, window_s: int) -> int: ...  # ATOMIC append + returns count in window (DCR rate limit)
+    # login transactions
+    async def put_txn(self, txn: AuthTxn) -> None: ...
+    async def get_txn(self, txn_id: str, now: datetime) -> AuthTxn | None: ...  # None if absent or expired
+    async def update_txn(self, txn: AuthTxn) -> None: ...
+    async def delete_txn(self, txn_id: str) -> None: ...
+    async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]: ...  # consent == "pending", not expired
+    # codes
+    async def put_code(self, code: AuthCode) -> None: ...
+    async def take_code(self, code_hash: str, now: datetime) -> CodeTake: ...  # ATOMIC single-use; expired => code=None
+    async def peek_code(self, code_hash: str, now: datetime) -> AuthCode | None: ...  # read-only, never consumes; None if unknown/used/expired
+    # grants & tokens
+    async def put_grant(self, grant: Grant) -> None: ...
+    async def get_grant(self, grant_id: str) -> Grant | None: ...
+    async def list_grants(self, *, active_only: bool, now: datetime) -> Sequence[Grant]: ...
+    async def put_token(self, token: TokenRecord) -> None: ...
+    async def lookup_access(self, token_hash: str, now: datetime) -> AccessLookup | None:
+        """None unless token is access/active/unexpired AND grant not revoked/expired. Also touches grant.last_used_at."""
+        ...
+    async def rotate_refresh(self, presented_hash: str, new_access: TokenRecord, new_refresh: TokenRecord,
+                             now: datetime, grace_s: int) -> RotateResult:
+        """ATOMIC. active+valid => mark presented `used`, insert both new tokens, outcome ok. Already `used` => outcome reuse (grant + ALL its
+        tokens revoked, reason "reuse") unless used_at within grace_s => reuse_in_grace. Decision logic = domain.token_lifecycle.refresh_decision."""
+        ...
+    async def revoke_grant(self, grant_id: str, reason: RevokeReason, now: datetime) -> bool: ...  # grant + all tokens
+    async def revoke_client(self, client_id: str, reason: RevokeReason, now: datetime) -> int: ...  # returns #grants revoked
+    async def revoke_all(self, reason: RevokeReason, now: datetime) -> int: ...
+    # throttling / replay
+    async def get_lockout(self, key: str) -> LockoutState: ...
+    async def put_lockout(self, state: LockoutState) -> None: ...
+    async def clear_lockouts(self) -> None: ...
+    async def claim_totp_step(self, step: int) -> bool: ...  # ATOMIC compare-and-set: True iff step > last claimed step (replay protection)
+    async def gc(self, now: datetime, client_idle_days: int) -> int: ...  # expired txns/codes/tokens/grants, idle DCR clients
+
+
+@runtime_checkable
+class TotpVerifier(Protocol):
+    """RFC 6238 (HMAC-SHA1, 30 s, 6 digits). Owns the secret file (0600, service-user owned). Pure/sync; replay state lives in OAuthStore.claim_totp_step."""
+    def enrolled(self) -> bool: ...
+    def confirmed(self) -> bool: ...  # first code verified after enrol; until then `show_enrolment` works
+    def enrol(self, *, label: str, account: str) -> TotpEnrolment:
+        """Generate a fresh 160-bit secret, persist atomically 0600 (unconfirmed) together with `label`/`account` (stored in the secret file). Replaces any existing secret."""
+        ...
+    def show_enrolment(self) -> TotpEnrolment:
+        """Only while unconfirmed; afterwards raises ConfigError (use reset). Raises TotpNotEnrolledError if none. Rebuilds the otpauth URI from the label/account stored at enrol() time (no parameters)."""
+        ...
+    def mark_confirmed(self) -> None: ...
+    def match(self, code: str, at: datetime, window: int) -> int | None:
+        """Constant-time. Returns the matched time step (unix//30) or None. `code` must be exactly 6 ASCII digits (else None). Raises TotpNotEnrolledError."""
+        ...
+
+
+@runtime_checkable
+class ClientMetadataFetcher(Protocol):
+    """CIMD fetch. Adapter: https GET, no redirects, 5 s timeout, <=5 KB, application/json, response client_id MUST equal the URL.
+    Only ever called for URLs in auth.builtin.allowed_client_metadata_urls (no SSRF). Failure => ClientRegistrationError."""
+    async def fetch(self, url: str) -> ClientMetadataDoc: ...
+
+
+@runtime_checkable
+class OAuthService(Protocol):
+    """Application facade (use cases register_client/begin_authorization/login/consent/exchange/refresh/verify/revoke/...). Consumed by the
+    SDK-provider adapter, the login-page adapter, the builtin AccessVerifier, control ops and the CLI. Publishes events (events.py).
+    Errors: ClientRegistrationError, LoginLockedError, ConsentNotFoundError, SessionNotFoundError, TotpNotEnrolledError, OAuthStoreError, AccessDeniedError."""
+    def canonical_resource(self) -> str: ...  # https://<tunnel.hostname><server.path>
+    def issuer(self) -> str: ...  # https://<tunnel.hostname>
+    # clients
+    async def register_client(self, req: ClientRegistrationRequest) -> OAuthClient: ...  # DCR (always a public client): allowlist, cap, rate; publishes OAuthClientRegistered
+    async def resolve_client(self, client_id: str) -> OAuthClient | None: ...  # stored client, or CIMD (allowlisted URL only; registers+publishes on first sight)
+    # authorize
+    async def begin_authorization(self, *, client: OAuthClient, redirect_uri: str, explicit: bool, code_challenge: str,
+                                  scopes: Sequence[str], state: str | None, resource: str | None) -> AuthTxn:
+        """Validates redirect_uri allowlist + resource == canonical_resource (absent => canonical). Raises ClientRegistrationError on violation."""
+        ...
+    async def get_login(self, txn_id: str) -> AuthTxn | None: ...  # for rendering (None => expired/unknown)
+    async def submit_login(self, *, txn_id: str, csrf: str, code: str, remote_addr: str | None) -> LoginResult:
+        """Order: txn exists -> csrf (const-time) -> lockout check (global + client) -> TOTP match -> claim_totp_step (replay) -> consent gate -> mint AuthCode.
+        Failures record lockout + publish LoginFailed/LoginLockedOut. Never reveals which check failed beyond LoginStatus."""
+        ...
+    async def poll_login(self, txn_id: str, csrf: str) -> LoginResult: ...  # wait page refresh: redirect once consent approved
+    async def approve_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # `csb consent <code>`; case-insensitive, ignores '-'; ConsentNotFoundError
+    async def deny_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # Amendment 6: `csb consent --deny`; clears the code, consent="denied"; ConsentNotFoundError
+    async def pending_consents(self) -> Sequence[AuthTxn]: ...
+    async def gc(self) -> int: ...  # expired txns/codes/tokens/grants, idle DCR clients
+    # token endpoint
+    async def load_code(self, client_id: str, code: str) -> AuthCode | None: ...  # read-only peek (SDK flow = load, PKCE check, then exchange); only exchange_code consumes
+    async def exchange_code(self, client_id: str, code: str) -> IssuedTokens: ...  # take_code; reuse => revoke grant + TokenReuseDetected + invalid_grant
+    async def refresh(self, client_id: str, refresh_token: str, scopes: Sequence[str]) -> IssuedTokens: ...  # rotation + reuse detection
+    async def revoke_token(self, token: str) -> None: ...  # RFC 7009; unknown => no-op
+    # resource server
+    async def verify_access(self, token: str) -> AccessClaims: ...  # store lookup EVERY request; audience==canonical_resource; InvalidTokenError otherwise
+    # admin (CLI via control socket, or direct store when server down)
+    async def list_sessions(self) -> Sequence[SessionView]: ...
+    async def revoke(self, target: str, *, actor: str) -> int: ...  # "all" | client_id | grant_id | unique prefix; SessionNotFoundError; publishes SessionRevoked
+    async def revoke_all(self, reason: RevokeReason, *, actor: str) -> int: ...  # panic / off / totp_reset
+    async def totp_enrol(self, *, reset: bool, actor: str) -> TotpEnrolment: ...  # reset=True => also revoke_all("totp_reset") + clear lockouts
+    async def totp_confirm(self, code: str) -> bool: ...
+    async def unlock(self) -> None: ...  # clear lockouts (`csb auth unlock`)

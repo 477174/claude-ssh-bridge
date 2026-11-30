@@ -26,7 +26,7 @@ def write_cfg(tmp_path, **over):
 
 def test_registries_use_documented_keys():
     assert set(c.TUNNEL_PROVIDERS) == {"cloudflare", "none"}
-    assert set(c.AUTH_PROVIDERS) == {"cloudflare_access", "oidc_jwt"}
+    assert set(c.AUTH_PROVIDERS) == {"cloudflare_access", "oidc_jwt", "builtin"}
     assert set(c.APPROVAL_CHANNELS) == {"elicitation", "cli"}
     assert set(c.NOTIFIERS) == {"ntfy", "telegram", "webhook"}
     assert set(c.SUPERVISORS) == {"systemd_user", "launchd", "foreground"}

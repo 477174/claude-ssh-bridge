@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from csb.errors import CsbError
 from csb.events import PanicTriggered
-from csb.ports import Clock, ConfigStore, EventBus, TunnelController
+from csb.ports import Clock, ConfigStore, EventBus, OAuthService, TunnelController
 
 log = logging.getLogger("csb.panic")
 
@@ -23,9 +23,10 @@ class PanicReport:
 class Panic:
     def __init__(self, *, store: ConfigStore, clock: Clock, bus: EventBus, tunnel: TunnelController, hostname: str,
                  cancel_pending: Callable[[str], Awaitable[None]], revoke_key: Callable[[], None],
-                 aliases: Iterable[str]) -> None:
+                 aliases: Iterable[str], oauth: OAuthService | None = None) -> None:
         self._store, self._clock, self._bus, self._tunnel, self._hostname = store, clock, bus, tunnel, hostname
         self._cancel, self._revoke, self._aliases = cancel_pending, revoke_key, tuple(aliases)
+        self._oauth = oauth
 
     async def trigger(self, *, actor: str = "cli") -> PanicReport:
         s = {k: v for k, v in self._store.read_state().items() if k != "unreadable"}
@@ -37,6 +38,11 @@ class Panic:
             await self._cancel("panic")
         except Exception as e:  # noqa: BLE001
             warnings.append(f"cancel pending approvals: {e}")
+        if self._oauth is not None:
+            try:
+                await self._oauth.revoke_all("panic", actor=actor)
+            except Exception as e:  # noqa: BLE001
+                warnings.append(f"OAuth sessions not revoked (run `csb revoke all`): {e}")
         try:
             await self._tunnel.disable_ingress(self._hostname)
         except CsbError as e:

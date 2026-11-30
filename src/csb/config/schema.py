@@ -11,6 +11,17 @@ DEFAULT_PORT = 8765
 DEFAULT_SERVICE_USER = "csb"
 MCP_PATH = "/mcp"
 CLAUDE_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
+CLAUDE_CLIENT_METADATA_URL = "https://claude.ai/oauth/mcp-oauth-client-metadata"  # Claude's published OAuth client identity (Client ID Metadata Document)
+OAUTH_SCOPE = "csb"  # the single scope of the builtin authorization server
+OAUTH_AUTHORIZE_PATH = "/authorize"
+OAUTH_TOKEN_PATH = "/token"
+OAUTH_REGISTER_PATH = "/register"
+OAUTH_REVOKE_PATH = "/revoke"
+OAUTH_LOGIN_PATH = "/login"  # csb-served HTML login page (TOTP)
+OAUTH_AS_METADATA_PATH = "/.well-known/oauth-authorization-server"
+OAUTH_PRM_PATH = "/.well-known/oauth-protected-resource"  # + MCP_PATH (RFC 9728 §3.1)
+TOTP_DIGITS = 6
+TOTP_PERIOD_S = 30
 GATE_PATH = "/usr/local/sbin/csb-gate"
 GATE_CONF_PATH = "/etc/csb/gate.conf"  # fail-closed: gate refuses when absent
 GATE_WIRE_VERSION = "v1"  # remote command: `csb-gate v1 <hex(arg)>...`; ping = `csb-gate v1`
@@ -43,11 +54,67 @@ class BridgeCfg(_M):
         return v
 
 
+class LockoutCfg(_M):
+    """Exponential login lockout (TOTP brute-force protection). Persisted; survives restarts."""
+    client_max_failures: int = Field(5, ge=1, le=20)  # failed TOTP entries per client_id within window_s => lock that client
+    global_max_failures: int = Field(10, ge=1, le=100)  # failed TOTP entries from ANY client within window_s => lock all logins
+    window_s: int = Field(600, ge=60, le=86400)
+    base_s: int = Field(60, ge=10, le=3600)  # first lock duration; doubles per consecutive lockout
+    max_s: int = Field(86400, ge=60, le=604800)  # cap
+
+
+class BuiltinAuthCfg(_M):
+    """[auth.builtin]: csb is its own OAuth 2.1 authorization server (TOTP login). Issuer/resource derive from tunnel.hostname (https only)."""
+    # --- clients ---
+    allowed_redirect_uris: tuple[str, ...] = (CLAUDE_REDIRECT_URI,)  # exact match only; DCR + CIMD redirect_uris must all be in this list
+    allow_loopback_redirects: bool = False  # also accept http://127.0.0.1:<any>/..., http://localhost:<any>/... (testing only; doctor WARN)
+    allowed_client_metadata_urls: tuple[str, ...] = (CLAUDE_CLIENT_METADATA_URL,)  # CIMD: only these https client_id URLs are ever fetched; () disables CIMD
+    allow_dcr: bool = True  # RFC 7591 /register
+    max_clients: int = Field(10, ge=1, le=100)  # cap on registered (DCR) clients
+    dcr_per_hour: int = Field(20, ge=1, le=1000)  # global /register rate limit
+    client_idle_gc_days: int = Field(30, ge=1, le=365)  # DCR clients without grants/use are deleted
+    # --- consent ---
+    require_cli_consent_for_new_client: bool = True  # login page shows a code; owner must run `csb consent <code>` on the host
+    consent_scope: Literal["grant", "client"] = "grant"  # "grant": every new grant (re-login after expiry too); "client": only the first grant of a client_id
+    # --- tokens ---
+    access_token_ttl_s: int = Field(3600, ge=60, le=86400)
+    session_max_age_days: int = Field(30, ge=1, le=365)  # absolute grant lifetime; afterwards TOTP (+consent) again
+    refresh_reuse_grace_s: int = Field(10, ge=0, le=60)  # >0 tolerates a retried refresh of the just-rotated token (returns 400 invalid_grant, no family revoke)
+    auth_code_ttl_s: int = Field(60, ge=10, le=120)
+    login_ttl_s: int = Field(300, ge=60, le=900)  # lifetime of a pending authorization (login page)
+    max_active_grants: int = Field(5, ge=1, le=50)
+    revoke_grants_on_off: bool = False  # `csb off` also revokes every grant (panic ALWAYS revokes all)
+    # --- TOTP ---
+    totp_secret_file: str = "~/.local/state/csb/totp.secret"  # 0600, service-user owned; never logged
+    totp_label: str = "csb"  # issuer label in the otpauth:// URI (account = tunnel.hostname)
+    totp_window: int = Field(1, ge=0, le=1)  # accepted +/- time steps
+    lockout: LockoutCfg = LockoutCfg()
+    # --- storage ---
+    store_path: str = "~/.local/state/csb/oauth.db"  # sqlite, 0600
+
+    @field_validator("allowed_redirect_uris", "allowed_client_metadata_urls")
+    @classmethod
+    def _no_wildcards(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        for u in v:
+            if "*" in u or "#" in u:
+                raise ValueError("no wildcards/fragments: exact URIs only")
+        return v
+
+    @field_validator("allowed_client_metadata_urls")
+    @classmethod
+    def _cimd_https_path(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        for u in v:
+            if not u.startswith("https://") or u.count("/") < 3:
+                raise ValueError("client metadata URLs must be https with a path component")
+        return v
+
+
 class AuthCfg(_M):
     """Identity provider for the MCP endpoint. provider selects the AccessVerifier adapter."""
-    provider: Literal["cloudflare_access", "oidc_jwt"] = "cloudflare_access"
-    allowed_emails: tuple[str, ...] = Field(min_length=1)  # claim allowlist (email by default)
-    audience: str  # Access AUD tag (cloudflare_access) or OIDC `aud`
+    provider: Literal["cloudflare_access", "oidc_jwt", "builtin"] = "cloudflare_access"  # `csb init` writes "builtin"
+    allowed_emails: tuple[str, ...] = ()  # claim allowlist (email by default); required (>=1) unless provider=builtin
+    audience: str = ""  # Access AUD tag (cloudflare_access) or OIDC `aud`; required unless provider=builtin (builtin: audience = https://<tunnel.hostname><server.path>)
+    builtin: BuiltinAuthCfg = BuiltinAuthCfg()  # used only when provider=builtin
     # cloudflare_access
     team_domain: str | None = None  # e.g. "myteam.cloudflareaccess.com"
     # oidc_jwt (generic)
@@ -60,6 +127,12 @@ class AuthCfg(_M):
     jwks_cache_ttl_s: int = Field(3600, ge=60, le=86400)
     leeway_s: int = Field(30, ge=0, le=30)
     jwt_header: str = ACCESS_JWT_HEADER  # oidc_jwt also accepts Authorization: Bearer
+
+    @model_validator(mode="after")
+    def _provider_fields(self) -> AuthCfg:
+        if self.provider != "builtin" and (not self.allowed_emails or not self.audience):
+            raise ValueError("auth.allowed_emails (>=1) and auth.audience are required unless provider=builtin")
+        return self
 
 
 class TunnelCfg(_M):

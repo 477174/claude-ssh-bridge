@@ -12,6 +12,7 @@ from csb.events import (
     ApprovalExpired,
     ApprovalGranted,
     ApprovalRequested,
+    AuthorizationGranted,
     BridgeDisabled,
     BridgeEnabled,
     CommandClassified,
@@ -21,9 +22,18 @@ from csb.events import (
     CommandRequested,
     CommandStarted,
     ConfigDriftDetected,
+    ConsentDenied,
+    ConsentRequested,
     Event,
+    LoginFailed,
+    LoginLockedOut,
+    OAuthClientRegistered,
     PanicTriggered,
     RateLimitHit,
+    SessionRevoked,
+    TokenIssued,
+    TokenRefreshed,
+    TokenReuseDetected,
 )
 from csb.ports import AuditSink, Clock, EventBus, Handler, Notification, Notifier
 
@@ -110,6 +120,34 @@ class NotifySubscriber:
     async def on_rejected(self, ev: CommandRejected) -> None:
         await self._send(Notification("csb command rejected", f"{ev.alias}: {ev.reason_code}", None, "low"))
 
+    # ---- builtin OAuth (client names are attacker-controlled: single line, truncated, no secrets in events) ----
+    @staticmethod
+    def _name(n: str) -> str:
+        n = "".join(ch for ch in n if ch.isprintable())
+        return n if len(n) <= PREVIEW_CHARS else n[:PREVIEW_CHARS] + "…"
+
+    async def on_oauth_client(self, ev: OAuthClientRegistered) -> None:
+        await self._send(Notification("csb new OAuth client", f"{ev.kind} client registered: {self._name(ev.client_name)}", None, "default"))
+
+    async def on_authorization_granted(self, ev: AuthorizationGranted) -> None:
+        await self._send(Notification("csb session authorized", f"client {ev.client_id[:8]} authorized (consent: {ev.consent}); list: csb sessions",
+                                      ev.grant_id, "default"))
+
+    async def on_login_lockout(self, ev: LoginLockedOut) -> None:
+        await self._send(Notification("csb login LOCKED OUT", f"{ev.scope} lockout level {ev.level} until {ev.locked_until.isoformat()}; unlock: csb auth unlock",
+                                      None, "high"))
+
+    async def on_token_reuse(self, ev: TokenReuseDetected) -> None:
+        await self._send(Notification("csb token reuse detected", f"{ev.token_kind} replayed; session {ev.grant_id[:8]} revoked", ev.grant_id, "high"))
+
+    async def on_session_revoked(self, ev: SessionRevoked) -> None:
+        if ev.reason in ("panic", "reuse"):
+            await self._send(Notification("csb sessions revoked", f"{ev.count} session(s) revoked ({ev.reason})", ev.grant_id, "high"))
+
+    async def on_consent_requested(self, ev: ConsentRequested) -> None:
+        await self._send(Notification("csb consent requested", f"client: {self._name(ev.client_name)}\nexpires: {ev.expires_at.isoformat()}\n"
+                                      "approve on the host: csb consent <code shown on the login page>", ev.consent_request_id, "high"))
+
 
 def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: StatusCache, idle: IdleMonitor) -> None:
     """Single place where every event gets its consumers (matrix in docs/STUDY.md §6)."""
@@ -152,3 +190,19 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(BridgeDisabled, cache.on_bridge)
     bus.subscribe(PanicTriggered, cache.on_bridge)
     bus.subscribe(BridgeEnabled, idle.on_enabled)  # type: ignore[arg-type]
+    bus.subscribe(OAuthClientRegistered, bus.on_audit)
+    bus.subscribe(AuthorizationGranted, bus.on_audit)
+    bus.subscribe(TokenIssued, bus.on_audit)
+    bus.subscribe(TokenRefreshed, bus.on_audit)
+    bus.subscribe(TokenReuseDetected, bus.on_audit)
+    bus.subscribe(LoginFailed, bus.on_audit)
+    bus.subscribe(LoginLockedOut, bus.on_audit)
+    bus.subscribe(SessionRevoked, bus.on_audit)
+    bus.subscribe(ConsentRequested, bus.on_audit)
+    bus.subscribe(ConsentDenied, bus.on_audit)
+    bus.subscribe(OAuthClientRegistered, notify.on_oauth_client)  # type: ignore[arg-type]
+    bus.subscribe(AuthorizationGranted, notify.on_authorization_granted)  # type: ignore[arg-type]
+    bus.subscribe(LoginLockedOut, notify.on_login_lockout)  # type: ignore[arg-type]
+    bus.subscribe(TokenReuseDetected, notify.on_token_reuse)  # type: ignore[arg-type]
+    bus.subscribe(SessionRevoked, notify.on_session_revoked)  # type: ignore[arg-type]
+    bus.subscribe(ConsentRequested, notify.on_consent_requested)  # type: ignore[arg-type]

@@ -3,7 +3,7 @@ Tools delegate to the ToolFacade port (csb.ports; implemented by the application
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any
 
 import uvicorn
@@ -12,10 +12,11 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.applications import Starlette
+from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from csb.adapters.approval_elicitation import CURRENT_SESSION
-from csb.config.schema import AuthCfg, ServerCfg
+from csb.adapters.approval_elicitation import CURRENT_REQUEST_ID, CURRENT_SESSION
+from csb.config.schema import OAUTH_SCOPE, AuthCfg, ServerCfg
 from csb.errors import AccessDeniedError, ConfigError, CsbError
 from csb.events import AccessDenied
 from csb.ports import AccessClaims, AccessVerifier, Clock, ToolFacade
@@ -39,8 +40,12 @@ class AuthMiddleware:
 
     def __init__(self, app: ASGIApp, *, verifier: AccessVerifier,
                  extract: Callable[[Mapping[str, str]], str | None], public_hostname: str,
-                 clock: Clock, publish: Publish | None = None) -> None:
+                 clock: Clock, publish: Publish | None = None, public_paths: Collection[str] = (),
+                 resource_metadata_url: str | None = None) -> None:
         self.app, self.verifier, self.extract = app, verifier, extract
+        self.public_paths = frozenset(public_paths)  # exact paths served without a bearer (OAuth endpoints); Host check still applies
+        self.challenge = (f'Bearer resource_metadata="{resource_metadata_url}", scope="{OAUTH_SCOPE}"'
+                          if resource_metadata_url else None)
         self.hosts = LOCAL_HOSTS | {public_hostname.lower()}
         self.clock, self.publish = clock, publish
 
@@ -54,6 +59,9 @@ class AuthMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         if _host_only(headers.get("host", "")) not in self.hosts:
             await self._deny(scope, send, 421, "access_denied", None, "misdirected")
+            return
+        if scope.get("path") in self.public_paths:
+            await self.app(scope, receive, send)
             return
         token = self.extract(headers)
         if not token:
@@ -82,14 +90,21 @@ class AuthMiddleware:
                                                 remote_addr=client[0] if client else None, email=email))
             except Exception:  # noqa: BLE001, S110  # fail-closed: audit/notify failure must not open the gate
                 pass  # audit/notify failure must not open the gate
-        await _respond(send, status, msg)
+        www = None
+        if status == 401 and self.challenge:
+            www = self.challenge + (', error="invalid_token"' if self.extract(_headers(scope)) else "")
+        await _respond(send, status, msg, www)
 
 
-async def _respond(send: Send, status: int, msg: str) -> None:
+def _headers(scope: Scope) -> dict[str, str]:
+    return {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+
+
+async def _respond(send: Send, status: int, msg: str, www_authenticate: str | None = None) -> None:
     body = json.dumps({"error": msg}).encode()
     hdrs = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
     if status == 401:
-        hdrs.append((b"www-authenticate", b"Bearer"))
+        hdrs.append((b"www-authenticate", (www_authenticate or "Bearer").encode("latin-1")))
     await send({"type": "http.response.start", "status": status, "headers": hdrs})
     await send({"type": "http.response.body", "body": body})
 
@@ -105,11 +120,13 @@ def _caller(ctx: Context) -> AccessClaims:  # type: ignore[type-arg]
 async def _run(ctx: Context, call: Callable[[AccessClaims], Awaitable[Any]]) -> Any:  # type: ignore[type-arg]
     caller = _caller(ctx)
     tok = CURRENT_SESSION.set(ctx.session)
+    rtok = CURRENT_REQUEST_ID.set(ctx.request_id)
     try:
         return await call(caller)
     except CsbError as exc:
         raise ToolError(f"{exc.code}: {exc}") from exc
     finally:
+        CURRENT_REQUEST_ID.reset(rtok)
         CURRENT_SESSION.reset(tok)
 
 
@@ -153,10 +170,16 @@ def build_mcp(facade: ToolFacade, server: ServerCfg, public_hostname: str) -> Fa
 
 def build_app(facade: ToolFacade, *, server: ServerCfg, auth: AuthCfg, verifier: AccessVerifier,
               extract: Callable[[Mapping[str, str]], str | None], public_hostname: str,
-              clock: Clock, publish: Publish | None = None) -> Starlette:
+              clock: Clock, publish: Publish | None = None, oauth_routes: list[Route] | None = None,
+              public_paths: Collection[str] | None = None, resource_metadata_url: str | None = None) -> Starlette:
     app = build_mcp(facade, server, public_hostname).streamable_http_app()
+    if oauth_routes:
+        app.router.routes.extend(oauth_routes)
+        if public_paths is None:
+            public_paths = {r.path for r in oauth_routes}
     app.add_middleware(AuthMiddleware, verifier=verifier, extract=extract,
-                       public_hostname=public_hostname, clock=clock, publish=publish)
+                       public_hostname=public_hostname, clock=clock, publish=publish,
+                       public_paths=public_paths or (), resource_metadata_url=resource_metadata_url)
     return app
 
 
