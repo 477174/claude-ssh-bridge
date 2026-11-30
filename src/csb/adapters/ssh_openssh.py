@@ -69,7 +69,7 @@ async def run_capped(
     )
     out = bytearray()
     err = bytearray()
-    state = {"total": 0, "truncated": False}
+    state: dict[str, int] = {"total": 0, "truncated": 0}
 
     async def pump(stream: asyncio.StreamReader, buf: bytearray) -> None:
         while chunk := await stream.read(65536):
@@ -78,7 +78,7 @@ async def run_capped(
                 buf += chunk[:room]
                 state["total"] += min(room, len(chunk))
             if len(chunk) > room:
-                state["truncated"] = True
+                state["truncated"] = 1
                 kill_group(proc.pid)
                 return
 
@@ -99,7 +99,7 @@ async def run_capped(
         tasks.append(asyncio.ensure_future(feed()))
     try:
         await asyncio.wait_for(asyncio.gather(*tasks, proc.wait()), timeout=timeout_s)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         kill_group(proc.pid)
         for t in tasks:
             t.cancel()
@@ -111,7 +111,7 @@ async def run_capped(
         raise
     kill_group(proc.pid)  # reap stragglers in the group
     rc = proc.returncode if proc.returncode is not None else -1
-    return rc, bytes(out), bytes(err), state["truncated"], int((time.monotonic() - start) * 1000)
+    return rc, bytes(out), bytes(err), bool(state["truncated"]), int((time.monotonic() - start) * 1000)
 
 
 def fingerprint_sha256(key_b64: str) -> str:
@@ -177,7 +177,7 @@ class OpenSshExecutor:
     async def scan_host_key(self, alias: str) -> tuple[str, str]:
         cfg = self._check_alias(alias)
         argv = ["ssh-keyscan", "-t", "ed25519", "-p", str(cfg.port), "-T", str(self._ssh.connect_timeout_s), "--", cfg.host]
-        rc, out, err, _, _ = await run_capped(argv, timeout_s=self._ssh.connect_timeout_s + 5, max_bytes=65536)
+        _rc, out, err, _, _ = await run_capped(argv, timeout_s=self._ssh.connect_timeout_s + 5, max_bytes=65536)
         for line in out.decode(errors="replace").splitlines():
             parts = line.split()
             if len(parts) >= 3 and parts[1] == "ssh-ed25519":

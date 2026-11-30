@@ -39,7 +39,7 @@ async def test_install_flow(tmp_path):
     assert c["argv"][-3] == "my-admin" and "BatchMode=yes" in c["argv"]
     assert "sudo -n sh -s -- install web-1 deploy" in c["argv"][-1]
     assert "mode=open" in c["stdin"] and "/etc/csb/gate.conf" in c["argv"][-1]
-    assert LINE in c["stdin"] and "echo gate" in c["stdin"] and "authorized_keys.csb-bak" in c["stdin"]
+    assert LINE in c["stdin"] and "echo gate" in c["stdin"] and "$AK.csb-bak" in c["stdin"]
 
 
 async def test_declined_does_nothing(tmp_path):
