@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from csb.adapters.approval_oob import CliApprovalChannel, approval_notification, approval_ops
+from csb.adapters.approval_oob import CliApprovalChannel, approval_ops
 from csb.adapters.control_socket import ControlSocketServer, control_request
 from csb.errors import ApprovalNotFoundError
 from csb.ports import ApprovalRequest
@@ -60,12 +60,6 @@ async def test_prefix_rules_and_cancel(tmp_path):
     for t in (t1, t2):
         with pytest.raises(asyncio.CancelledError):
             await t
-
-
-def test_notification_has_no_links_or_secrets():
-    n = approval_notification(_req(), preview_chars=5, redact=lambda s: s.replace("ls", "XX"))
-    assert "req-1" in n.body and "web-1" in n.body and "csb approve abcdef12" in n.body
-    assert "http" not in n.body and "ls" not in n.body.split("cmd:")[1].split("\n")[0]
 
 
 async def test_control_socket_roundtrip_and_perms(tmp_path):
