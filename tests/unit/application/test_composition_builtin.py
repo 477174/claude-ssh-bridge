@@ -5,7 +5,7 @@ import pytest
 from csb import composition as c
 from csb.adapters.builtin_verifier import BuiltinAccessVerifier
 from csb.config.schema import AuthCfg, BuiltinAuthCfg, TunnelCfg
-from csb.errors import ConfigError, ConsentNotFoundError, SessionNotFoundError
+from csb.errors import ConfigError, SessionNotFoundError
 from tests.fakes.samples import sample_config
 from tests.unit.application.test_composition import write_cfg
 
@@ -32,7 +32,7 @@ def test_builtin_registry_needs_service():
 
 
 def test_build_wires_oauth(tmp_path):
-    app = c.build(_cfg(tmp_path, revoke_grants_on_off=True), check_perms=False, state_dir=tmp_path / "state")
+    app = c.build(_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
     assert isinstance(app.verifier, BuiltinAccessVerifier) and app.oauth is not None
     assert app.panic._oauth is app.oauth and app.bridge._oauth is app.oauth and app.bridge._revoke_on_off is True
     assert app.serve_uc._oauth_gc is not None
@@ -50,7 +50,7 @@ def test_non_builtin_has_no_oauth(tmp_path):
 async def test_ops_enrol_sessions_revoke_deny(tmp_path):
     app = c.build(_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
     ops = c.control_ops(app)
-    assert await ops["sessions"]({}, 1) == [] and await ops["consents"]({}, 1) == []
+    assert await ops["sessions"]({}, 1) == [] and "consent" not in ops and "consents" not in ops
     e = await ops["totp_enroll"]({}, 1)
     assert e["secret_b32"] and e["otpauth_uri"].startswith("otpauth://")
     assert os.stat(tmp_path / "totp.secret").st_mode & 0o777 == 0o600
@@ -62,10 +62,6 @@ async def test_ops_enrol_sessions_revoke_deny(tmp_path):
         await ops["totp_enroll"]({}, 1)
     with pytest.raises(SessionNotFoundError):
         await ops["revoke"]({"target": "nope"}, 1)
-    with pytest.raises(ConsentNotFoundError):
-        await ops["consent"]({"code": "AAAA-BBBB"}, 1)
-    with pytest.raises(ConsentNotFoundError):
-        await ops["consent_deny"]({"code": "AAAA-BBBB"}, 1)
     assert (await ops["unlock"]({}, 1)) == {"unlocked": True}
 
 

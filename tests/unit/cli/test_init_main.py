@@ -98,7 +98,7 @@ def test_unknown_command_is_usage_error(cli):
 
 def test_help_lists_every_command(cli):
     out = cli("--help").stdout
-    for name in ("init", "config", "alias", "key", "target", "tunnel", "on", "off", "status", "panic", "serve",
+    for name in ("init", "config", "alias", "tunnel", "on", "off", "status", "panic", "serve",
                  "service", "approve", "deny", "pending", "logs", "audit", "doctor", "connector"):
         assert name in out
 

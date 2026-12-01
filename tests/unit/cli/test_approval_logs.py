@@ -5,7 +5,8 @@ from tests.unit.cli.conftest import FakeRuntime
 P1 = {"approval_id": "abcdef123456", "request_id": "r1", "alias": "web-1", "argv": ["rm", "x"], "expires_at": "2030-01-01T00:00:00+00:00"}
 
 
-def test_pending_requires_daemon(cli):
+def test_pending_requires_daemon(cli, svc):
+    svc.daemon = False
     code, out = cli.js("pending")
     assert code == 1 and "server not running" in out["error"]["message"]
 
@@ -48,7 +49,8 @@ def test_unknown_or_ambiguous_prefix_exit_15(cli, svc):
     assert cli.js("approve", "zzzzzz", "--yes")[0] == 15
 
 
-def test_approve_without_daemon(cli):
+def test_approve_without_daemon(cli, svc):
+    svc.daemon = False
     assert cli.js("approve", "abcdef", "--yes")[0] == 1
 
 
