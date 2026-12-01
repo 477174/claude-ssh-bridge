@@ -54,7 +54,7 @@ fi
 PTY="python /app/docker/mcp-sim/ptyrun.py --file /shared/passphrase --timeout 120 --"
 if [ ! -f /data/.provisioned ]; then
   # H14: create the vault + migrate every plaintext secret (ssh key, ticket keys, TOTP); plaintext is verified then shredded
-  $PTY setpriv --reuid=csb --regid=csb --init-groups csb --config "$CFG" secrets encrypt >/dev/null || { echo "vault provisioning failed" >&2; exit 1; }
+  $PTY setpriv --reuid=csb --regid=csb --init-groups csb --config "$CFG" secrets encrypt > /tmp/prov.out || { cat /tmp/prov.out >&2; echo "vault provisioning failed" >&2; exit 1; }
 fi
 # trust the e2e CA published by fake-access (verifier keeps its https-only rule; httpx honours SSL_CERT_FILE)
 i=0; while [ ! -s /shared/ca.pem ]; do i=$((i+1)); [ "$i" -gt 120 ] && { echo "no e2e CA" >&2; exit 1; }; sleep 1; done
@@ -72,7 +72,7 @@ done) &
 if [ ! -f /data/.provisioned ]; then
   i=0; while [ ! -S "$XDG_STATE_HOME/csb/run/control.sock" ]; do i=$((i+1)); [ "$i" -gt 60 ] && { echo "server did not start" >&2; exit 1; }; sleep 1; done
   # the one and only unlock by the entrypoint (first start); every later start stays LOCKED until `csb on`
-  $PTY setpriv --reuid=csb --regid=csb --init-groups csb --config "$CFG" on >/dev/null || { echo "first unlock failed" >&2; exit 1; }
+  $PTY setpriv --reuid=csb --regid=csb --init-groups csb --config "$CFG" on > /tmp/prov.out || { cat /tmp/prov.out >&2; echo "first unlock failed" >&2; exit 1; }
   touch /data/.provisioned
 fi
 touch /data/ready
