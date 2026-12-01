@@ -23,9 +23,9 @@ class Daemon(Step):
 
     async def run(self, ctx: SetupContext) -> None:
         creating = not self.d.host.vault_exists()
-        pw = self.d.prompter.secret_twice(
-            "Choose the unlock passphrase" if creating else "Unlock passphrase",
-            "encrypts the vault; asked every time the bridge is switched on" if creating else "unlocks the existing vault")
+        p = self.d.prompter
+        pw = (p.secret_twice("Choose the unlock passphrase", "encrypts the vault; asked every time the bridge is switched on") if creating
+              else p.secret("Unlock passphrase", "unlocks the existing vault"))
         try:
             await self.d.daemon.start_unlocked(pw)
         finally:
@@ -123,7 +123,7 @@ class Connector(Step):
         if not url:
             raise SetupBlockedError("no hostname", step=self.id, fix_hint="sudo csb setup --reconfigure tunnel")
         p, dc = self.d.prompter, self.d.daemon
-        p.confirm("Connector added in Claude Desktop?", f"URL: {url}\n{CLAUDE_STEPS}", True)
+        p.notice("Add the connector in Claude Desktop", [f"URL: {url}", *CLAUDE_STEPS.splitlines()])
         if ctx.opts.skip_consent:
             ctx.answers["consent"] = "skipped"
             return

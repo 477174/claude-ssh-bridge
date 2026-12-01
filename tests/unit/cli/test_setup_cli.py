@@ -78,7 +78,7 @@ def test_tty_prompter_defaults_and_why():
     assert p.text("Host", "because", "dflt") == "dflt"
     assert p.confirm("Install?", "why", True) is True
     assert p.checklist("q", "w", [("a", ""), ("b", "")], []) == ["b", "a"]
-    assert p.confirm("Approve c from 1.2.3.4?", "w", False) is True
+    assert p.confirm("Approve c from 203.0.113.9?", "w", False) is True
     assert "because" in buf.getvalue()
     assert p.secret_twice("Pass", "w") == "x"
 
@@ -94,3 +94,13 @@ def test_consent_timeout_returns_none():
     async def poll():
         return None
     assert asyncio.run(TtyPrompter(u, poll_s=0.01).wait_consent(poll, 0)) is None
+
+
+def test_tty_prompter_secret_once_and_notice():
+    u, buf = mk(False)
+    p = TtyPrompter(u, secret=lambda _q: "pw")
+    assert p.secret("Unlock", "w") == "pw"
+    p.notice("Add the connector", ["URL: https://h/mcp"])
+    assert "URL: https://h/mcp" in buf.getvalue()
+    with pytest.raises(ConfigError):
+        NonInteractivePrompter(SetupOptions()).secret("Unlock", "w")

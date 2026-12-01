@@ -7,8 +7,8 @@ from typing import Annotated, Any
 
 import typer
 
+from csb.application import secrets_admin
 from csb.cli.cmd_auth import _finish, enrol_flow
-from csb.cli.cmd_secrets import migrate
 from csb.cli.helpers import drift_list
 from csb.cli.state import S, State
 from csb.config.generators import connector
@@ -29,11 +29,9 @@ def _first_run(st: State, a: Any) -> str:
     st.info("No vault yet. The passphrase encrypts the bridge's SSH key, tunnel credential and TOTP secret on disk;\n"
             "it is asked on every `csb on`; there is no recovery.")
     pw: str = a.passphrase.prompt_new()
-    a.vault.init(pw)
-    done, totp_old = migrate(a)
-    a.vault.lock("cli")
-    st.info("vault created; migrated: " + (", ".join(done) or "nothing"))
-    if totp_old:
+    res = secrets_admin.create_vault(a.vault, a.plaintext_secret_paths, pw)
+    st.info("vault created; migrated: " + (", ".join(res.migrated) or "nothing"))
+    if res.totp_discarded:
         st.info("legacy plaintext TOTP secret DISCARDED: enrol a new one below")
     return pw
 

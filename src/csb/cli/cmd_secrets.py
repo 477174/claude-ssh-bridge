@@ -1,22 +1,15 @@
 """csb secrets encrypt|set-passphrase|reset|status (H14). Prompts come from `app.passphrase` (TTY only), never args/env."""
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
+from csb.application import secrets_admin
 from csb.cli.state import S
 from csb.errors import ConfigError
 
 secrets_app = typer.Typer(help="Secrets at rest (encrypted vault)", no_args_is_help=True)
-
-
-def migrate(app: Any) -> tuple[list[str], bool]:
-    """The `secrets encrypt` use case on an open vault: plaintext ssh key + tunnel credential -> vault; legacy plaintext TOTP discarded."""
-    paths = dict(app.plaintext_secret_paths)
-    totp_old = "totp" in paths and Path(paths["totp"]).exists()
-    return list(app.vault.migrate_plaintext(paths, discard=("totp",))), totp_old
 
 
 @secrets_app.command("encrypt")
@@ -28,16 +21,18 @@ def encrypt(ctx: typer.Context,
         app = st.app()
         v = app.vault
         if not v.exists():
-            v.init(app.passphrase.prompt_new())
-        elif not v.unlocked:
-            v.unlock(app.passphrase.prompt_unlock())
-        done, totp_old = migrate(app)
+            res = secrets_admin.create_vault(v, app.plaintext_secret_paths, app.passphrase.prompt_new())
+        else:
+            if not v.unlocked:
+                v.unlock(app.passphrase.prompt_unlock())
+            res = secrets_admin.migrate(v, app.plaintext_secret_paths)
+            v.lock("cli")
+        done, totp_old = list(res.migrated), res.totp_discarded
         msg = "migrated: " + (", ".join(done) or "nothing")
         if totp_old:  # a plaintext TOTP secret was exposed on disk: never carried into the vault
             msg += "\nTOTP secret DISCARDED (was plaintext): after `csb on` run `csb auth totp enroll` for a NEW one"
         if rotate:
             msg += "\nnext: csb key rotate; csb target install <alias> (rotates ticket keys); old plaintext copies may persist in backups/snapshots"
-        v.lock("cli")
         st.out({"migrated": done, "totp_discarded": totp_old, "rotate_advised": rotate}, msg)
 
 

@@ -59,6 +59,20 @@ class TtyPrompter:
             self._say("entries differ, try again", "warn")
         raise ConfigError("passphrase not confirmed")
 
+    def secret(self, prompt: str, why: str) -> str:
+        self._why(why)
+        for _ in range(3):
+            a = self._secret(f"{prompt}: ")
+            if a:
+                return a
+            self._say("empty value, try again", "warn")
+        raise ConfigError("no passphrase entered")
+
+    def notice(self, title: str, lines: Sequence[str]) -> None:
+        self._say(title, "info")
+        for ln in lines:
+            self._say(f"  {ln}")
+
     def code(self, prompt: str, why: str) -> str:
         self._why(why)
         for _ in range(3):
@@ -133,6 +147,12 @@ class NonInteractivePrompter:
 
     def secret_twice(self, prompt: str, why: str) -> str:
         raise ConfigError("the unlock passphrase needs an interactive terminal (TTY); it is never read from flags/env/stdin")
+
+    def secret(self, prompt: str, why: str) -> str:
+        raise ConfigError("the unlock passphrase needs an interactive terminal (TTY); it is never read from flags/env/stdin")
+
+    def notice(self, title: str, lines: Sequence[str]) -> None:
+        print("\n".join([title, *(f"  {ln}" for ln in lines)]), file=sys.stderr)  # informational only: never prompts, never fails
 
     def code(self, prompt: str, why: str) -> str:
         raise ConfigError("the TOTP code needs an interactive terminal (TTY); run `csb auth totp enroll` there")

@@ -392,6 +392,7 @@ class AuthTxn:
     consent: ConsentState
     consent_code: str | None  # short display code ("K7QM-2XPD"), plaintext by Amendment 5: ttl=txn ttl, set None when consent is approved; never logged/audited/notified; None when not_required
     totp_ok: bool = False  # TOTP accepted, waiting for CLI consent
+    remote_addr: str | None = None  # Amendment 11: requester IP (H7-resolved) captured at begin_authorization; shown by `consents`/the wizard
 
 
 @dataclass(frozen=True, slots=True)
@@ -595,7 +596,8 @@ class OAuthService(Protocol):
     async def resolve_client(self, client_id: str) -> OAuthClient | None: ...  # stored client, or CIMD (allowlisted URL only; registers+publishes on first sight)
     # authorize
     async def begin_authorization(self, *, client: OAuthClient, redirect_uri: str, explicit: bool, code_challenge: str,
-                                  scopes: Sequence[str], state: str | None, resource: str | None) -> AuthTxn:
+                                  scopes: Sequence[str], state: str | None, resource: str | None,
+                                  remote_addr: str | None = None) -> AuthTxn:
         """Validates redirect_uri allowlist + resource == canonical_resource (absent => canonical). Raises ClientRegistrationError on violation."""
         ...
     async def get_login(self, txn_id: str) -> AuthTxn | None: ...  # for rendering (None => expired/unknown)
@@ -700,6 +702,8 @@ class SetupPrompter(Protocol):
     """All interaction. Every method takes `why` (one line, shown dim) and a default. Non-interactive implementation returns the default
     or raises ConfigError("--<flag> is required") when none; secret()/code() raise ConfigError without a TTY."""
     def secret_twice(self, prompt: str, why: str) -> str: ...  # /dev/tty, no echo, entered twice, never via flag/env
+    def secret(self, prompt: str, why: str) -> str: ...  # Amendment 11: /dev/tty, no echo, entered once (unlock an existing vault)
+    def notice(self, title: str, lines: Sequence[str]) -> None: ...  # Amendment 11: non-blocking info panel (never prompts, never fails)
     def code(self, prompt: str, why: str) -> str: ...  # /dev/tty 6 digits
     def text(self, question: str, why: str, default: str | None) -> str: ...
     def confirm(self, question: str, why: str, default: bool) -> bool: ...
@@ -717,6 +721,41 @@ class HostProbe(Protocol):
     async def host_key(self, alias: str) -> HostKeyCheck: ...  # ssh-keyscan vs owner known_hosts
     def is_wsl(self) -> bool: ...
     def mnt_writable_exposed(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigState:
+    status: Literal["absent", "invalid", "bad_perms", "ok"]
+    cfg: Any = None  # set only when status == "ok"
+    detail: str = ""
+
+
+@runtime_checkable
+class SetupHost(Protocol):
+    """Read-only host/daemon detectors the steps need beyond the other setup ports (Amendment 11; adapter: SystemHostProbe, wired in composition).
+    Only the `*_target`, `ensure_keys` and `alias_test` members act on the world; everything else is side-effect free."""
+    def is_root(self) -> bool: ...
+    def missing_tools(self) -> Sequence[str]: ...  # systemd, ssh, uv/python
+    def owner_name(self) -> str: ...  # the invoking owner (SUDO_USER or current), used for the hostname proposal
+    def service_user_exists(self, name: str) -> bool: ...
+    def install_ok(self, user: str) -> bool: ...  # tree readable by user, same version as running, install.json + config-path present
+    def config_state(self, path: Path) -> ConfigState: ...  # ok requires no placeholders and root:<user> 0640
+    def creds_path(self, user: str, tunnel_name: str) -> Path: ...  # where the tunnel credentials live for the service user
+    def creds_present(self, user: str, tunnel_name: str) -> bool: ...  # exists, 0600, owned by user
+    def dns_routed(self, hostname: str) -> bool: ...
+    def unit_ready(self) -> bool: ...  # hardened unit installed, linger, enabled
+    def harden_clean(self, *, allow_wsl_automount: bool) -> bool: ...
+    def vault_exists(self) -> bool: ...
+    def keys_present(self) -> bool: ...  # bridge key + ticket keys in the vault
+    async def ensure_keys(self) -> None: ...  # generated inside the daemon (no plaintext on disk)
+    def totp_confirmed(self) -> bool: ...
+    async def host_key_line(self, alias: str) -> str: ...  # full "<type> <base64>" of the alias' scanned key
+    async def target_installed(self, alias: str) -> bool: ...
+    async def target_plan(self, alias: str) -> str: ...
+    async def install_target(self, alias: str) -> None: ...  # daemon ticket_key_new -> push via owner ssh -> commit local
+    async def alias_test(self, alias: str) -> bool: ...
+    async def has_grants(self) -> bool: ...  # some MCP client is already authorized
+    async def doctor_failures(self) -> Sequence[str]: ...  # one line per FAIL check
 
 
 @runtime_checkable

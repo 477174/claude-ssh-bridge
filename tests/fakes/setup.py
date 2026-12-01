@@ -190,10 +190,17 @@ class FakeSetupPrompter:
         self.checklist_pick, self.consent = checklist_pick, consent
         self.calls: list[tuple[str, str]] = []
         self.qr: list[str] = []
+        self.notices: list[tuple[str, list[str]]] = []
         self.waited: list[int] = []
 
     def secret_twice(self, prompt: str, why: str) -> str:
         self.calls.append(("secret_twice", prompt)); return self.passphrase
+
+    def secret(self, prompt: str, why: str) -> str:
+        self.calls.append(("secret", prompt)); return self.passphrase
+
+    def notice(self, title: str, lines: Sequence[str]) -> None:
+        self.calls.append(("notice", title)); self.notices.append((title, list(lines)))
 
     def code(self, prompt: str, why: str) -> str:
         self.calls.append(("code", prompt)); return self.codes.pop(0)

@@ -99,3 +99,9 @@ Order: A, B, C parallel (interfaces frozen); then E2E + DOCS; ARCH with A.
 3. Consent `ip`: confirm `ConsentRequested`/pending data exposes the client IP; if not, a non-frozen addition to the pending view is needed.
 4. Non-root `csb setup`: refuse (decided) vs sudo re-exec.
 5. Windows-side install (QR PNG to Desktop as in the log): terminal QR only (decided).
+
+## 12. Resolution of the open questions (Amendment 11)
+1. First-run vault creation = `application/secrets_admin.create_vault` (init -> migrate -> lock); `csb on`, `csb secrets encrypt` and the wizard share it. The wizard runs it in a forked child AS THE SERVICE USER (`daemon_control.run_as_user`), starts the unit, then unlocks over the control socket.
+2. Zone ambiguity: unchanged (first zone, asked when `len(zones) > 1`).
+3. Consent IP: captured at `begin_authorization` (`remote_addr`), carried by `AuthTxn`, `ConsentRequested` and the `consents` control op; the wizard asks "Approve <client> from <ip>?".
+4./5. Unchanged (refuse non-root with the exact `sudo csb setup ...`; terminal QR only).

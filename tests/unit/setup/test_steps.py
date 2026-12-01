@@ -236,7 +236,7 @@ async def test_daemon_start_unlocked_creates_or_unlocks_via_port_only():
     assert "Choose" in rig.prompter.calls[0][1]
     rig2 = Rig(); rig2.w.vault = True; rig2.w.daemon_up = True
     await rig2.step("daemon").run(rig2.ctx())
-    assert "Unlock" in rig2.prompter.calls[0][1]
+    assert rig2.prompter.calls[0][0] == "secret" and "Unlock" in rig2.prompter.calls[0][1]  # single entry, not twice
 
 
 async def test_keys_generated_in_daemon():
@@ -292,6 +292,8 @@ async def test_connector_url_and_consent_shows_name_and_ip_default_no_never_auto
     s, ctx = await _conn(rig)
     await s.run(ctx)
     assert ctx.answers["connector_url"] == "https://csb.example.com/mcp"
+    (title, lines), = rig.prompter.notices
+    assert "URL: https://csb.example.com/mcp" in lines and "Claude Desktop" in title + " ".join(lines)
     q = [c[1] for c in rig.prompter.calls if c[0] == "confirm" and "Approve" in c[1]]
     assert q == ["Approve Claude from 198.51.100.5?"]
     assert ("decide_consent", "rid1", False) in rig.w.calls and ctx.answers["consent"] == "denied"  # default N even with --yes
