@@ -67,8 +67,11 @@ async def _drive(st: Any, opts: SetupOptions, prompter: Any, config_path: Path, 
         return 0 if all(r[2].status == "done" for r in rows) else 1
     results = await runner.run(ctx)
     titles = {s.id: s.title for s, _ in plan}
-    rs.render_summary(u, [(titles.get(getattr(r, "step", r[0] if isinstance(r, tuple) else ""), "step"),
-                           bool(getattr(r, "changed", r[1] if isinstance(r, tuple) else False))) for r in results],
+    def _id(r: Any) -> str:
+        s = getattr(r, "step", r[0] if isinstance(r, tuple) else "")
+        return str(getattr(s, "id", s))
+
+    rs.render_summary(u, [(titles.get(_id(r), _id(r)), bool(getattr(r, "changed", r[1] if isinstance(r, tuple) else False))) for r in results],
                       ctx.answers.get("connector_url"))
     return 0
 
