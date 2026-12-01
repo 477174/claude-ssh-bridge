@@ -59,7 +59,12 @@ from csb.config import drift as drift_mod
 from csb.config.generators import cloudflared as cloudflared_gen
 from csb.config.generators import service
 from csb.config.loader import config_hash, discover_config_path, expand, validate_semantics
-from csb.config.schema import EXECUTOR_SOCKET_PATH, OAUTH_AS_METADATA_PATH, Config
+from csb.config.schema import (
+    EXECUTOR_SOCKET_PATH,
+    OAUTH_AS_METADATA_PATH,
+    SYSTEM_CONFIG_POINTER,
+    Config,
+)
 from csb.config.store import TomlConfigStore, forbid_root_state
 from csb.domain import redirects
 from csb.errors import ConfigError, CsbError
@@ -793,7 +798,7 @@ def build_setup(opts: Any, prompter: Any, config_path: Path, on_event: Callable[
 
     cleaner = SystemLegacyCleaner(ssh_for=owner_ssh_run, clock=clock,
                                   roots=tuple(r for r in (_service_home(), Path("/etc/csb")) if r is not None))
-    files = SystemLegacyFiles(pointer=_pointer(), service_home=_service_home)
+    files = SystemLegacyFiles(pointer=_pointer(), service_home=_service_home, pointer_file=Path(SYSTEM_CONFIG_POINTER))
     migrate = MigrateLegacy(host=host, cleaner=cleaner, prov=prov, files=files, bus=bus, clock=clock, prompter=prompter,
                             stop_services=daemon.stop, revoke_all=_revoke_all)
     steps = default_steps(probe, prov, daemon, prompter, opts, host=host, migrate=migrate, rerun_command="sudo csb setup")

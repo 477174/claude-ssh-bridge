@@ -288,13 +288,13 @@ class OldConfigText:
 class SystemLegacyFiles:
     """`application.migrate_legacy.LegacyFiles`: the filesystem side of the config conversion (root)."""
 
-    def __init__(self, *, pointer: Path | None, service_home: Callable[[], Path | None]) -> None:
-        self._ptr, self._home = pointer, service_home
+    def __init__(self, *, pointer: Path | None, service_home: Callable[[], Path | None], pointer_file: Path | None = None) -> None:
+        self._ptr, self._home, self._pfile = pointer, service_home, pointer_file
         self._old: OldConfig | None = None
 
     def _pointer_file(self) -> Path:
-        assert self._ptr is not None
-        return self._ptr
+        assert self._pfile is not None
+        return self._pfile
 
     def old_config(self, ctx_config: Path) -> OldConfigText | None:
         self._old = find_old_config(ctx_config, pointer=self._ptr, service_home=self._home())
@@ -334,20 +334,20 @@ class SystemLegacyFiles:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
-        if self._ptr is not None:
+        if self._pfile is not None:
             from csb.adapters import root_checks
-            root_checks.write_pointer(path, self._ptr)
+            root_checks.write_pointer(path, self._pfile)
 
     def _untrusted_src(self, ctx_config: Path) -> Path | None:
         from csb.domain.exec_wire import chain_perms_ok
-        if self._ptr is None:
+        if self._pfile is None:
             return None
         try:
-            src = Path(self._ptr.read_text().strip())
+            src = Path(self._pfile.read_text().strip())
         except OSError:
             return None
-        if src == ctx_config or not src.is_absolute() or not src.is_file():
-            return None
+        if src == ctx_config or not src.is_absolute() or not src.is_file() or _v1(src) is not None:
+            return None  # (a v1 config is converted + installed by the migration itself)
         parts = [Path("/"), *[Path("/", *src.parts[1:i + 1]) for i in range(1, len(src.parts))]]
         trusted = chain_perms_ok([(s.st_uid, s.st_mode, stat.S_ISLNK(s.st_mode)) for s in map(os.lstat, parts)]) \
             and chain_perms_ok([(s.st_uid, s.st_mode, False) for s in [os.lstat(os.path.realpath(src))]])
