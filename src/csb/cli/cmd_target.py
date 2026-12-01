@@ -16,7 +16,7 @@ Via = Annotated[str | None, typer.Option("--via", help="existing ssh alias with 
 
 def _confirm_cb(st: State, assume_yes: bool):  # type: ignore[no-untyped-def]
     async def confirm(plan: str) -> bool:
-        typer.echo(plan)
+        st.show_plan("Plan", plan)
         return st.confirm("Apply this plan to the target?", assume_yes=assume_yes)
     return confirm
 

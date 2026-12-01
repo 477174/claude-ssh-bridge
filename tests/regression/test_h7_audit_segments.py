@@ -43,7 +43,7 @@ async def test_h7_audit_chain_across_segments(tmp_path):
     s2 = _sink(tmp_path)  # restart continues the chain in the active segment
     assert (await s2.append("E", {})).seq == 7 and (await s2.verify()).ok
     # tamper inside a sealed segment is detected
-    seg = sorted(tmp_path.glob("audit.jsonl.0*"))[0]
+    seg = min(tmp_path.glob("audit.jsonl.0*"))
     seg.write_text(seg.read_text().replace('"E"', '"F"', 1))
     assert not (await _sink(tmp_path).verify()).ok
 

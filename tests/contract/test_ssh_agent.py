@@ -42,7 +42,7 @@ def test_h14_agent_start_stop_socket_perms(tmp_path, real_key):
         assert isinstance(a, SshAgent) and a.socket_path == sock
         assert stat.S_IMODE(os.stat(rt).st_mode) == 0o700
         assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600
-        out = subprocess.run(["ssh-add", "-l"], env={**os.environ, "SSH_AUTH_SOCK": sock}, capture_output=True, text=True)
+        out = subprocess.run(["ssh-add", "-l"], env={**os.environ, "SSH_AUTH_SOCK": sock}, capture_output=True, text=True, check=False)
         assert out.returncode == 0 and "ED25519" in out.stdout
     finally:
         a.stop()

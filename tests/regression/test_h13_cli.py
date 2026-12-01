@@ -8,7 +8,6 @@ from csb.cli.state import State
 from csb.errors import BridgeLockedError, HostKeyMismatchError, UnlockFailedError
 
 
-
 def test_h13_json_unchanged(capsys):
     st = State(json=True)
     st.out({"b": 1, "a": [2]}, "text", kind="status")

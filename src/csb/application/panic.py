@@ -75,8 +75,9 @@ class Panic:
             except Exception as e:  # noqa: BLE001
                 warnings.append(f"tunnel credential copy not deleted: {e}")
         # H1/H14: tickets, agent, vault (each best-effort; the persisted flags already block use)
+        lock = self._lock_vault
         for what, fn in (("ticket keys", self._destroy_tickets), ("ssh agent", self._stop_agent),
-                         ("vault", (lambda: self._lock_vault("panic")) if self._lock_vault else None)):
+                         ("vault", (lambda: lock("panic")) if lock is not None else None)):
             if fn is None:
                 continue
             try:
@@ -91,7 +92,7 @@ class Panic:
             "remove the connector in your MCP client",
             "disable or delete the identity application / access policy",
             "csb key rotate, then csb on --clear-panic when safe",
-            *(("csb tunnel rotate-credential (required before `csb on`); delete other copies of the "
-               "tunnel credential and cert.pem (`csb doctor` lists them)",) if cred_gone else ()),
+            *((("csb tunnel rotate-credential (required before `csb on`); delete other copies of the "
+               "tunnel credential and cert.pem (`csb doctor` lists them)"),) if cred_gone else ()),
         )
         return PanicReport(key, ingress, tuple(warnings), steps, cred_gone)

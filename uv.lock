@@ -344,11 +344,13 @@ name = "claude-ssh-bridge"
 version = "0.0.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "httpx" },
     { name = "mcp" },
     { name = "platformdirs" },
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "rich" },
     { name = "segno" },
     { name = "tomli-w" },
     { name = "typer" },
@@ -369,11 +371,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=42" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mcp", specifier = ">=1.25,<2" },
     { name = "platformdirs", specifier = ">=4.2" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
+    { name = "rich", specifier = ">=13" },
     { name = "segno", specifier = ">=1.6" },
     { name = "tomli-w", specifier = ">=1.0" },
     { name = "typer", specifier = ">=0.12" },

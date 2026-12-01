@@ -40,7 +40,6 @@ def register(app: typer.Typer) -> None:
             if locked and not st.confirm("Clear the panic lock? (rotate the key first: `csb key rotate`)"):  # --yes never skips
                 raise typer.Abort()
             was_up = _daemon_up(st)
-            data = st.run(st.rt.run_op(a, "on", {"clear_panic": clear_panic}))
             started = False
             if not was_up:
                 try:
@@ -48,6 +47,8 @@ def register(app: typer.Typer) -> None:
                     started = True
                 except (CsbError, KeyError, OSError) as e:
                     st.info(f"warning: service not started ({e}); run `csb service install` or `csb serve --start-enabled`")
+            st.run(st.rt.unlock(a, lambda text: st.show_plan("Unlock", text)))  # H14: passphrase prompt (TTY only) when LOCKED
+            data = st.run(st.rt.run_op(a, "on", {"clear_panic": clear_panic}))
             st.out({**dict(data or {}), "service_started": started}, "bridge enabled")
 
     @app.command("off")
@@ -81,7 +82,7 @@ def register(app: typer.Typer) -> None:
             d: dict[str, Any] = {"daemon": _daemon_up(st), **dict(st.run(st.rt.run_op(a, "status", None)) or {})}
             d["drift"] = drift_list(st, a.cfg)
             d["public_status"] = _public(st, a.cfg)
-            st.out(d, "\n".join(f"{k}: {v}" for k, v in d.items()))
+            st.out(d, "\n".join(f"{k}: {v}" for k, v in d.items()), kind="status")
 
     @app.command("serve")
     def serve(ctx: typer.Context, start_enabled: Annotated[bool, typer.Option("--start-enabled")] = False,

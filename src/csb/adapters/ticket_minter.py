@@ -61,10 +61,13 @@ class VaultTicketMinter:
         mac = hmac.new(key, msg.encode(), hashlib.sha256).hexdigest()
         return f"{iat}-{exp}-{nonce}-{request_hash}-{mac}"
 
-    def rotate(self, alias: str) -> str:
+    def rotate(self, alias: str, key: str | None = None) -> str:
         if alias not in self._aliases:
             raise TicketError(f"unknown alias {alias}")
-        key = secrets.token_hex(32)
+        if key is None:
+            key = secrets.token_hex(32)
+        elif not _HEX64.fullmatch(key):
+            raise TicketError("ticket key malformed")
         self._vault.put(f"ticket/{alias}", key.encode("ascii"))  # BridgeLockedError propagates
         return key
 

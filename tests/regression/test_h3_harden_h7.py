@@ -32,7 +32,7 @@ def test_h7_harden_idempotent(tmp_path: Path) -> None:
     for n in ("audit.jsonl", "audit.jsonl.1", "other.txt"):
         (audit.parent / n).write_text("")
     flags: dict[str, bool] = {}
-    is_ao = lambda p: flags.get(p.name, False)  # noqa: E731
+    is_ao = lambda p: flags.get(p.name, False)
     def set_ao(p):
         flags[p.name] = True
         return True
@@ -41,8 +41,8 @@ def test_h7_harden_idempotent(tmp_path: Path) -> None:
     async def run(argv):
         runs.append(argv)
         return 0, "", ""
-    kw = dict(run=run, confirm=lambda _p: True, system_dir=tmp_path / "sd", pointer=tmp_path / "ptr",
-              wsl_conf=tmp_path / "wsl.conf", wsl=True, is_ao=is_ao, set_ao=set_ao)
+    kw = {"run": run, "confirm": lambda _p: True, "system_dir": tmp_path / "sd", "pointer": tmp_path / "ptr",
+              "wsl_conf": tmp_path / "wsl.conf", "wsl": True, "is_ao": is_ao, "set_ao": set_ao}
     cfg = tmp_path / "cfg.toml"
     r0 = asyncio.run(rc.harden(audit, cfg, "/usr/bin/csb", check=True, **kw))
     assert r0["segments"] == {"audit.jsonl": "unsealed", "audit.jsonl.1": "unsealed"} and not flags and not runs

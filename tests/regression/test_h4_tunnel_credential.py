@@ -5,7 +5,6 @@ import base64
 import json
 import os
 import stat
-from pathlib import Path
 
 import httpx
 import pytest
@@ -153,7 +152,7 @@ async def test_h4_rotate_cert_fallback(tmp_path):
     cert = tmp_path / "cert.pem"
     cert.write_text("x")
     ops = FakeCert()
-    rot, store, audit, tunnel, path = _rotator(tmp_path, cert_ops=ops, state={"enabled": True, "panic_locked": False})
+    rot, store, _audit, tunnel, path = _rotator(tmp_path, cert_ops=ops, state={"enabled": True, "panic_locked": False})
     rep = await rot.rotate(method="auto", api=None, cert=cert, confirm=lambda _: True)
     assert rep.method == "cert" and rep.tunnel.startswith("csbtun-")
     assert [c[0] for c in ops.calls] == ["create", "route", "delete"] and ops.calls[2][1] == "csbtun"
@@ -270,6 +269,6 @@ def test_h14_materialize_perms(tmp_path):
     cred = tmp_path / "rt" / "csb" / "tunnel-credentials.json"
     c = CloudflaredController(bin="x", tunnel_name="t", credentials_file=cred, state_dir=tmp_path,
                               render=lambda e: "", credential_source=lambda: CRED)
-    c._materialize()  # noqa: SLF001
+    c._materialize()
     assert stat.S_IMODE(cred.stat().st_mode) == 0o600 and stat.S_IMODE(cred.parent.stat().st_mode) == 0o700
     assert cred.read_bytes() == CRED

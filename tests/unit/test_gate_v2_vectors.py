@@ -79,8 +79,12 @@ def test_h1_gate_vectors(shell, case, tmp_path):
     else:
         assert r.returncode == 126 and r.stdout == ""
         assert case["expect_reason"] in r.stderr
-        if case["expect_reason"] != "replay":  # refused tickets never reach the nonce store
-            assert [p.name for p in (tmp_path / "nonces").iterdir()] == case["prior_used_nonces"]
+        spent = sorted(p.name for p in (tmp_path / "nonces").iterdir())
+        if case["expect_reason"] in ("denied by policy", "not permitted in readonly mode"):
+            # the ticket verified (and is spent: single use) before the policy refused the command
+            assert spent == sorted([*case["prior_used_nonces"], "1000060-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
+        elif case["expect_reason"] != "replay":  # refused tickets never reach the nonce store
+            assert spent == sorted(case["prior_used_nonces"])
 
 
 @pytest.mark.parametrize("shell", SHELLS, ids=IDS)

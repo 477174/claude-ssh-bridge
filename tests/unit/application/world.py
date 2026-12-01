@@ -121,7 +121,8 @@ class World:
 
 def make_world(tmp_path: Path, *, cfg: Config | None = None, enabled: bool = True, channels: Sequence[ApprovalChannel] | None = None,
                ssh: FakeSshExecutor | None = None, audit_fail: bool = False, wait_s: float = 5.0,
-               egress_ip: str | None = GOOD_IP) -> World:
+               egress_ip: str | None = GOOD_IP, grant_channels: Sequence[str] = ("cli",),
+               allow_inline: Callable[[str], bool] = lambda alias: False) -> World:
     cfg = cfg or make_cfg()
     clock = FakeClock()
     inner = FakeEventBus()
@@ -142,7 +143,8 @@ def make_world(tmp_path: Path, *, cfg: Config | None = None, enabled: bool = Tru
                       cancel_pending=decide.cancel_all, revoke_key=lambda: revoked.append(1), aliases=sorted(cfg.aliases))
     idle = app.IdleMonitor(idle_minutes=cfg.bridge.idle_auto_off_minutes, clock=clock, state=state,
                            pending_count=book.pending_count, disable=lambda a: bridge.disable(actor=a))
-    approvals = app.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=chans, clock=clock, bus=bus, book=book, decide=decide)
+    approvals = app.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=chans, clock=clock, bus=bus, book=book, decide=decide,
+                                   grant_channels=grant_channels, allow_inline=allow_inline)
 
     async def ip(_: str, __: AliasCfg) -> str | None:
         return egress_ip

@@ -34,6 +34,11 @@ SAMPLES = [
     ev.SessionRevoked(at=AT, grant_id="g", client_id="c", count=1, reason="cli"),
     ev.ConsentRequested(at=AT, consent_request_id="r", client_name="n", created_at=AT, expires_at=AT + timedelta(minutes=5)),
     ev.ConsentDenied(at=AT, client_id="c", actor="uid:1"),
+    ev.TicketIssued(at=AT, alias="a", nonce="n" * 32, expires_at=AT + timedelta(seconds=60), approval_id=None),
+    ev.TicketKeyRotated(at=AT, alias="a", action="rotated"),
+    ev.InlineApprovalIgnored(at=AT, approval_id="i", alias="a", channel="elicitation"),
+    ev.BridgeUnlocked(at=AT), ev.BridgeLocked(at=AT, reason="off"),
+    ev.UnlockFailed(at=AT, attempt=1),
 ]
 
 

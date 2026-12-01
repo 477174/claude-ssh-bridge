@@ -17,9 +17,9 @@ class FakeTicketMinter:
         self.minted.append((alias, argv, request_hash))
         return f"1000000-1000060-{n:032x}-{request_hash}-{'0' * 64}"
 
-    def rotate(self, alias: str) -> str:
+    def rotate(self, alias: str, key: str | None = None) -> str:
         self.rotated.append(alias)
-        return "11" * 32
+        return key or "11" * 32
 
     def destroy(self, alias: str | None = None) -> None:
         self.destroyed.append(alias)

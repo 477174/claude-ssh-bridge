@@ -177,6 +177,13 @@ class FakeAuditSink:
     def tail(self, n: int) -> Sequence[AuditRecord]:
         return tuple(self.records[-n:]) if n > 0 else ()
 
+    def segments(self) -> Sequence[Mapping[str, Any]]:
+        return [{"path": "audit.jsonl", "append_only": False, "active": True}]
+
+    def recent(self, event_types: Sequence[str], since: datetime) -> Sequence[AuditRecord]:
+        want = set(event_types)
+        return [r for r in self.records if r.event_type in want and r.ts >= since]
+
     def tamper(self) -> None:
         r = self.records[0]
         self.records[0] = replace(r, payload={**r.payload, "tampered": True})
@@ -355,18 +362,31 @@ class FakeCloudflareApi:
 class FakeTargetInstaller:
     def __init__(self) -> None:
         self.installed: dict[str, dict[str, str]] = {}
+        self.ticket_keys: dict[str, str] = {}
+        self.pruned: list[tuple[str, int, bool]] = []
 
-    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> str:
+    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str,
+             ticket_key: str | None = None) -> str:
         return f"via {via_user_ssh}: install gate + gate.conf + key line for {alias}"
 
-    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> None:
+    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str,
+                      ticket_key: str | None = None) -> None:
         self.installed[alias] = {"gate": gate_script, "line": authorized_line, "conf": gate_conf}
+        if ticket_key:
+            self.ticket_keys[alias] = ticket_key
+
+    async def rotate_ticket_key(self, alias: str, ticket_key: str, *, via_user_ssh: str) -> None:
+        self.ticket_keys[alias] = ticket_key
+
+    async def prune_backups(self, alias: str, keep: int, *, via_user_ssh: str, dry_run: bool = False) -> Sequence[str]:
+        self.pruned.append((alias, keep, dry_run))
+        return []
 
     async def uninstall(self, alias: str, *, via_user_ssh: str) -> None:
         self.installed.pop(alias, None)
 
     async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]:
-        return {"installed": alias in self.installed}
+        return {"installed": alias in self.installed, "ticket_key": alias in self.ticket_keys}
 
 
 class FakeSshConfigResolver:

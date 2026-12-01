@@ -110,7 +110,7 @@ class CloudflaredController:
         tmp = Path(tempfile.mkdtemp(prefix="csb-cred-"))
         out = tmp / "cred.json"
         try:
-            rc, o, err = await self._run([self._bin, "--origincert", str(cert), "tunnel", "create",
+            rc, _o, err = await self._run([self._bin, "--origincert", str(cert), "tunnel", "create",
                                           "--cred-file", str(out), name])
             if rc != 0 or not out.is_file():
                 raise TunnelError(f"cloudflared tunnel create failed: {err.strip()[:300]}", rc=rc)

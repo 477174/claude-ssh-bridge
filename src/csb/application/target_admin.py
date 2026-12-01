@@ -54,19 +54,22 @@ class TargetAdmin:
         p = self._payload(alias)
         kw: dict[str, Any] = {}
         if self._minter is not None and (new_key or not (await self._inst.status(alias, via_user_ssh=via)).get("ticket_key")):
-            kw["ticket_key"] = self._minter.rotate(alias)
+            kw["ticket_key"] = secrets.token_hex(32)
         await self._inst.install(alias, p.gate_script, p.authorized_line, p.gate_conf, via_user_ssh=via, **kw)
-        if kw:
+        if kw and self._minter is not None:
+            self._minter.rotate(alias, kw["ticket_key"])  # A9: target first, local second
             await self._rotated(alias)
         return text
 
     async def rotate_ticket_key(self, alias: str, *, via: str) -> None:
         """H1: new key -> target (confirmation in the installer) -> TicketKeyRotated. Needs the owner's own ssh access (`via`).
-        NOTE (contract-requests/HD-A.md): TicketMinter.rotate replaces the local copy before the push; a failed push is repaired by re-running."""
+        Target first, local second (A9)."""
         self._check(alias)
         if self._minter is None:
             raise TicketError("ticket minter not configured", alias=alias)
-        await self._inst.rotate_ticket_key(alias, self._minter.rotate(alias), via_user_ssh=via)
+        key = secrets.token_hex(32)
+        await self._inst.rotate_ticket_key(alias, key, via_user_ssh=via)  # target first (declined/failed => local key unchanged)
+        self._minter.rotate(alias, key)
         await self._rotated(alias)
 
     async def prune_backups(self, alias: str, *, via: str, keep: int = 1, dry_run: bool = False) -> Sequence[str]:

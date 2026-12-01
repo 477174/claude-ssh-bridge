@@ -112,7 +112,7 @@ def rotate_credential(
         if cfg.tunnel.api_token_file and method != "cert":
             api = st.rt.cf_api(read_token(cfg.tunnel.api_token_file), cfg.tunnel.account_id, False)
         rot = TunnelRotator(
-            cfg=cfg, store=st.store, audit=a.audit, clock=a.clock, tunnel=a.tunnel, cert_ops=a.tunnel,  # type: ignore[arg-type]
+            cfg=cfg, store=st.store, audit=a.audit, clock=a.clock, tunnel=a.tunnel, cert_ops=a.tunnel,
             vault=getattr(a, "vault", None),
             credentials_file=expand(cfg.tunnel.credentials_file) if cfg.tunnel.credentials_file else None)
         rep = st.run(rot.rotate(method=method, api=api, cert=cert_path, confirm=st.confirm))  # type: ignore[arg-type]

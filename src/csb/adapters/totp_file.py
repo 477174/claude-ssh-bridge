@@ -10,7 +10,13 @@ from datetime import datetime
 from pathlib import Path
 
 from csb.domain import totp
-from csb.errors import BridgeLockedError, ConfigError, CsbError, InsecurePermissionsError, TotpNotEnrolledError
+from csb.errors import (
+    BridgeLockedError,
+    ConfigError,
+    CsbError,
+    InsecurePermissionsError,
+    TotpNotEnrolledError,
+)
 from csb.ports import SecretVault, TotpEnrolment
 
 VAULT_NAME = "totp"

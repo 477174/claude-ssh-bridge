@@ -113,6 +113,7 @@ class AccessDenied(Event):
     reason_code: str  # invalid_token | access_denied
     remote_addr: str | None = None
     email: str | None = None
+    suppressed: int = 0  # A9: rate-suppressed lines aggregated into this one
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

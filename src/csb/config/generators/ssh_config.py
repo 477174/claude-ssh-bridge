@@ -6,7 +6,7 @@ from csb.config.loader import expand, safe_token, validate_semantics
 from csb.config.schema import Config
 
 _COMMON = (
-    ("IdentitiesOnly", "yes"), ("StrictHostKeyChecking", "yes"),
+    ("IdentitiesOnly", "no"), ("IdentityAgent", "none"), ("StrictHostKeyChecking", "yes"),
     ("GlobalKnownHostsFile", "/dev/null"), ("UpdateHostKeys", "no"), ("BatchMode", "yes"),
     ("ForwardAgent", "no"), ("ClearAllForwardings", "yes"), ("ForwardX11", "no"),
     ("PermitLocalCommand", "no"),
@@ -15,7 +15,6 @@ _COMMON = (
 
 def render(cfg: Config, cfg_hash: str) -> str:
     validate_semantics(cfg)
-    key = quote(str(expand(cfg.ssh.key_path)))
     kh = quote(str(expand(cfg.ssh.known_hosts_path)))
     out = [header(cfg_hash), ""]
     for name in sorted(cfg.aliases):
@@ -25,7 +24,7 @@ def render(cfg: Config, cfg_hash: str) -> str:
         if a.proxy_jump:
             out.append(f"    ProxyJump {a.proxy_jump}")
         out.append("")
-    out += ["Host *", f"    IdentityFile {key}", f"    UserKnownHostsFile {kh}",
+    out += ["Host *", f"    UserKnownHostsFile {kh}",
             f"    ConnectTimeout {cfg.ssh.connect_timeout_s}"]
     out += [f"    {k} {v}" for k, v in _COMMON]
     return "\n".join(out) + "\n"

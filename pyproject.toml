@@ -19,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 csb = "csb.cli.main:app"
+csbu = "csb.cli.main:app"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-cov", "hypothesis", "ruff", "mypy", "testcontainers", "pytest-timeout"]

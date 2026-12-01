@@ -70,7 +70,7 @@ class RequestApproval:
 
     async def _resolve(self, e: Entry) -> None:
         a = e.approval
-        req = ApprovalRequest(a.approval_id, a.request_hash, a.request_id, a.alias, a.argv, a.expires_at)
+        req = ApprovalRequest(a.approval_id, a.request_hash, a.request_id, a.alias, a.argv, a.expires_at, reason=e.reason)
         decision: ApprovalDecision | None = None
         used: ApprovalChannel | None = None
         tasks: dict[asyncio.Task[ApprovalDecision | None], ApprovalChannel] = {}

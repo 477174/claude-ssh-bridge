@@ -37,7 +37,7 @@ def register(app: typer.Typer) -> None:
                                         ("ID", "CLIENT", "KIND", "CREATED", "GRANTS"))
             if pend:
                 text += "\npending consents: " + str(len(pend)) + " (csb consent)"
-            st.out({"sessions": rows, "pending_consents": pend, "clients": clients}, text)
+            st.out({"sessions": rows, "pending_consents": pend, "clients": clients}, text, kind=None if pend or clients else "sessions")
 
     @app.command("clients")
     def clients(ctx: typer.Context, stale: Annotated[bool, typer.Option("--stale", help="only clients with no grant ever and older than 1 h")] = False) -> None:
@@ -48,7 +48,7 @@ def register(app: typer.Typer) -> None:
             text = st.table([(c["client_id"][:8], c["client_name"], c["kind"], c["created_at"] or "-", c["last_grant_at"] or "never",
                               str(c["grants"]), "stale" if c["stale"] else "") for c in rows],
                             ("ID", "CLIENT", "KIND", "CREATED", "LAST GRANT", "GRANTS", "")) if rows else "no clients"
-            st.out({"clients": rows}, text)
+            st.out({"clients": rows}, text, kind="clients")
 
     @app.command("revoke")
     def revoke(ctx: typer.Context, kind: Annotated[str, typer.Argument(help="client <id> | client --stale | grant <id> | all")],

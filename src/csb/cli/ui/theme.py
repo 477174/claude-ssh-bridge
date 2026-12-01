@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 Level = str  # ok | warn | fail | info
 
@@ -29,7 +30,7 @@ BADGES: dict[str, tuple[str, str]] = {  # state -> (label, style)
 LEVEL_OF_STATUS = {"PASS": "ok", "WARN": "warn", "FAIL": "fail"}
 
 
-def badge_state(data: dict) -> str:
+def badge_state(data: dict[str, Any]) -> str:
     """PANIC > LOCKED > ON > OFF."""
     if data.get("panic_locked"):
         return "PANIC"

@@ -19,7 +19,7 @@ def render_sessions(ui: Ui, d: Any, now: datetime) -> None:
     if not items:
         draw_section(ui, Section("Sessions", empty="no grants"))
         return
-    draw_table(ui, [(short_id(str(i.get("id", ""))), str(i.get("client_name") or i.get("client") or "-"), str(i.get("ip") or "-"),
+    draw_table(ui, [(short_id(str(i.get("id") or i.get("grant_id") or "")), str(i.get("client_name") or i.get("client") or "-"), str(i.get("ip") or "-"),
                      ago(i.get("created_at"), now), until(i.get("expires_at"), now)) for i in items],
                ("ID", "CLIENT", "IP", "CREATED", "EXPIRES"))
 
@@ -29,5 +29,5 @@ def render_clients(ui: Ui, d: Any, now: datetime) -> None:
     if not items:
         draw_section(ui, Section("Clients", empty="none"))
         return
-    draw_table(ui, [(short_id(str(i.get("id", ""))), str(i.get("name") or "-"), ago(i.get("created_at"), now),
-                     ago(i.get("last_seen"), now)) for i in items], ("ID", "NAME", "REGISTERED", "LAST SEEN"))
+    draw_table(ui, [(short_id(str(i.get("id") or i.get("client_id") or "")), str(i.get("name") or i.get("client_name") or "-"),
+                     ago(i.get("created_at"), now), ago(i.get("last_seen") or i.get("last_grant_at"), now)) for i in items], ("ID", "NAME", "REGISTERED", "LAST SEEN"))

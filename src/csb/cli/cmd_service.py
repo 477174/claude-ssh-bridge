@@ -41,6 +41,12 @@ def install(ctx: typer.Context, supervisor: Sup = None,
             typer.echo(f"WARNING: service user {user!r} does not exist: DEGRADED same-user mode (no isolation from your account). "
                        "Re-run with --create-user.", err=True)
         path = st.run(app.service_admin(supervisor).install(start=start))
+        ops = st.rt.root_ops()
+        if ops is not None and os.geteuid() == 0:  # H11: root-owned discovery pointer for `csb` run as another user
+            ops.write_pointer(st.store.path().resolve())
+        ops = st.rt.root_ops()
+        if ops is not None and os.geteuid() == 0:  # H11: root-owned discovery pointer for `csb` run as another user
+            ops.write_pointer(st.store.path().resolve())
         st.out({"unit": str(path), "started": start}, f"installed {path}")
 
 

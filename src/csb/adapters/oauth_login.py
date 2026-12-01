@@ -12,8 +12,8 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from csb.config.schema import OAUTH_LOGIN_PATH, OAUTH_SCOPE, Config
 from csb.adapters.mcp_server import REMOTE_ADDR_KEY
+from csb.config.schema import OAUTH_LOGIN_PATH, OAUTH_SCOPE, Config
 from csb.errors import BridgeLockedError, OAuthStoreError, TotpNotEnrolledError
 from csb.ports import AuthTxn, LoginResult, OAuthService
 

@@ -38,6 +38,7 @@ class ApprovalRequest:
     alias: str
     argv: tuple[str, ...]
     expires_at: datetime
+    reason: str | None = None  # A9: shown by the approval channel
 
 
 ApprovalVerdict = Literal["granted", "denied", "expired", "unavailable"]
@@ -156,8 +157,8 @@ class TicketMinter(Protocol):
         """H14: key comes from SecretVault.get("ticket/<alias>") (BridgeLockedError when locked). Raises TicketError when the key is missing/unreadable (fail closed). Never logs key or ticket MAC."""
         ...
 
-    def rotate(self, alias: str) -> str:
-        """Generate a fresh 64-hex key, atomically replace the bridge-side file (0600), return the hex key for the target installer. Old key stops verifying once the target is updated."""
+    def rotate(self, alias: str, key: str | None = None) -> str:
+        """A9: key=None generates a fresh 64-hex key; a given key (64 hex) is installed as-is (target-first rotation). Atomically replace the bridge-side file (0600), return the hex key for the target installer. Old key stops verifying once the target is updated."""
         ...
 
     def destroy(self, alias: str | None = None) -> None:

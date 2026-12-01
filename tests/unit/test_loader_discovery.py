@@ -24,7 +24,7 @@ def test_h11_discovery_order(tmp_path: Path) -> None:
     sysc = tmp_path / "sys.toml"
     sysc.write_text("")
     ptr = _ptr(tmp_path, sysc)
-    kw = dict(home=home, pointer=ptr, pointer_owner_uid=ME)
+    kw = {"home": home, "pointer": ptr, "pointer_owner_uid": ME}
     assert discover_config_path(None, {}, **kw) == sysc  # no user config => pointer
     user.parent.mkdir(parents=True)
     user.write_text("")

@@ -1,8 +1,6 @@
 """H6: status SECURITY block + doctor security_events check (+ H14 LOCKED/UNLOCKED, UnlockFailed counted)."""
 from __future__ import annotations
 
-from datetime import timedelta
-
 from csb.application import Status
 from csb.application.doctor import run_doctor
 from tests.fakes.ports import FakeAuditSink

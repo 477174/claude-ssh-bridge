@@ -35,7 +35,8 @@ def render_message(req: ApprovalRequest) -> str:
     return (
         "csb approval required\n"
         f"alias: {req.alias}\n"
-        f"command: {shlex.join(req.argv)}\n"
+        + (f"reason: {req.reason}\n" if req.reason else "")
+        + f"command: {shlex.join(req.argv)}\n"
         f"argv(json): {json.dumps(list(req.argv))}\n"
         f"approval id: {req.approval_id}\n"
         f"request id: {req.request_id}\n"

@@ -187,7 +187,7 @@ def test_h12_prune_dry_run_removes_nothing(tmp_path):
 
 
 async def test_h12_prune_confirm_and_path_filter(tmp_path):
-    i, seen = mk(tmp_path, yes=False)
+    i, _seen = mk(tmp_path, yes=False)
     outs = ["would-remove /root/.ssh/authorized_keys.csb-bak.20260101000000\nwould-remove /etc/passwd\nremoved /x/authorized_keys.bak\n"]
     i._exec = lambda *a, **k: _ret(outs[0])  # type: ignore[method-assign]
     assert await i.prune_backups("web-1", 1, via_user_ssh="my-admin", dry_run=True) == ["/root/.ssh/authorized_keys.csb-bak.20260101000000"]

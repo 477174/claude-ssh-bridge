@@ -10,7 +10,13 @@ from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from csb.adapters.ssh_openssh import ALIAS_RE, run_capped
-from csb.config.schema import GATE_CONF_PATH, GATE_NONCE_DIR, GATE_PATH, GATE_TICKET_KEY_PATH, AliasCfg
+from csb.config.schema import (
+    GATE_CONF_PATH,
+    GATE_NONCE_DIR,
+    GATE_PATH,
+    GATE_TICKET_KEY_PATH,
+    AliasCfg,
+)
 from csb.errors import AliasNotAllowedError, TargetInstallError, UserAbortError
 
 log = logging.getLogger(__name__)

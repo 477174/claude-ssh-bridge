@@ -14,8 +14,9 @@ import shutil
 import signal
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Collection
-from dataclasses import asdict, dataclass
+import time
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,9 @@ import httpx
 
 from csb import application as app_uc
 from csb import errors as errors_mod
+from csb.adapters import gate_probe, root_checks, tunnel_probe, vault_probe
 from csb.adapters import jwks_verifier as jv
+from csb.adapters import passphrase as passphrase_mod
 from csb.adapters.approval_elicitation import ElicitationChannel
 from csb.adapters.approval_oob import CliApprovalChannel, Ops, approval_ops
 from csb.adapters.audit_file import FileAuditSink
@@ -34,7 +37,12 @@ from csb.adapters.cf_api import CloudflareApiClient
 from csb.adapters.client_metadata_http import HttpClientMetadataFetcher
 from csb.adapters.clock import SystemClock
 from csb.adapters.cloudflared import CloudflaredController
-from csb.adapters.control_socket import ControlSocketServer, control_request
+from csb.adapters.control_socket import (
+    ControlSocketServer,
+    control_request,
+    unlock_ops,
+    unlock_request,
+)
 from csb.adapters.egress_ip import EgressIp
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.mcp_server import McpServer, build_app
@@ -47,23 +55,28 @@ from csb.adapters.process_supervisor import (
     ForegroundSupervisor,
     LaunchdSupervisor,
     SystemdUserSupervisor,
+    run_argv,
 )
+from csb.adapters.secret_vault import FileSecretVault
 from csb.adapters.service_user import OsServiceUserManager
+from csb.adapters.ssh_agent import OpenSshAgent
 from csb.adapters.ssh_config_resolver import SshGResolver
 from csb.adapters.ssh_openssh import OpenSshExecutor
 from csb.adapters.target_installer import OpenSshTargetInstaller
+from csb.adapters.ticket_minter import VaultTicketMinter
 from csb.adapters.totp_file import TotpFileVerifier
 from csb.adapters.tunnel_none import NoneTunnelController
 from csb.application.doctor import OAuthProbe
 from csb.application.oauth_service import OAuthServiceImpl
+from csb.application.unlock import UnlockService
 from csb.config import drift as drift_mod
 from csb.config.generators import authorized_keys, gate, service, ssh_config
 from csb.config.generators import cloudflared as cloudflared_gen
-from csb.config.loader import config_hash, expand, validate_semantics
+from csb.config.loader import config_hash, discover_config_path, expand, validate_semantics
 from csb.config.schema import OAUTH_AS_METADATA_PATH, AliasCfg, Config
 from csb.config.store import TomlConfigStore
 from csb.domain import redirects
-from csb.errors import ConfigError, CsbError
+from csb.errors import ConfigError, CsbError, UnlockFailedError
 from csb.ports import (
     AccessVerifier,
     ApprovalChannel,
@@ -74,6 +87,7 @@ from csb.ports import (
     Notifier,
     OAuthService,
     ProcessSupervisor,
+    SecretVault,
     ServiceUserManager,
     SshConfigResolver,
     SshExecutor,
@@ -87,19 +101,23 @@ KEY_REVOKED_SUFFIX = ".revoked"
 SERVICE_NAME = "csb"
 
 # ---------------- provider registries (config name -> factory) ----------------
-TunnelFactory = Callable[[Config, Path], TunnelController]
 
 
-def _tunnel_cloudflare(cfg: Config, state_dir: Path) -> TunnelController:
+def _tunnel_cloudflare(cfg: Config, state_dir: Path, vault: FileSecretVault | None = None,
+                       runtime_dir: Path | None = None) -> TunnelController:
     t = cfg.tunnel
+    cred = expand(t.credentials_file) if t.credentials_file else None
+    source: Callable[[], bytes] | None = None
+    if vault is not None and runtime_dir is not None and vault.exists():  # H14: tmpfs copy only while ON
+        cred, source = runtime_dir / "tunnel-credentials.json", lambda: vault.get("tunnel_credential")
     return CloudflaredController(
-        bin=t.bin, tunnel_name=t.name or "", credentials_file=expand(t.credentials_file) if t.credentials_file else None,
+        bin=t.bin, tunnel_name=t.name or "", credentials_file=cred, credential_source=source,
         state_dir=state_dir, render=lambda enabled: cloudflared_gen.render(cfg, config_hash(cfg), enabled=enabled))
 
 
-TUNNEL_PROVIDERS: dict[str, TunnelFactory] = {
+TUNNEL_PROVIDERS: dict[str, Callable[..., TunnelController]] = {
     "cloudflare": _tunnel_cloudflare,
-    "none": lambda cfg, state_dir: NoneTunnelController(cfg.server.port),
+    "none": lambda cfg, state_dir, vault=None, runtime_dir=None: NoneTunnelController(cfg.server.port),
 }
 
 
@@ -187,17 +205,17 @@ NOTIFIERS: dict[str, Callable[[Config], Notifier]] = {
     "webhook": lambda cfg: WebhookNotifier(_need(cfg.approval.webhook, "webhook")),  # notify-only
 }
 
-SUPERVISORS: dict[str, Callable[[Path], ProcessSupervisor]] = {
-    "systemd_user": lambda state_dir: SystemdUserSupervisor(),
-    "launchd": lambda state_dir: LaunchdSupervisor(),
-    "foreground": lambda state_dir: ForegroundSupervisor(state_dir),
+SUPERVISORS: dict[str, Callable[..., ProcessSupervisor]] = {  # (state_dir, mdwe)
+    "systemd_user": lambda state_dir, mdwe=True: SystemdUserSupervisor(mdwe=mdwe),
+    "launchd": lambda state_dir, mdwe=True: LaunchdSupervisor(),
+    "foreground": lambda state_dir, mdwe=True: ForegroundSupervisor(state_dir),
 }
 
 
-def build_supervisor(name: str, state_dir: Path) -> ProcessSupervisor:
+def build_supervisor(name: str, state_dir: Path, mdwe: bool = True) -> ProcessSupervisor:
     if name not in SUPERVISORS:
         raise ConfigError(f"unknown supervisor {name!r}; known: {', '.join(sorted(SUPERVISORS))}")
-    return SUPERVISORS[name](state_dir)
+    return SUPERVISORS[name](state_dir, mdwe)
 
 
 def default_supervisor() -> str:
@@ -235,12 +253,12 @@ def _under(p: str, state_dir: Path) -> Path:
     return q if q.is_absolute() else state_dir / q
 
 
-def build_oauth(cfg: Config, state_dir: Path, bus: Any, clock: Clock) -> tuple[OAuthServiceImpl, TotpVerifier, SqliteOAuthStore]:
+def build_oauth(cfg: Config, state_dir: Path, bus: Any, clock: Clock, vault: SecretVault | None = None) -> tuple[OAuthServiceImpl, TotpVerifier, SqliteOAuthStore]:
     """Store + TOTP + CIMD fetcher + service for auth.provider=builtin. The fetcher never follows redirects (O18)."""
     b = cfg.auth.builtin
     owner = service_owner(cfg) if os.geteuid() == 0 else None  # chown honoured only as root
     store = SqliteOAuthStore(_under(b.store_path, state_dir))
-    totp = TotpFileVerifier(_under(b.totp_secret_file, state_dir), owner=owner)
+    totp = TotpFileVerifier(_under(b.totp_secret_file, state_dir), owner=owner, vault=vault)
     fetcher = None
     if b.allowed_client_metadata_urls:
         fetcher = HttpClientMetadataFetcher(
@@ -340,11 +358,24 @@ class App:
     oauth: OAuthService | None = None  # auth.provider == "builtin"
     totp: TotpVerifier | None = None
     oauth_store: SqliteOAuthStore | None = None
+    vault: FileSecretVault | None = None
+    agent: OpenSshAgent | None = None
+    unlock_svc: UnlockService | None = None
+    minter: VaultTicketMinter | None = None
+    idle: app_uc.IdleMonitor | None = None
+    book: app_uc.ApprovalBook | None = None
+    runtime_dir: Path | None = None
+    passphrase: Any = passphrase_mod
+    plaintext_secret_paths: dict[str, str] = field(default_factory=dict)
+    doctor_extra: list[Callable[[], Awaitable[Sequence[tuple[str, str, str]]]]] = field(default_factory=list)
+    loop_ref: dict[str, Any] = field(default_factory=dict)
+    pending_consents_n: list[int] = field(default_factory=lambda: [0])
+    started_at: float = field(default_factory=time.monotonic)
 
     def service_admin(self, supervisor: str | None = None, *, exec_path: str | None = None) -> app_uc.ServiceAdmin:
         """`csb service install|uninstall|status` (supervisor: systemd_user|launchd|foreground; default per platform)."""
         name = supervisor or default_supervisor()
-        sup = build_supervisor(name, self.store.state_dir())
+        sup = build_supervisor(name, self.store.state_dir(), self.cfg.service.mdwe)
         exe = exec_path or shutil.which("csb") or sys.argv[0]
         render = service.launchd_plist if name == "launchd" else service.systemd_unit
         return app_uc.ServiceAdmin(supervisor=sup, name=SERVICE_NAME, unit_text=lambda: render(
@@ -352,7 +383,19 @@ class App:
 
 
 def default_config_path() -> Path:
-    return Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / "csb" / "config.toml"
+    return discover_config_path()
+
+
+def root_ops() -> Any:
+    """`csb service harden` + root doctor checks (adapters.root_checks)."""
+    return root_checks
+
+
+def vault_runtime_dir(cfg: Config) -> Path:
+    if cfg.vault.runtime_dir:
+        return expand(cfg.vault.runtime_dir)
+    base = os.environ.get("XDG_RUNTIME_DIR") or str(Path(tempfile.gettempdir()) / f"csb-{os.getuid()}")
+    return Path(base) / "csb"
 
 
 def control_socket_path(state_dir: Path) -> Path:
@@ -379,11 +422,49 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
         raise ConfigError(f"unknown tunnel provider {cfg.tunnel.provider!r}")
     if cfg.auth.provider not in AUTH_PROVIDERS:
         raise ConfigError(f"unknown auth provider {cfg.auth.provider!r}")
-    tunnel = TUNNEL_PROVIDERS[cfg.tunnel.provider](cfg, sd)
-    oauth, totp, ostore = build_oauth(cfg, sd, bus, clock) if cfg.auth.provider == "builtin" else (None, None, None)
+    loop_ref: dict[str, Any] = {}
+    emitted: set[Any] = set()
+
+    def emit(ev: Any) -> None:  # vault hook (sync, may run in a worker thread) -> bus
+        loop = loop_ref.get("loop")
+        if loop is None:
+            return
+        f = asyncio.run_coroutine_threadsafe(bus.publish(ev), loop)
+        emitted.add(f)
+        f.add_done_callback(emitted.discard)
+
+    runtime_dir = vault_runtime_dir(cfg)
+    plain: dict[str, str] = {"ssh_key": str(expand(cfg.ssh.key_path)),
+                             **{f"ticket/{n}": str(expand(cfg.ticket.key_dir) / f"{n}.key") for n in cfg.aliases}}
+    if cfg.tunnel.credentials_file:
+        plain["tunnel_credential"] = str(expand(cfg.tunnel.credentials_file))
+    if cfg.auth.provider == "builtin":
+        plain["totp"] = str(_under(cfg.auth.builtin.totp_secret_file, sd))
+    vault = FileSecretVault(cfg.vault, clock, vault_dir=expand(cfg.vault.dir), plaintext_paths=plain, emit=emit)
+    agent = OpenSshAgent(runtime_dir, agent_bin=cfg.vault.agent_bin)
+    cred_tmp = runtime_dir / "tunnel-credentials.json"
+
+    def agent_sock() -> str | None:
+        p = agent.socket_path
+        if p:
+            return p
+        s_ = runtime_dir / "agent.sock"  # another process (the server) owns the agent: use its socket while it exists
+        return str(s_) if s_.is_socket() else None
+
+    tunnel = (_tunnel_cloudflare(cfg, sd, vault, runtime_dir) if cfg.tunnel.provider == "cloudflare"
+              else TUNNEL_PROVIDERS[cfg.tunnel.provider](cfg, sd))
+
+    def _wipe_cred() -> None:
+        with contextlib.suppress(OSError):
+            cred_tmp.unlink(missing_ok=True)
+
+    unlock_svc = UnlockService(vault, agent, bus, clock, cfg.vault, idle_minutes=cfg.bridge.idle_auto_off_minutes,
+                               lock_hooks=[_wipe_cred])
+    minter = VaultTicketMinter(vault, cfg.aliases, cfg.ticket, clock)
+    oauth, totp, ostore = build_oauth(cfg, sd, bus, clock, vault if vault.exists() else None) if cfg.auth.provider == "builtin" else (None, None, None)
     verifier = AUTH_PROVIDERS[cfg.auth.provider](cfg, httpx.AsyncClient(follow_redirects=False), **({"service": oauth} if oauth else {}))
     ssh_cfg_path = sd / "ssh" / "config"
-    ssh = OpenSshExecutor(cfg.ssh, cfg.aliases, ssh_cfg_path)
+    ssh = OpenSshExecutor(cfg.ssh, cfg.aliases, ssh_cfg_path, agent_sock=agent_sock)
     host = cfg.tunnel.hostname
     keys = FileKeyStore(expand(cfg.ssh.key_path))
 
@@ -392,19 +473,28 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     state = app_uc.BridgeStateService(store)
     bridge = app_uc.SetBridgeState(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=host, cancel_pending=decide.cancel_all,
                                 oauth=oauth, revoke_grants_on_off=cfg.auth.builtin.revoke_grants_on_off)
+    interval = os.environ.get("CSB_TEST_CHECK_INTERVAL_S")
     idle = app_uc.IdleMonitor(idle_minutes=cfg.bridge.idle_auto_off_minutes, clock=clock, state=state,
-                              pending_count=book.pending_count, disable=lambda actor: bridge.disable(actor=actor))
+                              pending_count=book.pending_count, disable=lambda actor: bridge.disable(actor=actor),
+                              lock=unlock_svc.lock, **({"check_interval_s": float(interval)} if interval else {}))
+    destroy_cred = getattr(tunnel, "destroy_credential", None)
     panic = app_uc.Panic(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=host, cancel_pending=decide.cancel_all,
-                         revoke_key=keys.revoke, aliases=sorted(cfg.aliases), oauth=oauth)
-    approvals = app_uc.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=channels, clock=clock, bus=bus, book=book, decide=decide)
+                         revoke_key=keys.revoke, aliases=sorted(cfg.aliases), oauth=oauth,
+                         destroy_credential=destroy_cred, destroy_tickets=minter.destroy, stop_agent=agent.stop,
+                         lock_vault=lambda reason: vault.lock("panic"))
+    approvals = app_uc.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=channels, clock=clock, bus=bus, book=book, decide=decide,
+                                       grant_channels=cfg.approval.grant_channels,
+                                       allow_inline=lambda a: a in cfg.aliases and cfg.aliases[a].allow_inline_approval)
     egress = EgressIp(clock, cfg.bridge.egress_check_url)
     execute = app_uc.ExecuteCommand(cfg=cfg, clock=clock, bus=bus, ssh=ssh, state=state, book=book, approvals=approvals,
-                                    decide=decide, idle=idle, egress_ip=egress)
+                                    decide=decide, idle=idle, egress_ip=egress, minter=minter, agent_sock=agent_sock)
     metrics, cache = app_uc.Metrics(), app_uc.StatusCache()
     app_uc.wire(bus, notify=app_uc.NotifySubscriber(notifiers, clock, cfg.policy.redact_patterns, cfg.audit.max_arg_chars),
                 metrics=metrics, cache=cache, idle=idle)
+    pending_consents_n = [0]
     status = app_uc.Status(state=state, cache=cache, metrics=metrics, pending=book.pending_count, tunnel=tunnel,
-                           audit=audit, audit_head=lambda: audit.head_hash)
+                           audit=audit, audit_head=lambda: audit.head_hash, vault=vault, idle=idle, clock=clock,
+                           window_h=cfg.audit.security_window_h, pending_consents=lambda: pending_consents_n[0])
     facade = app_uc.BridgeFacade(cfg=cfg, execute=execute, state=state, status=status, idle=idle)
 
     def _ingress_on() -> bool:
@@ -433,17 +523,74 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     def payload(alias: str) -> app_uc.TargetPayload:
         a = cfg.aliases[alias]
         line = authorized_keys.render(keys.public_key(), a.egress_cidrs, allow_any_source=a.allow_any_source)
-        conf = gate.render_conf("enforce", cfg.policy.deny_patterns, [*cfg.policy.read_allowlist, *a.read_patterns])
+        conf = gate.render_conf("enforce", cfg.policy.deny_patterns, [*cfg.policy.read_allowlist, *a.read_patterns],
+                                alias=alias, skew=cfg.ticket.skew_s)
         return app_uc.TargetPayload(gate.script(), line, conf)
 
-    targets = app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases), payload=payload)
+    targets = app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases), payload=payload,
+                                 minter=minter, bus=bus, clock=clock)
     serve_uc = app_uc.Serve(
         cfg=cfg, state=state, set_state=bridge, drift=drift, execute=execute, idle=idle, start_tunnel=tunnel.start,
         stop_tunnel=tunnel.stop, disable_ingress=lambda: tunnel.disable_ingress(host),
         oauth_gc=oauth.gc if oauth else None)
+
+    def _tunnel_probe() -> Awaitable[Sequence[tuple[str, str, str]]]:
+        return _tunnel_checks(cfg, tunnel, cred_tmp if vault.exists() else (expand(cfg.tunnel.credentials_file) if cfg.tunnel.credentials_file else None))
+
+    extra = [gate_probe.build_gate_probe(ssh, lambda: [n for n, a in cfg.aliases.items() if a.target_gate], clock, cfg.ticket.skew_s),
+             vault_probe.build_vault_probe(vault, cfg.vault.scrypt_log2_n)]
+    if cfg.tunnel.provider == "cloudflare":
+        extra.append(_tunnel_probe)
+    extra.append(root_doctor_probe(cfg, sd))
     return App(cfg, store, clock, bus, audit, ssh, tunnel, verifier, channels, notifiers, state, bridge, panic, status,
                decide, drift, apply_cfg, aliases, targets, app_uc.TunnelAdmin(cfg=cfg, tunnel=tunnel),
-               app_uc.KeyAdmin(keys=keys, store=store), facade, serve_uc, cli, egress, oauth, totp, ostore)
+               app_uc.KeyAdmin(keys=keys, store=store), facade, serve_uc, cli, egress, oauth, totp, ostore,
+               vault, agent, unlock_svc, minter, idle, book, runtime_dir, passphrase_mod, plain, extra, loop_ref, pending_consents_n)
+
+
+# ---------------- doctor extras ----------------
+_FINDING = {"FAIL": "fail", "WARN": "warn", "SKIP": "ok"}
+
+
+async def _tunnel_checks(cfg: Config, tunnel: TunnelController, cred: Path | None) -> Sequence[tuple[str, str, str]]:
+    out: list[tuple[str, str, str]] = []
+    try:
+        ver = (await tunnel.status()).cloudflared_version
+    except CsbError as e:
+        return [("tunnel_version", "warn", f"cannot query cloudflared: {e.code}")]
+    prob = tunnel_probe.version_problem(ver, cfg.tunnel.min_version)
+    out.append(("tunnel_version", "warn", prob) if prob else ("tunnel_version", "ok", ver or "unknown"))
+    fs = tunnel_probe.credential_findings(credentials_file=cred, running_as_root=os.geteuid() == 0)
+    for f in fs:
+        out.append(("tunnel_credential", _FINDING.get(f.level, "warn"), f.message if f.level != "SKIP" else f"skipped: {f.message}"))
+    if not fs:
+        out.append(("tunnel_credential", "ok", "no stray credential copies"))
+    return out
+
+
+def root_doctor_probe(cfg: Config, state_dir: Path) -> Callable[[], Awaitable[Sequence[tuple[str, str, str]]]]:
+    """H3/H7/H11 root checks merged into doctor; non-root => skipped (reported ok/skipped)."""
+    async def probe() -> Sequence[tuple[str, str, str]]:
+        names = ("mnt_writable", "unit_inaccessible_paths", "unit_exposure")
+        if os.geteuid() != 0:
+            return [(n, "ok", "skipped (needs root)") for n in names]
+        user = cfg.server.service_user
+        unit = Path(service_unit_dir(user)) / f"{SERVICE_NAME}.service"
+        res = [await root_checks.check_mnt_writable(run_argv, user)]
+        res.append(root_checks.check_unit_text(unit.read_text(encoding="utf-8")) if unit.is_file()
+                   else root_checks.skipped("unit_inaccessible_paths"))
+        res.append(await root_checks.check_exposure(run_argv, f"{SERVICE_NAME}.service")
+                   if unit.is_file() else root_checks.skipped("unit_exposure"))
+        return [(r.name, {"skip": "ok", "ok": "ok", "warn": "warn", "fail": "fail"}[r.status],
+                 r.detail if r.status != "skip" else f"skipped: {r.detail}") for r in res]
+    return probe
+
+
+def service_unit_dir(user: str) -> str:
+    try:
+        return str(Path(pwd.getpwnam(user).pw_dir) / ".config" / "systemd" / "user")
+    except KeyError:
+        return str(Path.home() / ".config" / "systemd" / "user")
 
 
 # ---------------- control socket ----------------
@@ -452,15 +599,29 @@ def control_ops(app: App) -> Ops:
         return asdict(await app.bridge.enable(actor=f"uid:{uid}", clear_panic=bool(a.get("clear_panic"))))
 
     async def off(a: dict[str, Any], uid: int) -> Any:
-        return asdict(await app.bridge.disable(actor=f"uid:{uid}"))
+        try:
+            return asdict(await app.bridge.disable(actor=f"uid:{uid}"))
+        finally:  # H14: off also locks (agent killed, tmpfs credential deleted, vault wiped)
+            if app.unlock_svc is not None:
+                app.unlock_svc.lock("off")
 
     async def panic(a: dict[str, Any], uid: int) -> Any:
-        return asdict(await app.panic.trigger(actor=f"uid:{uid}"))
+        return asdict(await app.panic.trigger(actor=f"uid:{uid}", keep_tunnel_credential=bool(a.get("keep_tunnel_credential"))))
 
     async def status(a: dict[str, Any], uid: int) -> Any:
-        return {**(await app.status.get()).as_dict(), "server": "running"}
+        return await status_dict(app)
 
     ops: Ops = {"on": on, "off": off, "panic": panic, "status": status, **oauth_ops(app)}
+    if app.unlock_svc is not None:
+        vault_ops = unlock_ops(app.unlock_svc)
+        oauth_unlock = ops.get("unlock")  # `csb auth unlock` (clear login lockouts) shares the name with the vault unlock
+
+        async def unlock(a: dict[str, Any], uid: int) -> Any:
+            if "passphrase" in a or oauth_unlock is None:
+                return await vault_ops["unlock"](a, uid)
+            return await oauth_unlock(a, uid)
+        ops.update(vault_ops)
+        ops["unlock"] = unlock
     if app.cli_channel is not None:
         ops.update(approval_ops(app.cli_channel))
     else:
@@ -474,6 +635,60 @@ def control_ops(app: App) -> Ops:
 
         ops.update({"pending": none_pending, "approve": no_cli, "deny": no_cli})
     return ops
+
+
+async def status_dict(app: App) -> dict[str, Any]:
+    """StatusReport + the dashboard keys the UI renders (docs/HD-U-PHASE2.md)."""
+    now = app.clock.now()
+    if app.oauth is not None:
+        app.pending_consents_n[0] = len(await app.oauth.pending_consents())
+    r = (await app.status.get()).as_dict()
+    d: dict[str, Any] = {**r, "server": "running", "locked": r.get("vault") == "LOCKED",
+                         "uptime_s": int(time.monotonic() - app.started_at)}
+    if r.get("idle"):
+        d["idle_elapsed_s"] = int(float(r["idle"]["elapsed_min"]) * 60)
+        d["idle_limit_s"] = int(r["idle"]["limit_min"]) * 60
+    lc = r.get("last_call")
+    if lc:
+        d["last_call"] = {**lc, "ts": lc.get("ts") or lc.get("at")}
+    t = dict(r.get("tunnel") or {})
+    if t:
+        cred = app.runtime_dir / "tunnel-credentials.json" if app.runtime_dir else None
+        t.update(hostname=app.cfg.tunnel.hostname, version=t.get("cloudflared_version"), min_version=app.cfg.tunnel.min_version,
+                 connector_up=bool(t.get("connections")))
+        if app.vault is not None and app.vault.exists() and cred is not None:
+            t["credential"] = "present" if cred.exists() else "absent"
+        d["tunnel"] = t
+    au: dict[str, Any] = {"provider": app.cfg.auth.provider}
+    if app.totp is not None:
+        with contextlib.suppress(CsbError):  # locked vault: state unknown
+            au["totp_confirmed"] = bool(app.totp.confirmed())
+    if app.oauth_store is not None:
+        lo = await app.oauth_store.get_lockout("global")
+        if lo.locked_until is not None and lo.locked_until > now:
+            au["lockout_until"] = lo.locked_until.isoformat()
+        grants = await app.oauth_store.list_grants(active_only=True, now=now)
+        soon = timedelta(days=app.cfg.auth.builtin.session_max_age_days) * 0.8
+        d["sessions"] = {"count": len(grants), "newest": _iso(max((g.created_at for g in grants), default=None)),
+                         "expiring_soon": sum(1 for g in grants if now - g.created_at > soon)}
+    d["auth"] = au
+    if app.book is not None:
+        d["pending_approvals"] = [{"id": e.approval.approval_id, "alias": e.approval.alias,
+                                   "host": app.cfg.aliases[e.approval.alias].host if e.approval.alias in app.cfg.aliases else "?",
+                                   "expires_at": _iso(e.approval.expires_at), "argv": list(e.approval.argv)} for e in app.book.pending()]
+    sec = r.get("security")
+    if sec:
+        d["security"] = {**sec, "window": f"{sec['window_h']}h", "events": sec["counts"]}
+    if app.cfg.bridge.egress_check_url:
+        cur = await app.egress("", next(iter(app.cfg.aliases.values()))) if app.cfg.aliases else None
+        d["egress"] = {"current": cur or "unknown",
+                       "aliases": {n: bool(a.allow_any_source or (cur and _egress_ok(cur, a))) for n, a in app.cfg.aliases.items()}}
+    return d
+
+
+def _egress_ok(ip: str, a: AliasCfg) -> bool:
+    from csb.domain.egress import egress_allowed
+    return egress_allowed(ip, a.egress_cidrs, a.allow_any_source)
 
 
 def _iso(d: datetime | None) -> str | None:
@@ -506,6 +721,14 @@ def oauth_ops(app: App) -> Ops:
                  "created_at": _iso(v.grant.created_at), "expires_at": _iso(v.grant.expires_at),
                  "last_used_at": _iso(v.grant.last_used_at), "revoked_at": _iso(v.grant.revoked_at)} for v in await svc().list_sessions()]
 
+    async def clients(a: dict[str, Any], uid: int) -> Any:
+        impl = svc()
+        rows = await impl.list_clients(stale_only=bool(a.get("stale_only")))  # type: ignore[attr-defined]
+        return [{**asdict(r), "created_at": _iso(r.created_at), "last_grant_at": _iso(r.last_grant_at)} for r in rows]
+
+    async def revoke_stale(a: dict[str, Any], uid: int) -> Any:
+        return {"removed": await svc().revoke_stale_clients(actor=f"uid:{uid}")}  # type: ignore[attr-defined]
+
     async def revoke(a: dict[str, Any], uid: int) -> Any:
         return {"revoked": await svc().revoke(str(a.get("target", "")), actor=f"uid:{uid}")}
 
@@ -532,11 +755,11 @@ def oauth_ops(app: App) -> Ops:
         e = app.totp.show_enrolment()
         return {"secret_b32": e.secret_b32, "otpauth_uri": e.otpauth_uri}
 
-    return {"consent": consent, "consent_deny": consent_deny, "consents": consents, "sessions": sessions, "revoke": revoke, "unlock": unlock,
+    return {"consent": consent, "consent_deny": consent_deny, "consents": consents, "sessions": sessions, "clients": clients, "revoke_stale": revoke_stale, "revoke": revoke, "unlock": unlock,
             "totp_enroll": totp_enroll, "totp_reset": totp_reset, "totp_confirm": totp_confirm, "totp_show_uri": totp_show_uri}
 
 
-_LOCAL_OAUTH = frozenset({"consents", "sessions", "revoke", "unlock"})  # sqlite is multi-process safe; `consent` needs the server
+_LOCAL_OAUTH = frozenset({"consents", "sessions", "clients", "revoke_stale", "revoke", "unlock"})  # sqlite is multi-process safe; `consent` needs the server
 _LOCAL_TOTP = frozenset({"totp_enroll", "totp_reset", "totp_confirm", "totp_show_uri"})
 
 
@@ -592,7 +815,8 @@ def build_asgi(app: App) -> Any:
         extra = {"oauth_routes": build_oauth_routes(app.oauth, cfg), "public_paths": oauth_public_paths(app.oauth, cfg),
                  "resource_metadata_url": resource_metadata_url(app.oauth)}
     return build_app(app.facade, server=cfg.server, auth=cfg.auth, verifier=app.verifier, extract=extract,
-                     public_hostname=cfg.tunnel.hostname, clock=app.clock, publish=app.bus.publish, **extra)
+                     public_hostname=cfg.tunnel.hostname, clock=app.clock, publish=app.bus.publish,
+                     trust_cf_connecting_ip=cfg.audit.trust_cf_connecting_ip, tunnel_provider=cfg.tunnel.provider, **extra)
 
 
 def oauth_doctor_probe(app: App) -> OAuthProbe | None:
@@ -672,6 +896,9 @@ async def serve(config_path: Path | None = None, *, start_enabled: bool = False,
     """`csb serve [--start-enabled]`. Refuses to start on drift/panic-less misconfig; stays locked after panic."""
     app = build(config_path, state_dir=state_dir)
     cfg = app.cfg
+    app.loop_ref["loop"] = asyncio.get_running_loop()
+    if app.unlock_svc is not None:
+        app.unlock_svc.recover()  # crash/boot: stale agent + credential removed; stay LOCKED
     asgi = build_asgi(app)
     srv = McpServer(asgi, cfg.server)
     ctl = ControlSocketServer(control_socket_path(app.store.state_dir()), control_ops(app),
@@ -685,3 +912,40 @@ async def serve(config_path: Path | None = None, *, start_enabled: bool = False,
         await app.serve_uc.run(srv.serve, srv.stop, start_enabled=start_enabled)
     finally:
         await ctl.stop()
+        if app.unlock_svc is not None:
+            app.unlock_svc.lock("stop")
+
+
+async def unlock_cli(app: App, announce: Callable[[str], None], *, tries: int = 3, wait_s: float = 10.0) -> bool:
+    """`csb on`: when a daemon runs and the vault is provisioned but locked, prompt (TTY only) and unlock over the control
+    socket. Returns True when this call unlocked; False when nothing to do (no vault / no daemon / already unlocked)."""
+    if app.vault is None or not app.vault.exists():
+        return False
+    path = control_socket_path(app.store.state_dir())
+    deadline = time.monotonic() + wait_s
+    while not path.exists():
+        if time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(0.2)
+    try:
+        st = await control_request(path, "vault_status")
+    except (OSError, TimeoutError, ValueError):
+        return False
+    data = st.get("data") or {}
+    if not st.get("ok") or data.get("unlocked"):
+        return False
+    announce(f"Bridge is LOCKED. Enter unlock passphrase (input hidden, {tries} tries):")
+    maxf = app.cfg.vault.unlock_max_failures
+    for n in range(1, tries + 1):
+        pw = app.passphrase.prompt_unlock()
+        try:
+            reply = await unlock_request(path, pw)
+        finally:
+            del pw
+        if reply.get("ok"):
+            return True
+        err = reply.get("error") or {}
+        if err.get("code") != UnlockFailedError.code:
+            raise _ERRORS.get(str(err.get("code")), CsbError)(str(err.get("message", "")))
+        announce(f"\u2716 wrong passphrase ({n}/{maxf})")
+    raise UnlockFailedError("unlock failed; next: wait for the lockout to pass, then run `csb on` again")

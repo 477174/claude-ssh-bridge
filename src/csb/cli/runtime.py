@@ -23,6 +23,10 @@ Confirm = Callable[[str], Awaitable[bool]]
 HTTP_TIMEOUT_S = 5.0
 
 
+async def _no_unlock(app: Any, announce: Callable[[str], None]) -> bool:
+    return False
+
+
 @dataclass
 class Runtime:
     store: Callable[[Path | None], ConfigStore]  # config store for --config (no config required to exist)
@@ -46,6 +50,7 @@ class Runtime:
     root_ops: Callable[[], Any] = field(default=lambda: None)  # () -> root_checks-like module (composition-provided; WP-E harden/doctor)
     service_home: Callable[[str], str] = field(default=lambda user: str(Path("~" + user).expanduser()))  # home dir of the service user
     service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
+    unlock: Callable[[Any, Callable[[str], None]], Awaitable[bool]] = _no_unlock  # (app, announce(text)) -> prompted+unlocked (H14; adapters stay in composition)
 
 
 async def http_status(url: str) -> int:
@@ -131,7 +136,7 @@ def real_runtime() -> Runtime:
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
         validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
         jwt_selftest=_selftest(jwt_selftest), oauth_service=lambda app: c.oauth_of(app), oauth_doctor=c.oauth_doctor_probe,
-        service_owner=c.service_owner, root_ops=getattr(c, "root_ops", lambda: None), ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+        service_owner=c.service_owner, root_ops=c.root_ops, unlock=c.unlock_cli, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
 
 
 # ---- H11: root runs as the service user ----

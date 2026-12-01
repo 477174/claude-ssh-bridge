@@ -45,7 +45,7 @@ async def test_h12_revoke_client_clears_txns_codes():
 
 async def test_h12_revoke_client_with_grants_counts_and_revokes():
     w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
-    c, t = await w.tokens()
+    c, _t = await w.tokens()
     assert await w.svc.revoke(c.client_id, actor="t") == 1
     assert await w.store.get_client(c.client_id) is None
     assert w.events(ev.SessionRevoked)[-1].reason == "client_deleted"

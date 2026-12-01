@@ -35,7 +35,13 @@ from csb.config.schema import (
     OAUTH_TOKEN_PATH,
     Config,
 )
-from csb.errors import ClientRegistrationError, ConfigError, CsbError, OAuthStoreError, TooManyPendingError
+from csb.errors import (
+    ClientRegistrationError,
+    ConfigError,
+    CsbError,
+    OAuthStoreError,
+    TooManyPendingError,
+)
 from csb.ports import ClientRegistrationRequest, IssuedTokens, OAuthClient, OAuthService
 
 _GRANTS = ["authorization_code", "refresh_token"]

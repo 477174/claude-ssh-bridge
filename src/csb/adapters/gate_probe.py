@@ -30,7 +30,7 @@ def build_gate_probe(ssh: SshExecutor, aliases: Callable[[], Iterable[str]], clo
         rtt = monotonic() - t0
         m = _PONG.match(res.stdout.strip())
         if res.exit_status != 0 or m is None:
-            return [(f"gate_version:{alias}", "fail", "no valid csb-gate answer (run: csb target install %s)" % alias)]
+            return [(f"gate_version:{alias}", "fail", f"no valid csb-gate answer (run: csb target install {alias})")]
         if m.group(1) != "2" or m.group(2) is None:
             return [(f"gate_version:{alias}", "fail", f"gate version {m.group(1)} != 2 (run: csb target install {alias})")]
         out: list[DoctorCheck] = [(f"gate_version:{alias}", "ok", "2")]

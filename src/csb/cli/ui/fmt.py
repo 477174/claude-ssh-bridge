@@ -24,7 +24,7 @@ def parse_ts(v: object) -> datetime | None:
         return v
     if isinstance(v, str):
         try:
-            return datetime.fromisoformat(v.replace("Z", "+00:00"))
+            return datetime.fromisoformat(v)
         except ValueError:
             return None
     return None

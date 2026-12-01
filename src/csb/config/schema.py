@@ -45,6 +45,10 @@ class ServerCfg(_M):
     service_user: str = DEFAULT_SERVICE_USER
 
 
+class ServiceCfg(_M):
+    mdwe: bool = True  # A9: systemd MemoryDenyWriteExecute=yes in the generated unit
+
+
 class BridgeCfg(_M):
     idle_auto_off_minutes: int = Field(120, ge=0)  # no tool call for N minutes => bridge turns itself off (0 = disabled)
     egress_check_url: str = DEFAULT_EGRESS_CHECK_URL  # https GET returning the public egress IP; "" = disabled (only if EVERY alias has allow_any_source)
@@ -244,6 +248,7 @@ class Config(_M):
     schema_version: Literal[1] = SCHEMA_VERSION
     server: ServerCfg = ServerCfg()
     bridge: BridgeCfg = BridgeCfg()
+    service: ServiceCfg = ServiceCfg()
     auth: AuthCfg
     tunnel: TunnelCfg
     ssh: SshCfg = SshCfg()

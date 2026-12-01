@@ -34,10 +34,10 @@ from csb.events import (
     PanicTriggered,
     RateLimitHit,
     SessionRevoked,
-    TokenIssued,
-    TokenRefreshed,
     TicketIssued,
     TicketKeyRotated,
+    TokenIssued,
+    TokenRefreshed,
     TokenReuseDetected,
     UnlockFailed,
 )

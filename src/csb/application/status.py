@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Callable
-from datetime import timedelta
 from dataclasses import asdict, dataclass, field
+from datetime import timedelta
 from typing import Any
 
 from csb.errors import CsbError

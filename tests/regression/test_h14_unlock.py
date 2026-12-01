@@ -6,7 +6,12 @@ import json
 
 import pytest
 
-from csb.adapters.control_socket import ControlSocketServer, control_request, unlock_ops, unlock_request
+from csb.adapters.control_socket import (
+    ControlSocketServer,
+    control_request,
+    unlock_ops,
+    unlock_request,
+)
 from csb.application.unlock import UnlockService
 from csb.config.schema import VaultCfg
 from csb.errors import BridgeLockedError, SshError, UnlockFailedError
@@ -44,7 +49,7 @@ def test_h14_unlock_starts_agent_with_idle_lifetime():
 
 def test_h14_unlock_rate_limit_and_audit():
     async def go():
-        svc, v, agent, bus, clock, _ = mk(unlock_max_failures=2, unlock_lockout_s=60)
+        svc, v, _agent, bus, clock, _ = mk(unlock_max_failures=2, unlock_lockout_s=60)
         await bad(svc, 2)  # 2nd failure triggers lockout
         fails = [e for e in bus.published if isinstance(e, UnlockFailed)]
         assert len(fails) == 2 and fails[-1].locked_until is not None
@@ -77,7 +82,7 @@ def test_h14_unlock_event_no_secret():
         await svc.unlock(PW, peer_uid=7)
         dump = " ".join(repr(e) for e in bus.published)
         assert "wrong wrong" not in dump and PW not in dump and KEY.decode() not in dump
-        assert [e for e in bus.published if isinstance(e, UnlockFailed)][0].peer_uid is None
+        assert next(e for e in bus.published if isinstance(e, UnlockFailed)).peer_uid is None
     asyncio.run(go())
 
 

@@ -33,15 +33,12 @@ def estimate_bits(pw: str) -> float:
             covered[i:i + len(w)] = [True] * len(w)
             i = low.find(w, i + 1)
     eff = 0
-    prev_d: int | None = None
     for i, c in enumerate(p):
         if covered[i]:
-            prev_d = None
             continue
         if i > 0:
             d = ord(c) - ord(p[i - 1])
             if d in (0, 1, -1):
-                prev_d = d
                 continue
         eff += 1
     return eff * math.log2(pool) if pool else 0.0

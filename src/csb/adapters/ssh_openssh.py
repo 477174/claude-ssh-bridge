@@ -14,7 +14,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from csb.config.schema import GATE_WIRE_VERSION, AliasCfg, SshCfg
-from csb.errors import AliasNotAllowedError, BridgeLockedError, HostKeyMismatchError, SshError, SshTimeoutError
+from csb.errors import (
+    AliasNotAllowedError,
+    BridgeLockedError,
+    HostKeyMismatchError,
+    SshError,
+    SshTimeoutError,
+)
 from csb.ports import SshRequest, SshResult
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")

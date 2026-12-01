@@ -5,7 +5,13 @@ import pytest
 
 from csb.adapters.ssh_openssh import OpenSshExecutor, encode_remote_command, fingerprint_sha256
 from csb.config.schema import AliasCfg, SshCfg
-from csb.errors import AliasNotAllowedError, BridgeLockedError, HostKeyMismatchError, SshError, SshTimeoutError
+from csb.errors import (
+    AliasNotAllowedError,
+    BridgeLockedError,
+    HostKeyMismatchError,
+    SshError,
+    SshTimeoutError,
+)
 from csb.ports import SshExecutor, SshRequest
 from tests.contract._fake_ssh import calls, make_fake_ssh, set_mode
 from tests.fakes.samples import HOST_FP, HOST_KEY

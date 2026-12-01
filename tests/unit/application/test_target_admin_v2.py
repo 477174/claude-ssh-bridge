@@ -1,6 +1,8 @@
 """WP-A: TargetAdmin ticket-key lifecycle (h1_*) and prune plumbing (h12_*)."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from csb.application import TargetAdmin, TargetPayload
@@ -13,11 +15,11 @@ KEY = "ab" * 32
 
 class Minter:
     def __init__(self) -> None:
-        self.rotated: list[str] = []
+        self.rotated: list[tuple[str, str | None]] = []
 
-    def rotate(self, alias: str) -> str:
-        self.rotated.append(alias)
-        return KEY
+    def rotate(self, alias: str, key: str | None = None) -> str:
+        self.rotated.append((alias, key))
+        return key or KEY
 
     def mint(self, alias, argv, request_hash):  # pragma: no cover
         raise NotImplementedError
@@ -59,7 +61,7 @@ def mk(has_key: bool, minter=True):
 async def test_h1_first_install_generates_and_pushes_key():
     t, inst, m, bus = mk(has_key=False)
     await t.install("web-1", via="adm")
-    assert inst.installs == [KEY] and m.rotated == ["web-1"]
+    assert re.fullmatch("[0-9a-f]{64}", inst.installs[0]) and m.rotated == [("web-1", inst.installs[0])]  # A9: target first, local second
     assert [type(e) for e in bus.published] == [TicketKeyRotated] and KEY not in repr(bus.published)
 
 
@@ -68,13 +70,14 @@ async def test_h1_reinstall_keeps_existing_key_unless_new_key():
     await t.install("web-1", via="adm")
     assert inst.installs == [None] and m.rotated == []
     await t.install("web-1", via="adm", new_key=True)
-    assert inst.installs[-1] == KEY
+    assert re.fullmatch("[0-9a-f]{64}", inst.installs[-1]) and m.rotated == [("web-1", inst.installs[-1])]
 
 
 async def test_h1_rotate_ticket_key_publishes():
-    t, inst, _, bus = mk(has_key=True)
+    t, inst, m, bus = mk(has_key=True)
     await t.rotate_ticket_key("web-1", via="adm")
-    assert inst.rotations == [("web-1", KEY)] and bus.published[0].action == "rotated"
+    assert re.fullmatch("[0-9a-f]{64}", inst.rotations[0][1]) and m.rotated == [("web-1", inst.rotations[0][1])]
+    assert bus.published[0].action == "rotated"
     with pytest.raises(TicketError):
         await mk(True, minter=False)[0].rotate_ticket_key("web-1", via="adm")
 

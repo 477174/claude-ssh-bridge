@@ -7,7 +7,7 @@ import sys
 from collections.abc import Awaitable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -69,7 +69,7 @@ class State:
         return ui.make_console(sys.stderr if err else sys.stdout)
 
     def now(self) -> datetime:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
     def out(self, data: Any, text: str | None = None, *, kind: str | None = None) -> None:
         if self.json:

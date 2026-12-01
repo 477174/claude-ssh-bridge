@@ -6,7 +6,7 @@ import hashlib
 import pytest
 
 from csb import events as ev
-from csb.errors import BridgeLockedError, TicketError
+from csb.errors import BridgeLockedError, CsbError, TicketError
 from csb.ports import SshResult
 from tests.fakes.ticket_minter import FakeTicketMinter
 from tests.unit.application.world import CALLER, ScriptedChannel, make_world
@@ -29,7 +29,7 @@ async def test_h1_ticket_only_after_approval(tmp_path):
     m = FakeTicketMinter()
     w = make_world(tmp_path, channels=[ScriptedChannel("cli", "denied")])
     w.execute._minter = m
-    with pytest.raises(Exception):
+    with pytest.raises(CsbError):
         await run(w)
     assert m.minted == [] and w.ssh.calls == []
 

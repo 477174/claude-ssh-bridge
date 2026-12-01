@@ -2,13 +2,13 @@ import re
 
 import pytest
 
+from csb import errors
 from csb.cli.ui import RENDERERS, make_console
 from csb.cli.ui.fmt import ago, escape_token, human_seconds, until
 from csb.cli.ui.hints import HINTS
 from csb.cli.ui.render_approvals import plain_request_text
 from csb.cli.ui.render_doctor import area_of
 from csb.cli.ui.theme import badge_state
-from csb import errors
 
 from .conftest import NOW, Cap
 from .data import APPROVAL, DOCTOR, SESSIONS, STATUS
@@ -58,7 +58,7 @@ def test_h13_approval_escapes_and_never_truncates(render):
     assert "\x00" not in out and "a;b\nc" not in out
     t = plain_request_text(APPROVAL, NOW)
     assert "class: EXEC" in t and "web-1 (ops@10.0.0.5)" in t and "expiry: expires in 5m" in t
-    assert not ANSI.search(t) and "\nc" not in t.replace("\\n", "")
+    assert not ANSI.search(t) and "a;b\nc" not in t
 
 
 def test_h13_no_color_env(render):

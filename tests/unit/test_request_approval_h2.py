@@ -4,14 +4,14 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
+import pytest
+
 from csb import application as app
 from csb import events as ev
 from csb.adapters.approval_elicitation import render_message
 from csb.errors import RateLimitedError
 from csb.ports import ApprovalDecision, ApprovalRequest
 from tests.fakes.ports import FakeApprovalChannel, FakeClock, FakeEventBus
-
-import pytest
 
 EMAIL = "me@example.com"
 
@@ -52,7 +52,7 @@ async def settle(e, n=50):
 
 async def test_h2_elicitation_never_grants_by_default():
     eli, cli = Answer("elicitation", "granted"), FakeApprovalChannel("cli")
-    ra, book, bus, _ = build([eli, cli])
+    ra, _book, bus, _ = build([eli, cli])
     e = await open_(ra)
     for _ in range(30):
         await asyncio.sleep(0)
@@ -74,7 +74,7 @@ async def test_h2_elicitation_grant_channel_without_alias_flag_ignored():
 
 
 async def test_h2_flag_without_grant_channel_ignored():
-    ra, _, bus, _ = build([Answer("elicitation", "granted"), FakeApprovalChannel("cli")], grant=("cli",), inline=True)
+    ra, _, _bus, _ = build([Answer("elicitation", "granted"), FakeApprovalChannel("cli")], grant=("cli",), inline=True)
     e = await open_(ra)
     for _ in range(30):
         await asyncio.sleep(0)
@@ -112,7 +112,7 @@ async def test_h2_other_channels_cancelled_after_decision():
 
 
 async def test_h2_budget_lockout():
-    ra, _, bus, clock = build([Answer("cli", "denied")])
+    ra, _, _bus, clock = build([Answer("cli", "denied")])
     for _ in range(3):
         e = await open_(ra)
         await settle(e)

@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from csb.config.schema import Config
-from csb.errors import CsbError
+from csb.errors import BridgeLockedError, CsbError
 
 from .bridge_state import BridgeStateService, SetBridgeState
 from .config_admin import CheckDrift
@@ -15,7 +15,7 @@ from .execute_command import ExecuteCommand
 from .idle import IdleMonitor
 
 log = logging.getLogger("csb.serve")
-OAUTH_GC_INTERVAL_S = 3600
+OAUTH_GC_INTERVAL_S = 300
 
 
 class Serve:
@@ -51,10 +51,18 @@ class Serve:
         await self._drift.run(raise_on_drift=True)  # refuse to serve on drift
         for w in await self.egress_warnings():
             log.warning("egress mismatch (alias refused at call time): %s", w)
-        await self._start_tunnel()
+        locked = False
+        try:
+            await self._start_tunnel()
+        except BridgeLockedError:  # H14: boot is LOCKED; `csb on` unlocks and starts the tunnel
+            locked = True
+            log.warning("vault locked: tunnel not started until `csb on`")
         v = self._state.view()
-        if start_enabled and not v.panic_locked and not v.key_revoked:
-            await self._set.enable(actor="serve")
+        if start_enabled and not v.panic_locked and not v.key_revoked and not locked:
+            try:
+                await self._set.enable(actor="serve")
+            except BridgeLockedError:
+                log.warning("vault locked: bridge stays off until `csb on`")
         elif not v.enabled:
             try:
                 await self._off_ingress()  # fail safe: a disabled bridge must not be routed
