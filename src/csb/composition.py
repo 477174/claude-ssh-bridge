@@ -1054,3 +1054,22 @@ async def unlock_cli(app: App, announce: Callable[[str], None], *, tries: int = 
             raise _ERRORS.get(str(err.get("code")), CsbError)(str(err.get("message", "")))
         announce(f"\u2716 wrong passphrase ({n}/{maxf})")
     raise UnlockFailedError("unlock failed; next: wait for the lockout to pass, then run `csb on` again")
+
+
+def build_setup(opts: Any, prompter: Any, config_path: Path, on_event: Callable[[Any], None] | None = None) -> Any:
+    """Wire the `csb setup` runner (Amendment 10): real adapters, ports only inside application/setup. Lazy imports: root-only command."""
+    from csb.adapters.daemon_control import SocketDaemonControl
+    from csb.adapters.host_probe import SystemHostProbe
+    from csb.adapters.host_provisioner import SystemHostProvisioner
+    from csb.application.setup import SetupRunner
+    from csb.application.setup_steps import default_steps
+    from csb.events import SetupStepCompleted, SetupStepFailed
+
+    clock, bus = SystemClock(), InProcessEventBus()
+    if on_event is not None:
+        async def _h(ev: Any) -> None:
+            on_event(ev)
+        bus.subscribe(SetupStepCompleted, _h)
+        bus.subscribe(SetupStepFailed, _h)
+    probe, prov, daemon = SystemHostProbe(), SystemHostProvisioner(), SocketDaemonControl(config_path)
+    return SetupRunner(default_steps(probe, prov, daemon, prompter, opts), prompter, bus, clock)
