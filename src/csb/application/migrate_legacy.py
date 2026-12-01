@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 
 from csb.application.setup_steps.render import to_toml
 from csb.config.schema import Config
-from csb.errors import MigrationError
+from csb.errors import MigrationError, SetupBlockedError
 from csb.events import GrantsRevoked, LegacyCleaned
 from csb.ports import (
     Clock,
@@ -139,7 +139,10 @@ class MigrateLegacy:
         old = self.files.old_config(ctx.config_path)
         src = self.files.old_credentials(inv)  # 5. (before the old copy is deleted)
         if src is not None and self.host.service_user_exists(user):
-            self.prov.copy_tunnel_credentials(src, user)
+            try:
+                self.prov.copy_tunnel_credentials(src, user)
+            except SetupBlockedError as e:  # e.g. shredded by a failed first `csb on`: nothing to keep; the tunnel step re-creates it
+                self.prompter.notice("Old tunnel credential unusable; the tunnel will be re-created by setup", [str(e)])
         rep = await self.cleaner.clean(inv, owner=owner, dry_run=False)  # 2-4
         for a in rep.cleaned_targets:
             await self.bus.publish(LegacyCleaned(at=self.clock.now(), kind="target", ref=a))

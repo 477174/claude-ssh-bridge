@@ -239,3 +239,16 @@ async def test_rerun_after_success_is_noop():
     r.w.legacy = LegacyInventory((), (), False)  # what the scan reports once config is v2 and artefacts are gone
     r.log.clear()
     assert await r.uc.run(r.ctx) is None and r.log == []
+
+
+async def test_unusable_old_credential_does_not_block_the_migration():
+    """Regression: a credential shredded by a failed first `csb on` (zero bytes) blocked the whole migration at step 'creds'."""
+    from csb.errors import SetupBlockedError
+    r = Rig()
+
+    def boom(src, user):
+        raise SetupBlockedError("unreadable tunnel credentials", step="creds", fix_hint="x")
+    r.prov.copy_tunnel_credentials = boom
+    await r.uc.run(r.ctx)
+    assert "clean" in r.log and "install_config" in r.log and r.ctx.answers["migrated"] is True
+    assert any("unusable" in t for t, _l in r.prompter.notices)
