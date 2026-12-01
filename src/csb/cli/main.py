@@ -18,6 +18,7 @@ from csb.cli import (
     cmd_doctor,
     cmd_init,
     cmd_key,
+    cmd_secrets,
     cmd_service,
     cmd_sessions,
     cmd_target,
@@ -71,6 +72,7 @@ cmd_init.register(app)
 cmd_config.register(app)
 cmd_alias.register(app)
 cmd_key.register(app)
+cmd_secrets.register(app)
 cmd_target.register(app)
 cmd_tunnel.register(app)
 cmd_bridge.register(app)
