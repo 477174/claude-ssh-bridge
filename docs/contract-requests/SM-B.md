@@ -15,3 +15,9 @@ No frozen-contract change requested. Cross-WP requests / facts:
 ## To WP-G (deletion)
 * `adapters/approval_oob.py` is NOT unused: composition uses `CliApprovalChannel`, `Ops`, `approval_ops`. Keep it, but drop `approval_notification` + the `Notification` import (removed port). Also `adapters/cloudflared.py` `credential_source` kwarg is generic and kept.
 * `application/{key_admin,secrets_admin,target_admin,unlock}.py`, `cli/cmd_{key,secrets,target}.py`, `domain/egress.py`, `config/generators/{authorized_keys,gate,known_hosts,ssh_config}.py` are no longer imported by B code.
+
+## Done by B outside its list (needed to import `composition`)
+* `adapters/approval_oob.py`: dropped `approval_notification` + `Notification` import (port removed); `tests/contract/test_approval_oob.py` lost its one test. WP-G: keep the module (used by composition), do not delete.
+* `tests/fakes/__init__.py` (exports), `adapters/mcp_server.py` (no `approval_elicitation` ContextVars).
+* `tests/unit/application/test_oauth_{service,lockout,world}.py` are WP-C (consent removal) and untouched; `test_oauth_hooks.py` was rewritten without them.
+* `tests/unit/test_{execute_command_h1,request_approval_h2,ticket_vectors,gate_v2_vectors}.py`, `tests/unit/adapters/{test_approval_elicitation_stream,test_egress_ip_reason,test_gate_probe,test_install_gaps}.py`, `tests/contract/test_{notifier,secret_vault,ssh_agent,ssh_config_resolver,ssh_openssh,target_installer}.py`, `tests/integration/test_ssh_openssh_sshd.py`: WP-G deletions (still collection errors on the merged tree until G lands).
