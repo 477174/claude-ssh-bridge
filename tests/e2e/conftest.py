@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,8 @@ def run_stack(compose_file: str) -> str:
         subprocess.run([docker, "compose", *compose, "down", "-v", "--rmi", "local", "--remove-orphans"],
                        capture_output=True, cwd=ROOT, check=False, env=env)
     log = p.stdout + p.stderr
+    if os.environ.get("CSB_E2E_LOG_DIR"):  # keep the full stack log for post-mortems
+        (Path(os.environ["CSB_E2E_LOG_DIR"]) / f"{compose_file}.log").write_text(log)
     require("DONE failed=" in log, f"e2e stack {compose_file} did not run to completion:\n" + log[-4000:])
     return log
 

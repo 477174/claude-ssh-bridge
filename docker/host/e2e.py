@@ -172,7 +172,9 @@ async def s_on_and_oauth_totp_dance_no_consent():
 
 
 async def s_setup_check_green_once_a_client_is_authorized():
-    simlib.csb("--yes", "service", "harden")  # the real host seals new audit segments with the csb-audit-seal.path unit; docker has no systemd
+    # the real host seals new audit segments with the csb-audit-seal.path unit; docker has no systemd: re-running the wizard's units step seals them
+    rc, out = wizard("--reconfigure", "units")
+    assert rc == 0, out[-800:]
     p = simlib.csb("setup", "--check", "--service-user", "csb")
     assert p.returncode == 0, p.stdout[-800:] + p.stderr[-400:]
 
