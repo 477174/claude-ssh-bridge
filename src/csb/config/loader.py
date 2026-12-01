@@ -71,7 +71,7 @@ def check_config_perms(path: Path, service_uid: int | None = None, *, owner_uid:
 
 def _secret_paths(cfg: Config) -> list[str]:
     """Absolute/`~` secret paths only; state-relative ones are checked where the state dir is known (doctor)."""
-    return [c for c in (cfg.tunnel.api_token_file, cfg.tunnel.credentials_file) if c and (c.startswith("~") or c.startswith("/"))]
+    return [c for c in (cfg.tunnel.api_token_file, cfg.tunnel.credentials_file) if c and (c.startswith(("~", "/")))]
 
 
 def check_secret_perms(cfg: Config) -> None:

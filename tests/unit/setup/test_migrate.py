@@ -14,7 +14,7 @@ from csb.errors import MigrationError
 from csb.events import GrantsRevoked, LegacyCleaned
 from csb.ports import LegacyInventory, LegacyReport, SetupContext, SetupOptions
 from tests.fakes.ports import FakeClock, FakeEventBus
-from tests.fakes.setup import FakeSetupHost, FakeSetupPrompter, FakeHostProvisioner, World
+from tests.fakes.setup import FakeHostProvisioner, FakeSetupHost, FakeSetupPrompter, World
 
 V1 = '''
 schema_version = 1

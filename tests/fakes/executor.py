@@ -8,7 +8,7 @@ import struct
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from csb.errors import (
     AccessDeniedError,
@@ -107,7 +107,7 @@ class FakeExecutorServer:
         finally:
             w.close()
 
-    async def __aenter__(self) -> FakeExecutorServer:
+    async def __aenter__(self) -> Self:
         self._srv = await asyncio.start_unix_server(self._serve, path=str(self.path))
         return self
 

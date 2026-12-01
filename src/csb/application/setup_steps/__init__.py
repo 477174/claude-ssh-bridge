@@ -1,7 +1,14 @@
 """The wizard steps over ports. `default_steps` builds all steps (the runner topo-sorts)."""
 from __future__ import annotations
 
-from csb.ports import DaemonControl, HostProbe, HostProvisioner, SetupOptions, SetupPrompter, SetupStep
+from csb.ports import (
+    DaemonControl,
+    HostProbe,
+    HostProvisioner,
+    SetupOptions,
+    SetupPrompter,
+    SetupStep,
+)
 
 from .base import ConfigState, Deps, Migrator, SetupHost, Step
 from .daemon_steps import Connector, Doctor, Totp
@@ -16,7 +23,7 @@ ALL_STEPS: tuple[type[Step], ...] = (Legacy, Preflight, ServiceUser, Install, Cl
 def default_steps(probe: HostProbe, prov: HostProvisioner, daemon: DaemonControl, prompter: SetupPrompter, opts: SetupOptions, *,
                   host: SetupHost, migrate: Migrator | None = None, rerun_command: str = "sudo csb setup") -> list[SetupStep]:
     d = Deps(prompter=prompter, probe=probe, prov=prov, daemon=daemon, host=host, migrate=migrate, rerun_command=rerun_command)
-    steps = [c(d) for c in ALL_STEPS]
+    steps: list[SetupStep] = [c(d) for c in ALL_STEPS]
     return [s for s in steps if s.id == "legacy"] if opts.migrate_only else steps
 
 

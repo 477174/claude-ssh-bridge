@@ -152,7 +152,7 @@ def test_h4_credential_goes_to_state_dir_owned_by_service_user_not_the_config_di
 def test_h4_service_user_can_delete_its_credential_regression_permission_error(tmp_path):
     """Real failure: the service user could not unlink /home/csb/.config/csb/tunnel-credentials.json (root-owned dir): PermissionError."""
     from csb.adapters.daemon_control import run_as_user
-    p, pw, home = _state_prov(tmp_path)
+    p, _pw, _home = _state_prov(tmp_path)
     src = tmp_path / "src.json"
     src.write_bytes(CRED)
     dest = p.copy_tunnel_credentials(src, "nobody")

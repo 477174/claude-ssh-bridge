@@ -120,7 +120,8 @@ class ExecuteCommand:
             try:
                 await asyncio.wait_for(e.done.wait(), timeout=self._wait_s)
             except TimeoutError:
-                await self._decide.expire_if_due(a.approval_id)
+                if self._decide is not None:
+                    await self._decide.expire_if_due(a.approval_id)
                 if e.approval.state == "PENDING":
                     return {"status": "pending", "approval_id": a.approval_id, "expires_at": a.expires_at.isoformat()}
             a = e.approval

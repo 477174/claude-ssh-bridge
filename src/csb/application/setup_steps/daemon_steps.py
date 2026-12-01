@@ -56,18 +56,17 @@ class Connector(Step):
         if not url:
             raise SetupBlockedError("no hostname", step=self.id, fix_hint="sudo csb setup --reconfigure tunnel")
         h, p = self.d.host, self.d.prompter
-        set_bridge = getattr(h, "set_bridge", None)  # optional adapter extension: tunnel + executor ON while waiting (see docs/contract-requests/SM-D.md)
         was_on = await h.executor_on()
-        if set_bridge is not None and not was_on:
-            await set_bridge(True)
+        if not was_on:
+            await h.set_bridge(True)
         p.notice("Add the connector in Claude", claude_steps(url))
         granted = False
         try:
             if ctx.opts.first_grant_timeout_s > 0:
                 granted = await p.wait_first_grant(h.has_grants, ctx.opts.first_grant_timeout_s)
         finally:
-            if set_bridge is not None and not was_on and not granted:
-                await set_bridge(False)  # nothing was granted: nothing to lose by switching off
+            if not was_on and not granted:
+                await h.set_bridge(False)  # nothing was granted: nothing to lose by switching off
         ctx.answers["first_grant"] = granted
         p.notice("Connected" if granted else "No client connected yet",
                  ["The bridge is ON; run `sudo csb off` when you are done." if granted and not was_on

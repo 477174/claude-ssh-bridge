@@ -130,9 +130,8 @@ def test_default_config_follows_the_pointer_when_its_dir_is_root_owned(tmp_path,
 
 
 def test_migrate_command_is_dry_run_capable_and_passes_the_flag(monkeypatch):
-    from typer.testing import CliRunner
-
     import typer
+    from typer.testing import CliRunner
     seen = {}
     monkeypatch.setattr(cmd_setup, "run_setup", lambda st, opts, **kw: seen.update(opts=opts, kw=kw) or 0)
     monkeypatch.setattr(cmd_setup, "S", lambda ctx: SimpleNamespace(yes=False))

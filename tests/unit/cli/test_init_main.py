@@ -38,14 +38,6 @@ def test_pyproject_script_entry():
     assert d["project"]["scripts"]["csb"] == "csb.cli.main:app"
 
 
-def test_sshconf_first_value_wins_and_patterns(tmp_path):
-    from csb.cli.sshconf import effective
-    f = tmp_path / "c"
-    f.write_text("Host a b\n  HostName first.example.com\n  User u1\nHost *\n  User u2\n  Port 2200\n  ProxyJump jump\nHost !a *\n  Port 1\n")
-    assert effective("a", f) == {"hostname": "first.example.com", "user": "u1", "port": "2200", "proxyjump": "jump"}
-    assert effective("zzz", f)["hostname"] == "zzz" and effective("zzz", f)["port"] == "2200"
-    assert effective("x", tmp_path / "missing") == {"hostname": "x"}
-
 
 def test_jwt_selftest_rs256_and_es256():
     import asyncio

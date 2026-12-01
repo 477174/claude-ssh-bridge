@@ -25,7 +25,7 @@ class SshdTarget:
 
 
 def _run(*cmd: str, **kw: object) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True, check=True, **kw)  # type: ignore[call-overload]
+    return subprocess.run(cmd, capture_output=True, text=True, check=True, **kw)  # type: ignore[call-overload,no-any-return]
 
 
 @pytest.fixture(scope="session")

@@ -23,7 +23,13 @@ from csb.adapters.daemon_control import run_sync
 from csb.adapters.process_supervisor import Runner, run_argv
 from csb.adapters.service_user import create_argv
 from csb.config.generators import executor as exec_gen
-from csb.config.loader import SYSTEM_INSTALL_META, config_hash, parse_config, read_config_pointer, read_install_exe
+from csb.config.loader import (
+    SYSTEM_INSTALL_META,
+    config_hash,
+    parse_config,
+    read_config_pointer,
+    read_install_exe,
+)
 from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
 from csb.errors import ConfigError, SetupBlockedError
 

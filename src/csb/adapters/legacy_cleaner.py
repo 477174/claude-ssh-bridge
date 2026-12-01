@@ -18,6 +18,7 @@ import tomllib
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from csb.errors import MigrationError
 from csb.ports import Clock, LegacyInventory, LegacyReport
@@ -146,9 +147,9 @@ def scan_legacy(config_path: Path, *, pointer: Path | None = None, service_home:
         secrets.append(d)
         if d.name == "run":
             secrets.append(d / "agent.sock")
-    for base in (state, conf_dir):
-        if base is not None and base.is_dir():
-            secrets += list(base.glob("vault.json")) + list(base.glob("*.enc")) + list(base.glob("*.enc.tmp*"))
+    for root in (state, conf_dir):
+        if root is not None and root.is_dir():
+            secrets += list(root.glob("vault.json")) + list(root.glob("*.enc")) + list(root.glob("*.enc.tmp*"))
     found = [p for p in dict.fromkeys(secrets) if os.path.lexists(p)]
     evidence = bool(old or found)
     extra: list[Path] = []
@@ -306,8 +307,8 @@ class SystemLegacyFiles:
         dest = (home / STATE_REL / "tunnel-credentials.json") if home else None
         return next((c for c in cands if c.is_file() and not c.is_symlink() and c != dest), None)
 
-    def backup_config(self, old: OldConfigText) -> Path:
-        bak = old.path.with_name(old.path.name + ".v1.bak")
+    def backup_config(self, old: Any) -> Path:
+        bak: Path = old.path.with_name(old.path.name + ".v1.bak")
         if not bak.exists():
             fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -330,7 +331,7 @@ class SystemLegacyFiles:
             Path(tmp).unlink(missing_ok=True)
             raise
 
-    def retire_config(self, old: OldConfigText, new_path: Path) -> None:
+    def retire_config(self, old: Any, new_path: Path) -> None:
         if old.path != new_path:
             old.path.unlink(missing_ok=True)
 

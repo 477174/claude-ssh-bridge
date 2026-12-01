@@ -591,9 +591,10 @@ class SetupHost(Protocol):
     def totp_confirmed(self) -> bool: ...
     async def alias_test(self, alias: str) -> bool: ...  # executor probe through the owner's ssh
     async def executor_on(self) -> bool: ...  # executor state file says ON
+    async def set_bridge(self, on: bool) -> None: ...  # executor + daemon/tunnel ON/OFF together (connector step)
     async def has_grants(self) -> bool: ...  # some MCP client is already authorized
     async def doctor_failures(self) -> Sequence[str]: ...  # one line per FAIL check
-    def legacy_found(self) -> "LegacyInventory": ...  # read-only scan (§8 of Amendment 13)
+    def legacy_found(self) -> LegacyInventory: ...  # read-only scan (§8 of Amendment 13)
 
 
 @dataclass(frozen=True, slots=True)

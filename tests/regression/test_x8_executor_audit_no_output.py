@@ -29,7 +29,7 @@ async def test_exec_audited_without_output(env):
     r = await env.call(env.exec_req(["echo", "a" * 5000]))
     assert LEAK in r["stdout"]  # the caller gets output ...
     assert LEAK not in env.audit_text()  # ... the audit never does
-    start, end = [x["payload"] for x in env.audit_lines() if x["type"].startswith("executor.exec")]
+    _start, end = [x["payload"] for x in env.audit_lines() if x["type"].startswith("executor.exec")]
     assert end["op"] == "exec" and end["peer_uid"] and end["alias"] == "web" and end["exit_status"] == 0
     assert end["bytes"] == len(LEAK) * 2 + 1 + 4 and end["duration_ms"] >= 0
     assert len(end["argv"][1]) <= 2001  # clipped to audit.max_arg_chars (+ ellipsis)

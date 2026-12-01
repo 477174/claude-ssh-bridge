@@ -8,7 +8,13 @@ from csb.adapters.clock import SystemClock
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.executor_client import ExecutorClient
 from csb.config.schema import ApprovalCfg, AuditCfg, ExecutorCfg
-from csb.errors import BridgeDisabledError, ConfigError, CsbError, ExecutorUnavailableError, PanicLockedError
+from csb.errors import (
+    BridgeDisabledError,
+    ConfigError,
+    CsbError,
+    ExecutorUnavailableError,
+    PanicLockedError,
+)
 from csb.events import BridgeEnabled, CommandStarted
 from tests.fakes.executor import FakeExecutorServer
 from tests.fakes.samples import T0, sample_config
@@ -86,6 +92,9 @@ def test_service_state_dir_of_daemon_when_caller_is_not_the_service_user(tmp_pat
     cfg = sample_config()
     store = type("S", (), {"state_dir": lambda self: tmp_path / "mine"})()
     me = pwd.getpwuid(os.geteuid())
+    def _missing(n):
+        raise KeyError(n)
+    monkeypatch.setattr(c.pwd, "getpwnam", _missing)
     assert c.service_state_dir(cfg, store) == tmp_path / "mine"  # service user does not exist => caller's own
     monkeypatch.setattr(c.pwd, "getpwnam", lambda n: type("P", (), {"pw_uid": os.geteuid() + 1, "pw_dir": "/home/csb"})())
     assert str(c.service_state_dir(cfg, store)) == "/home/csb/.local/state/csb"

@@ -5,7 +5,12 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-from csb.adapters.legacy_cleaner import SystemLegacyCleaner, SystemLegacyFiles, find_old_config, scan_legacy
+from csb.adapters.legacy_cleaner import (
+    SystemLegacyCleaner,
+    SystemLegacyFiles,
+    find_old_config,
+    scan_legacy,
+)
 from csb.application.migrate_legacy import v1_to_v2
 from csb.config.schema import Config
 from tests.fakes.ports import FakeClock
@@ -31,7 +36,7 @@ def machine(tmp_path: Path, *, v1: bool = True):
 
 
 def test_scan_finds_every_legacy_artefact_and_targets(tmp_path):
-    home, state, conf = machine(tmp_path)
+    home, _state, _conf = machine(tmp_path)
     inv = scan_legacy(tmp_path / "etc" / "config.toml", pointer=None, service_home=home)
     assert inv.old_config is True and inv.targets == ("crm_server_connect", "farmaeasy_server_connection")
     names = {str(p.relative_to(home)) for p in inv.local_paths}
@@ -60,7 +65,7 @@ def test_scan_clean_host_is_empty(tmp_path):
 
 
 def test_scan_follows_the_pointer_to_the_old_config(tmp_path):
-    home, _s, conf = machine(tmp_path)
+    _home, _s, conf = machine(tmp_path)
     ptr = tmp_path / "config-path"
     ptr.write_text(str(conf / "config.toml"))
     old = find_old_config(tmp_path / "etc" / "config.toml", pointer=ptr, service_home=None)
@@ -92,6 +97,7 @@ async def test_full_real_tree_migration_then_scan_is_empty_and_no_new_files_touc
     text = v1_to_v2(old.text, owner="root")
     import os
     import pwd
+
     import pytest
     if os.geteuid() == 0:
         files.install_config(cfgp, text, pwd.getpwuid(0).pw_name)

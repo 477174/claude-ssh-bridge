@@ -61,7 +61,7 @@ def frame_length(header: bytes, max_bytes: int) -> int:
     (n,) = HEADER.unpack(header)
     if n == 0 or n > max_bytes:
         raise WireError("executor_unavailable", "frame_size")
-    return n
+    return int(n)
 
 
 def decode_body(body: bytes) -> dict[str, Any]:
@@ -123,13 +123,13 @@ def parse_request(obj: Mapping[str, Any]) -> Request:
             raise WireError("executor_unavailable", "malformed_request")
         return Request(op=op, on=on, reason=reason[:200])
     alias = obj.get("alias")
-    if not valid_alias(alias):
+    if not isinstance(alias, str) or not valid_alias(alias):
         raise WireError("alias_not_allowed", "alias_not_allowed")
     if op == "probe":
         return Request(op=op, alias=alias)
     argv = validate_argv(obj.get("argv"))
     t, m = obj.get("timeout_s"), obj.get("max_output_bytes")
-    if not (_is_int(t) and _is_int(m) and t >= 1 and m >= 1):
+    if not (isinstance(t, int) and isinstance(m, int) and _is_int(t) and _is_int(m) and t >= 1 and m >= 1):
         raise WireError("ssh_error", "invalid_limits")
     return Request(op=op, alias=alias, argv=argv, timeout_s=t, max_output_bytes=m)
 

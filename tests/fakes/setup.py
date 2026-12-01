@@ -220,7 +220,7 @@ class FakeMigrate:
         self.w, self.report = w, report or LegacyReport((), (), (), False)
         self.dry_runs: list[bool] = []
 
-    async def run(self, ctx, *, dry_run: bool = False):  # noqa: ANN001
+    async def run(self, ctx, *, dry_run: bool = False):
         self.w.calls.append(("migrate", dry_run))
         self.dry_runs.append(dry_run)
         if not dry_run:

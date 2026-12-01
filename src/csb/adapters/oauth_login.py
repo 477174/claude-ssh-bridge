@@ -3,7 +3,6 @@ Never echoes the TOTP value, tokens or codes. TOTP alone authorizes (no wait pag
 from __future__ import annotations
 
 from html import escape
-from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from starlette.requests import Request

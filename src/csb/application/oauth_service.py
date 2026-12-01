@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Any, cast
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from csb.config.schema import OAUTH_SCOPE, Config
@@ -430,7 +431,7 @@ class OAuthServiceImpl:
         now = self._now()
         n = await self._store.revoke_all(reason, now)
         if n and reason in _SESSION_REVOKED_REASONS:  # idle/migration (not in SessionRevoked.reason): callers publish GrantsRevoked
-            await self._bus.publish(SessionRevoked(at=now, grant_id=None, client_id=None, count=n, reason=reason, actor=actor))
+            await self._bus.publish(SessionRevoked(at=now, grant_id=None, client_id=None, count=n, reason=cast(Any, reason), actor=actor))
         return n
 
     async def totp_enrol(self, *, reset: bool, actor: str) -> TotpEnrolment:

@@ -15,7 +15,17 @@ from csb.application.setup_steps.render import to_toml
 from csb.config.schema import Config
 from csb.errors import MigrationError
 from csb.events import GrantsRevoked, LegacyCleaned
-from csb.ports import Clock, EventBus, HostProvisioner, LegacyCleaner, LegacyInventory, LegacyReport, SetupContext, SetupHost, SetupPrompter
+from csb.ports import (
+    Clock,
+    EventBus,
+    HostProvisioner,
+    LegacyCleaner,
+    LegacyInventory,
+    LegacyReport,
+    SetupContext,
+    SetupHost,
+    SetupPrompter,
+)
 
 
 class OldConfigView(Protocol):
@@ -65,11 +75,11 @@ def v1_to_v2(text: str, *, owner: str) -> str:
     data.setdefault("executor", {})["owner"] = owner
     data.setdefault("auth", {})["provider"] = "builtin"
     for path in _STATE_RELATIVE:
-        d: Any = data
+        node: Any = data
         for k in path[:-1]:
-            d = d.get(k) if isinstance(d, dict) else None
-        if isinstance(d, dict):
-            d.pop(path[-1], None)
+            node = node.get(k) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(path[-1], None)
     if "credentials_file" in raw.get("tunnel", {}):
         data.setdefault("tunnel", {})["credentials_file"] = "tunnel-credentials.json"
     for _ in range(25):  # drop values the new schema rejects (e.g. old approval.mode), keep everything valid
@@ -79,9 +89,9 @@ def v1_to_v2(text: str, *, owner: str) -> str:
         except ValidationError as e:
             err = e.errors()[0]
             loc = list(err["loc"])
-            d = data
-            for k in loc[:-1]:
-                d = d.get(k) if isinstance(d, dict) else None
+            d: Any = data
+            for lk in loc[:-1]:
+                d = d.get(lk) if isinstance(d, dict) else None
             if err["type"] == "missing" or loc[0] == "aliases" or not isinstance(d, dict) or loc[-1] not in d:  # never silently drop aliases
                 raise MigrationError("old config cannot be converted: " + ".".join(str(x) for x in loc) + f" ({err['type']})") from None
             del d[loc[-1]]

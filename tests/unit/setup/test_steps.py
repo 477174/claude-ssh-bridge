@@ -191,7 +191,7 @@ async def test_config_v2_executor_owner_aliases_names_only_state_relative_paths(
     cfg = rig.w.config.cfg
     assert cfg.schema_version == 2 and cfg.executor.owner == "alice" and set(cfg.aliases) == {"web", "db"}
     assert cfg.tunnel.credentials_file == "tunnel-credentials.json" and cfg.auth.provider == "builtin" and cfg.approval.mode == "none"
-    text = [c for c in rig.w.calls if c[0] == "write_config"][0][3]
+    text = next(c for c in rig.w.calls if c[0] == "write_config")[3]
     for forbidden in ("host_key", "egress", "target_gate", "key_path", "[vault]", "[ticket]", "/home/"):
         assert forbidden not in text
     assert (await rig.step("config").detect(ctx)).status == "done"

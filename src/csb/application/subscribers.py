@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+
 from csb.errors import CsbError
 from csb.events import (
     AccessDenied,

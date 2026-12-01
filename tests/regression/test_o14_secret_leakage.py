@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.integration.test_oauth_support import BASE, CB, oauth_stack, pkce
+from tests.integration.test_oauth_support import CB, oauth_stack, pkce
 
 pytestmark = pytest.mark.integration
 

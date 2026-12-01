@@ -10,9 +10,9 @@ from csb.ports import (
     DaemonControl,
     HostProbe,
     HostProvisioner,
+    LegacyReport,
     SetupContext,
     SetupHost,
-    LegacyReport,
     SetupPrompter,
     StepState,
 )

@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 
-
 def test_on_has_no_prompt_turns_executor_on_then_daemon(cli, svc):
-    code, out = cli.js("on")
+    code, _out = cli.js("on")
     assert code == 0 and svc.exec.on is True and svc.exec.set_on_calls == [(True, "csb on")]
     assert [o for o, _ in svc.ops] == ["status", "on"]
     assert svc.store_obj.read_state()["enabled"] is True and svc.tunnel.ingress is True
@@ -46,7 +45,7 @@ def test_on_executor_unreachable_fails_closed(cli, svc):
 
 def test_off_executor_off_daemon_off(cli, svc):
     cli("on")
-    code, out = cli.js("off")
+    code, _out = cli.js("off")
     assert code == 0 and svc.exec.on is False and svc.exec.set_on_calls[-1] == (False, "csb off")
     assert svc.store_obj.read_state()["enabled"] is False and svc.tunnel.ingress is False
 
@@ -91,7 +90,7 @@ def test_panic_without_root_warns_but_still_locks(cli, svc):
 
 def test_panic_with_executor_already_stopped(cli, svc):
     svc.exec.down = True
-    code, out = cli.js("panic", "--yes")
+    code, _out = cli.js("panic", "--yes")
     assert code == 0 and svc.store_obj.read_state()["panic_locked"] is True
 
 

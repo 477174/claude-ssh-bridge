@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from csb.config.schema import (
-    EXECUTOR_AUDIT_PATH, EXECUTOR_MAX_REQUEST_BYTES, EXECUTOR_STATE_PATH, STATE_FILE_MODE, SYSTEM_CONFIG_POINTER, Config,
+    EXECUTOR_AUDIT_PATH,
+    EXECUTOR_MAX_REQUEST_BYTES,
+    EXECUTOR_STATE_PATH,
+    STATE_FILE_MODE,
+    SYSTEM_CONFIG_POINTER,
+    Config,
 )
 from csb.domain import exec_wire as w
 from csb.domain.audit_chain import GENESIS, compute_hash
@@ -32,7 +37,7 @@ _AUDIT_TAIL = 65536
 def peer_uid(sock: socket.socket) -> int:
     """Kernel-attested uid of the connected peer (SO_PEERCRED). The single peer-cred seam."""
     _pid, uid, _gid = _CRED.unpack(sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
-    return uid
+    return int(uid)
 
 
 def _now() -> datetime:
@@ -78,7 +83,7 @@ class Executor:
         self._pointer, self._state, self._runner, self._trusted = pointer, state_path, runner, trusted_uid
         self._audit = ChainedAudit(audit_path, now)
         self._peer_uid, self._uid_of, self._environ, self._now = peer_uid_fn, uid_of or _pwd_uid, environ or os.environ, now
-        self._cfg: tuple[tuple, Config] | None = None
+        self._cfg: tuple[tuple[Any, ...], Config] | None = None
         self.inflight = 0
         self.active = 0  # open connections (idle-exit)
 
@@ -100,7 +105,7 @@ class Executor:
             if self._cfg and self._cfg[0] == key:
                 return self._cfg[1]
             cfg = Config.model_validate(tomllib.loads(path.read_text()))
-        except Exception as e:  # noqa: BLE001 - any failure => deny everything
+        except Exception as e:
             self._cfg = None
             raise w.WireError("executor_unavailable", "config_invalid") from e
         self._cfg = (key, cfg)
@@ -172,7 +177,7 @@ class Executor:
             if e.message not in ("frame_size", "short_header"):
                 await self._reply(writer, w.err_reply(e.code, e.message))
             return
-        except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
             self._try_audit("rejected", peer_uid=uid, code="executor_unavailable", message="read_timeout")
             return
         if not w.permitted(req.op, req.on, uid, service, owner):

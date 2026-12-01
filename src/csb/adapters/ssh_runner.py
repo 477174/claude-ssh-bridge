@@ -49,7 +49,7 @@ async def run_ssh(argv: Sequence[str], *, env: Mapping[str, str], timeout_s: int
     task = asyncio.ensure_future(work())
     try:
         await asyncio.wait_for(task, timeout_s)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         _killpg(proc.pid)
         task.cancel()
         await proc.wait()

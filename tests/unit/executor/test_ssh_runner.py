@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import time
@@ -35,7 +36,7 @@ async def test_cap_truncates_and_kills_group(tmp_path):
     t = time.monotonic()
     o = await run_ssh([PY, "-c", code], env=ENV, timeout_s=30, max_output_bytes=1000)
     assert o.truncated and len(o.stdout) == 1000 and time.monotonic() - t < 10
-    time.sleep(0.3)
+    await asyncio.sleep(0.3)
     assert not alive(int(pidf.read_text()))
 
 
@@ -44,7 +45,7 @@ async def test_timeout_killpg(tmp_path):
     code = f"import subprocess,time;p=subprocess.Popen(['sleep','300']);open({str(pidf)!r},'w').write(str(p.pid));time.sleep(300)"
     with pytest.raises(SshTimeoutError):
         await run_ssh([PY, "-c", code], env=ENV, timeout_s=1, max_output_bytes=1024)
-    time.sleep(0.3)
+    await asyncio.sleep(0.3)
     assert not alive(int(pidf.read_text()))
 
 

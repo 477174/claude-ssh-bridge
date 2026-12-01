@@ -14,6 +14,7 @@ import shutil
 import signal
 import sys
 import time
+import tomllib
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -45,7 +46,9 @@ from csb.adapters.process_supervisor import (
     LaunchdSupervisor,
     SystemdUserSupervisor,
     run_argv,
-    stop_executor_units,
+)
+from csb.adapters.process_supervisor import (
+    stop_executor_units as stop_executor_units,  # noqa: PLC0414 - re-exported for cli.runtime
 )
 from csb.adapters.service_user import OsServiceUserManager
 from csb.adapters.totp_file import TotpFileVerifier
@@ -56,7 +59,7 @@ from csb.config import drift as drift_mod
 from csb.config.generators import cloudflared as cloudflared_gen
 from csb.config.generators import service
 from csb.config.loader import config_hash, discover_config_path, expand, validate_semantics
-from csb.config.schema import OAUTH_AS_METADATA_PATH, Config
+from csb.config.schema import EXECUTOR_SOCKET_PATH, OAUTH_AS_METADATA_PATH, Config
 from csb.config.store import TomlConfigStore, forbid_root_state
 from csb.domain import redirects
 from csb.errors import ConfigError, CsbError
@@ -165,6 +168,14 @@ def build_cf_api(token: str, account_id: str | None, *, dry_run: bool) -> Cloudf
 
 def build_service_user_manager(confirm: Callable[[str], Awaitable[bool]]) -> ServiceUserManager:
     return OsServiceUserManager(confirm)
+
+
+def build_executor_at(config_path: Path) -> ExecutorClient:
+    """Executor client for the wizard: socket path from the (possibly not yet written) config, else the frozen default."""
+    try:
+        return ExecutorClient(str(tomllib.loads(Path(config_path).read_text()).get("executor", {}).get("socket_path", EXECUTOR_SOCKET_PATH)))
+    except (OSError, ValueError):
+        return ExecutorClient(EXECUTOR_SOCKET_PATH)
 
 
 def build_executor(cfg: Config) -> ExecutorClient:
@@ -333,7 +344,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
                                         max_failures=cfg.approval.max_failures, failure_lockout_s=cfg.approval.failure_lockout_s)
                  if use_approval else None)
     execute = app_uc.ExecuteCommand(cfg=cfg, clock=clock, bus=bus, ssh=executor, state=state, idle=idle,
-                                    **({"book": book, "approvals": approvals, "decide": decide} if use_approval else {}))
+                                    book=book if use_approval else None, approvals=approvals, decide=decide if use_approval else None)
     metrics, cache = app_uc.Metrics(), app_uc.StatusCache()
     app_uc.wire(bus, metrics=metrics, cache=cache, idle=idle)
     status = app_uc.Status(state=state, cache=cache, metrics=metrics, pending=book.pending_count, tunnel=tunnel,
@@ -724,8 +735,52 @@ def build_setup(opts: Any, prompter: Any, config_path: Path, on_event: Callable[
             on_event(ev)
         bus.subscribe(SetupStepCompleted, _h)
         bus.subscribe(SetupStepFailed, _h)
-    probe, prov = SystemHostProbe(), SystemHostProvisioner()
+    from csb.adapters.daemon_control import run_as_user, service_state_dir
+    from csb.adapters.legacy_cleaner import SystemLegacyCleaner, SystemLegacyFiles, owner_ssh_run
+    from csb.application.migrate_legacy import MigrateLegacy
+    from csb.config.loader import read_config_pointer
+
+    probe = SystemHostProbe(owner=opts.owner, service_user=opts.service_user)
+    prov = SystemHostProvisioner()
     daemon = SocketDaemonControl(config_path)
-    host = SystemSetupHost(config_path, probe=probe, daemon=daemon)
-    steps = default_steps(probe, prov, daemon, prompter, opts, host=host, rerun_command="sudo csb setup")
+    executor = build_executor_at(config_path)
+    host = SystemSetupHost(config_path, probe=probe, daemon=daemon, executor=executor, ssh=executor, owner=opts.owner)
+
+    def _service_home() -> Path | None:
+        try:
+            return service_state_dir(opts.service_user).parents[2]
+        except KeyError:
+            return None
+
+    def _pointer() -> Path | None:
+        try:
+            return read_config_pointer()
+        except CsbError:
+            return None
+
+    async def _revoke_all() -> int:
+        """Migration revoke with the daemon STOPPED: open oauth.db as the service user (never root-owned files), count via shared memory."""
+        try:
+            db = service_state_dir(opts.service_user) / "oauth.db"
+        except KeyError:
+            return 0
+        if not db.exists():
+            return 0
+        import mmap
+        import struct
+        shared = mmap.mmap(-1, 8)
+
+        def _child() -> None:
+            n = asyncio.run(SqliteOAuthStore(db).revoke_all("migration", clock.now()))
+            shared[:8] = struct.pack("<q", n)
+
+        await asyncio.to_thread(run_as_user, opts.service_user, _child)
+        return int(struct.unpack("<q", shared[:8])[0])
+
+    cleaner = SystemLegacyCleaner(ssh_for=owner_ssh_run, clock=clock,
+                                  roots=tuple(r for r in (_service_home(), Path("/etc/csb")) if r is not None))
+    files = SystemLegacyFiles(pointer=_pointer(), service_home=_service_home)
+    migrate = MigrateLegacy(host=host, cleaner=cleaner, prov=prov, files=files, bus=bus, clock=clock, prompter=prompter,
+                            stop_services=daemon.stop, revoke_all=_revoke_all)
+    steps = default_steps(probe, prov, daemon, prompter, opts, host=host, migrate=migrate, rerun_command="sudo csb setup")
     return SetupRunner(steps, prompter, bus, clock)
