@@ -19,7 +19,6 @@ from tests.conftest import ROOT, require_bin
 from tests.fakes.setup import MUTATING
 
 pytestmark = pytest.mark.e2e
-PASS = "correct horse battery staple"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -84,73 +83,55 @@ def world(state: Path):
     return pickle.loads(state.read_bytes())
 
 
-def answer_all(p: PtyRun, *, consent: str = "y", skip: tuple[str, ...] = ()) -> None:
-    """Answer the six wizard questions in prompt order; `skip` = question ids already done in a resumed run."""
+def answer_all(p: PtyRun, *, skip: tuple[str, ...] = (), connector: bool = True) -> None:
+    """Answer the wizard questions in prompt order; `skip` = question ids already done in a resumed run."""
     if "aliases" not in skip:
         p.expect(r"Aliases to expose to the bridge", None)
         p.expect(r"comma-separated.*\]: ", "web,db")
     if "hostname" not in skip:
-        p.expect(r"Public hostname \[csb-alice\.example\.com\]: ", "")
-    if "vault" not in skip:
-        p.expect(r"Choose the unlock passphrase: ", PASS)
-        p.expect(r"Choose the unlock passphrase \(again\): ", PASS)
-    if "totp" not in skip:
-        p.expect(r"Scan with your authenticator app")
-        p.expect(r"6-digit code from your authenticator \(6 digits\): ", "123456")
-    for a in ("web", "db"):
-        if "targets" not in skip:
-            p.expect(rf"Install on {a}\? \[Y/n\] ", "")
-    p.expect(r"Add the connector in Claude Desktop")
-    p.expect(r"Waiting for the MCP client to connect")
-    p.expect(r"Approve Claude Desktop from 203\.0\.113\.5\? \[y/N\] ", consent)
+        p.expect(r"Public hostname \[csb-alice\.example\.org\]: ", "")
+    p.expect(r"Scan with your authenticator app")
+    p.expect(r"6-digit code from your authenticator \(6 digits\): ", "123456")
+    if connector:  # already authorized (--grant): the connector step has nothing to print
+        p.expect(r"Add the connector in Claude")
 
 
-def test_full_wizard_six_questions(tmp_path):
+def test_full_wizard_asks_aliases_and_the_totp_code_only(tmp_path):
     st = tmp_path / "w.pkl"
-    p = wizard(st)
+    p = wizard(st, "--no-wait")
     answer_all(p)
     assert p.finish() == 0, p.out[-2000:]
     w = world(st)
-    assert w.user and w.install and w.unit and w.totp and w.keys and w.dns and w.grants and w.installed == {"web", "db"}
-    assert PASS not in p.out and "123456" not in p.out  # secrets are never echoed
-    assert "csb on" in p.out and "csb pending --watch" in p.out and "https://csb-alice.example.com/mcp" in p.out
-    assert ("write_config" in [c[0] for c in w.calls]) and ("decide_consent", "req-1", True) in w.calls
+    assert w.user and w.install and w.unit and w.totp and w.dns
+    assert "123456" not in p.out  # the code is never echoed
+    assert "https://csb-alice.example.org/mcp" in p.out and "Authentication: Sign in now" in p.out
+    assert [c[1] for c in w.calls if c[0] == "alias_test"] == ["web", "db"] and w.executor_on is False
+    assert "unlock" not in p.out.lower() and "passphrase" not in p.out.lower() and "consent" not in p.out.lower()
 
 
-def test_consent_default_is_no(tmp_path):
+def test_first_grant_leaves_the_bridge_on_and_says_how_to_stop(tmp_path):
     st = tmp_path / "w.pkl"
-    p = wizard(st)
-    answer_all(p, consent="")
-    assert p.finish() == 0 and not world(st).grants
+    p = wizard(st, "--grant-on-bridge")
+    answer_all(p)
+    assert p.finish() == 0, p.out[-2000:]
+    w = world(st)
+    assert w.executor_on is True and "sudo csb off" in p.out
 
 
-@pytest.mark.parametrize("boundary,skip", [("config", ("aliases", "hostname")), ("daemon", ("aliases", "hostname", "vault")),
-                                           ("totp", ("aliases", "hostname", "vault", "totp"))])
-def test_resume_after_kill(tmp_path, boundary, skip):
+@pytest.mark.parametrize("boundary", ["config", "units"])
+def test_resume_after_kill(tmp_path, boundary):
     st = tmp_path / "w.pkl"
-    p = PtyRun([sys.executable, "-m", "tests.e2e._wizard_driver", str(st)])
-    # first run: answer in order until the boundary line prints, then SIGKILL
-    steps = [("aliases", lambda: (p.expect(r"Aliases to expose to the bridge"), p.expect(r"comma-separated.*\]: ", "web,db"))),
-             ("hostname", lambda: p.expect(r"Public hostname \[[^\]]*\]: ", "")),
-             ("vault", lambda: (p.expect(r"Choose the unlock passphrase: ", PASS), p.expect(r"\(again\): ", PASS))),
-             ("totp", lambda: (p.expect(r"Scan with your authenticator"), p.expect(r"\(6 digits\): ", "123456")))]
-    for name, act in steps:
-        if name == "totp" and boundary != "totp":
-            break
-        if name == "vault" and boundary == "config":
-            break
-        act()
-        if name == "hostname" and boundary == "config":
-            break
+    p = wizard(st, "--no-wait")
+    p.expect(r"comma-separated.*\]: ", "web,db")
+    p.expect(r"Public hostname \[[^\]]*\]: ", "")
     p.expect(rf"{boundary}: done \(changed\)")
     p.kill()
-    mid = world(st)
-    assert not mid.grants
-    q = wizard(st)
-    answer_all(q, skip=skip)
+    assert not world(st).totp
+    q = wizard(st, "--no-wait")  # aliases + hostname come from the written config: only the TOTP code is asked
+    q.expect(r"6-digit code from your authenticator \(6 digits\): ", "123456")
     assert q.finish() == 0, q.out[-2000:]
     w = world(st)
-    assert w.grants and w.installed == {"web", "db"}
+    assert w.totp
     done_once = [c[0] for c in w.calls if c[0] in ("ensure_service_user", "install_tree")]
     assert done_once == ["ensure_service_user", "install_tree"]  # steps finished before the kill are not redone
 
@@ -160,13 +141,13 @@ def test_check_is_read_only_then_second_run_noop(tmp_path):
     p = wizard(st, "--check")
     assert p.finish() == 1 and "pending" in p.out
     assert not st.exists() or not [c for c in world(st).calls if c[0] in MUTATING]
-    p = wizard(st)
-    answer_all(p)
+    p = wizard(st, "--grant")
+    answer_all(p, connector=False)
     assert p.finish() == 0
-    n = len(world(st).calls)
-    p = wizard(st, "--check")
+    p = wizard(st, "--check", "--grant")
     assert p.finish() == 0 and "pending" not in p.out
-    p = wizard(st)  # nothing left to ask; nothing mutates
+    n = len(world(st).calls)
+    p = wizard(st, "--grant")  # nothing left to ask; nothing mutates
     assert p.finish() == 0, p.out[-1500:]
     assert [c for c in world(st).calls[n:] if c[0] in MUTATING] == []
 

@@ -14,8 +14,8 @@ from csb.cli import cmd_setup, ui
 from csb.cli.setup_prompter import TtyPrompter
 from csb.cli.ui import render_setup as rs
 from csb.events import SetupStepCompleted, SetupStepFailed
-from csb.ports import PendingConsent, SetupOptions
-from tests.fakes.ports import FakeClock, FakeSshConfigResolver
+from csb.ports import SetupOptions
+from tests.fakes.ports import FakeClock
 from tests.fakes.setup import World, make_world_fakes
 
 
@@ -27,13 +27,19 @@ def _save(state: Path, w: World) -> None:
 
 def main(argv: list[str]) -> int:
     state, flags = Path(argv[0]), argv[1:]
-    w: World = pickle.loads(state.read_bytes()) if state.exists() else World(
-        consents=[PendingConsent("req-1", "Claude Desktop", "203.0.113.5")])
+    w: World = pickle.loads(state.read_bytes()) if state.exists() else World(grants="--grant" in flags)
     _, probe, prov, daemon, host = make_world_fakes(w)
-    opts = SetupOptions(check_only="--check" in flags, skip_consent="--skip-consent" in flags, consent_timeout_s=30)
+    if "--grant-on-bridge" in flags:  # a client connects as soon as the bridge is switched on
+        orig = host.set_bridge
+
+        async def set_bridge(on: bool) -> None:
+            await orig(on)
+            w.grants = w.grants or on
+        host.set_bridge = set_bridge  # type: ignore[method-assign]
+    opts = SetupOptions(check_only="--check" in flags, first_grant_timeout_s=0 if "--no-wait" in flags else 30)
     u = ui.make_console(sys.stderr)
     st = SimpleNamespace(view=lambda err=False: u, config=Path("/etc/csb/config.toml"), yes=False)
-    prompter = TtyPrompter(u, poll_s=0.1)
+    prompter = TtyPrompter(u, poll_s=0.1, opts=opts)
     bus = InProcessEventBus()
 
     async def save(ev: object) -> None:
@@ -44,7 +50,7 @@ def main(argv: list[str]) -> int:
     for t in (SetupStepCompleted, SetupStepFailed):
         bus.subscribe(t, save)
         bus.subscribe(t, show)
-    runner = SetupRunner(default_steps(probe, prov, daemon, prompter, opts, host=host, resolver=FakeSshConfigResolver()),
+    runner = SetupRunner(default_steps(probe, prov, daemon, prompter, opts, host=host),
                          prompter, bus, FakeClock())
     euid = 1000 if "--non-root" in flags else 0
     rc = cmd_setup.run_setup(st, opts, euid=euid, interactive=True, prompter=prompter, runner=runner)
