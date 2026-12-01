@@ -1,0 +1,14 @@
+[Approval abcdef123456]
+target: web-1 (ops@10.0.0.5)
+class: EXEC
+reason: cleanup\nnow
+argv[0]: echo
+argv[1]: a;b\nc   <-- !
+argv[2]: \u00e9
+argv[3]: rm   <-- !
+argv[4]: -rf   <-- !
+argv[5]: /   <-- !
+command: echo 'a;b\nc' '\u00e9' rm -rf /
+caller: claude ip=198.51.100.2
+expiry: expires in 5m
+decide: csb approve abcdef123456  |  csb deny abcdef123456

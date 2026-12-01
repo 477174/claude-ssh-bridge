@@ -1,0 +1,16 @@
+╭─ Approval abcdef123456 ──────────────────────────────────╮
+│ [1mtarget [0m[1m [0m[36mweb-1 (ops@10.0.0.5)                            [0m │
+│ [1mclass  [0m[1m [0m[33mEXEC                                            [0m │
+│ [1mreason [0m[1m [0m[36mcleanup\nnow                                    [0m │
+│ [1margv[0][0m[1m [0m[36mecho                                            [0m │
+│ [1margv[1][0m[1m [0m[1;31ma;b\nc   <-- !                                  [0m │
+│ [1margv[2][0m[1m [0m[36m\u00e9                                          [0m │
+│ [1margv[3][0m[1m [0m[1;31mrm   <-- !                                      [0m │
+│ [1margv[4][0m[1m [0m[1;31m-rf   <-- !                                     [0m │
+│ [1margv[5][0m[1m [0m[1;31m/   <-- !                                       [0m │
+│ [1mcommand[0m[1m [0m[1mecho 'a;b\nc' '\u00e9' rm -rf /                 [0m │
+│ [1mcaller [0m[1m [0m[36mclaude ip=198.51.100.2                          [0m │
+│ [1mexpiry [0m[1m [0m[33mexpires in 5m                                   [0m │
+│ [1mdecide [0m[1m [0m[2mcsb approve abcdef123456  |  csb deny           [0m │
+│ [1m        [0m[2mabcdef123456                                    [0m │
+╰──────────────────────────────────────────────────────────╯
