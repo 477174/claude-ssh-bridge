@@ -1,3 +1,5 @@
+> Superseded by STUDY-SIMPLE.md for: H1 (tickets/gate), H2 as default (approval), H4 target installer/egress `from=`, H14 (vault/passphrase/agent), per-grant CLI consent.
+
 # STUDY-HARDENING — security round on audit `SECURITY-AUDIT.md` (code @1c46193)
 
 Owner decisions: fix all findings; **no phone/push notifications** (no ntfy/telegram work; detection = doctor + `csb status`); target SSH network exposure unchanged (F9/G6 target-firewall part out of scope; `from=` stays).
