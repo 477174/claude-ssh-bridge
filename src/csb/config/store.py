@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import stat
 import tempfile
 from collections.abc import Mapping
@@ -41,6 +42,17 @@ def atomic_write(path: Path, data: str, mode: int, *, preserve: bool = False) ->
         except FileNotFoundError:
             pass
         raise
+
+
+def forbid_root_state(state_dir: Path, service_user: str) -> None:
+    """D3: root must never create csb state under root's home when a (non-root) service user is configured; the CLI delegates
+    to the service user instead. Resolved paths, so `/root/x/../y` and symlinks cannot slip through."""
+    if os.geteuid() != 0 or service_user == "root":
+        return
+    home = Path(pwd.getpwuid(0).pw_dir).resolve()
+    if state_dir.resolve().is_relative_to(home):
+        raise ConfigError(f"refusing to create csb state under {home} as root ({state_dir}): run as the service user "
+                          f"{service_user!r} (`csb` delegates automatically; `csb service install` sets this up)")
 
 
 class TomlConfigStore:
@@ -92,4 +104,10 @@ class TomlConfigStore:
             data = json.dumps(dict(state), sort_keys=True, indent=2)
         except TypeError as e:
             raise ConfigError(f"state not serialisable: {e}") from e
-        atomic_write(self.state_dir() / STATE_FILE, data, 0o600)
+        sd = self.state_dir()
+        try:
+            user = self.load().server.service_user
+        except (ConfigError, OSError):
+            user = ""  # no loadable config: the state path alone decides
+        forbid_root_state(sd, user)
+        atomic_write(sd / STATE_FILE, data, 0o600)

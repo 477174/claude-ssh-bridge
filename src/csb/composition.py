@@ -74,7 +74,7 @@ from csb.config.generators import authorized_keys, gate, service, ssh_config
 from csb.config.generators import cloudflared as cloudflared_gen
 from csb.config.loader import config_hash, discover_config_path, expand, validate_semantics
 from csb.config.schema import OAUTH_AS_METADATA_PATH, AliasCfg, Config
-from csb.config.store import TomlConfigStore
+from csb.config.store import TomlConfigStore, forbid_root_state
 from csb.domain import redirects
 from csb.errors import ConfigError, CsbError, UnlockFailedError
 from csb.ports import (
@@ -376,7 +376,8 @@ class App:
         """`csb service install|uninstall|status` (supervisor: systemd_user|launchd|foreground; default per platform)."""
         name = supervisor or default_supervisor()
         sup = build_supervisor(name, self.store.state_dir(), self.cfg.service.mdwe)
-        exe = exec_path or shutil.which("csb") or sys.argv[0]
+        # delegated from root: PATH still lists root's csb (unreadable by the service user) => the unit must name THIS exe
+        exe = exec_path or (os.path.abspath(sys.argv[0]) if os.environ.get("CSB_DELEGATED") else shutil.which("csb") or sys.argv[0])
         render = service.launchd_plist if name == "launchd" else service.systemd_unit
         return app_uc.ServiceAdmin(supervisor=sup, name=SERVICE_NAME, unit_text=lambda: render(
             self.cfg, config_hash(self.cfg), exec_path=exe, config_path=self.store.path(), state_dir=self.store.state_dir()))
@@ -410,6 +411,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     cfg: Config = store.load()
     validate_providers(cfg)  # fail closed: provider hooks always run (no exemptions)
     sd = store.state_dir()
+    forbid_root_state(sd, cfg.server.service_user)
     clock = SystemClock()
     audit = FileAuditSink(expand(cfg.audit.path), redact_patterns=cfg.policy.redact_patterns,
                           max_arg_chars=cfg.audit.max_arg_chars, fsync=cfg.audit.fsync, rotate_mb=cfg.audit.rotate_mb)

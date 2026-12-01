@@ -11,6 +11,7 @@ from typing import Annotated
 import typer
 
 from csb.cli.helpers import ensure_service_user
+from csb.cli.runtime import maybe_delegate
 from csb.cli.state import S
 from csb.errors import ConfigError
 
@@ -33,20 +34,22 @@ def install(ctx: typer.Context, supervisor: Sup = None,
     with st.guard():
         if system:
             raise ConfigError("--system units are not supported yet; use the default user unit")
-        app = st.app()
-        user = app.cfg.server.service_user
+        user = st.cfg().server.service_user
         if create_user:
             ensure_service_user(st, user)
         elif not st.rt.service_users(_no).exists(user):
             typer.echo(f"WARNING: service user {user!r} does not exist: DEGRADED same-user mode (no isolation from your account). "
                        "Re-run with --create-user.", err=True)
+        ops = st.rt.root_ops()
+        if ops is not None and os.geteuid() == 0 and user != "root" and st.rt.service_users(_no).exists(user):
+            # root steps: csb installed under /opt/csb for the service user + /etc/csb/{install.json,config-path}; then the rest
+            # (unit install) runs AS the service user, so root never creates csb state under /root.
+            ops.write_install_meta(st.run(ops.install_tool(ops.run_argv, ops.tool_spec())))
+            ops.write_pointer(st.store.path().resolve())
+            if st.injected is None:
+                maybe_delegate([a for a in sys.argv[1:] if a != "--create-user"], user, force=True)
+        app = st.app()
         path = st.run(app.service_admin(supervisor).install(start=start))
-        ops = st.rt.root_ops()
-        if ops is not None and os.geteuid() == 0:  # H11: root-owned discovery pointer for `csb` run as another user
-            ops.write_pointer(st.store.path().resolve())
-        ops = st.rt.root_ops()
-        if ops is not None and os.geteuid() == 0:  # H11: root-owned discovery pointer for `csb` run as another user
-            ops.write_pointer(st.store.path().resolve())
         st.out({"unit": str(path), "started": start}, f"installed {path}")
 
 

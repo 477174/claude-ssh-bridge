@@ -43,7 +43,7 @@ def _version(v: bool) -> None:
 
 
 def _delegate_if_root(config: Path | None) -> None:
-    """H11: root re-execs as `server.service_user` (same code path for csb and csbu); root-only commands stay in-process."""
+    """H11: root re-execs as `server.service_user` (`csb` is the only entry point); root-only commands stay in-process."""
     from csb.config.loader import discover_config_path, parse_config
     try:
         user = parse_config(discover_config_path(config).read_text(encoding="utf-8")).server.service_user

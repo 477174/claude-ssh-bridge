@@ -28,7 +28,7 @@ CSB_OWNER=<owner> sh install.sh
 
 `install.sh` checks python, uv, ssh (fatal) and cloudflared (warning), then runs `uv tool install git+https://github.com/<owner>/claude-ssh-bridge`.
 
-Option B, direct:
+Option B, direct (as the owner; with a separate service user run `sudo csb service install` afterwards: it installs csb under /opt/csb for that user):
 
 ```sh
 uv tool install git+https://github.com/<owner>/claude-ssh-bridge
@@ -261,7 +261,11 @@ With a separate service user, `csb init` tells you to start the service and then
 
 ### 11.3 Root and harden
 
-`csb` works as root without `--config`. It finds the config through `/etc/csb/config-path` (root-owned, written by `csb service install`). Root commands run as the service user through `setpriv`, so csb never creates root-owned files in its state directories.
+`csb` is the only entry point (there is no `csbu`; remove any hand-written wrapper). As root it works without `--config`: it finds the config through `/etc/csb/config-path` and the service-user-runnable csb through `/etc/csb/install.json` (`{"exe": "/opt/csb/bin/csb"}`); both are root-owned and written by `sudo csb service install`, which also installs csb under `/opt/csb` (root-owned, world-readable, because root's own tool lives under `/root`, mode 0700, which the service user cannot enter). Root commands are re-executed as the service user through `setpriv`, so csb never creates files under `/root`; the root guard refuses to build the app or write state there.
+
+Run in-process as root (they only touch root-owned things): `service install|harden`, `config set|edit`, `doctor` (runs the service-user checks delegated and merges the root-only checks). Everything else, including `secrets encrypt`, is delegated.
+
+Config ownership model: `config.toml` is `root:<service group> 0640`. Root edits it (`csb config set|edit`, ownership and mode preserved); the service user only reads it and refuses a config it owns itself.
 
 ```sh
 sudo csb service harden --check     # read-only report

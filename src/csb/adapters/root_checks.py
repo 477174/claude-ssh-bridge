@@ -9,6 +9,7 @@ from pathlib import Path
 
 from csb.adapters import fs_attrs
 from csb.adapters.process_supervisor import run_argv  # noqa: F401  (re-exported: composition seam)
+from csb.config.loader import SYSTEM_INSTALL_META
 from csb.config.schema import SYSTEM_CONFIG_POINTER
 from csb.errors import ConfigError
 
@@ -123,6 +124,63 @@ def write_pointer(config_path: Path, pointer: Path = Path(SYSTEM_CONFIG_POINTER)
     tmp.write_text(line)
     os.chmod(tmp, 0o644)
     os.replace(tmp, pointer)
+    return True
+
+
+# ---- D1: the csb the service user can run ----
+OPT_DIR = Path("/opt/csb")
+
+
+def tool_spec(read: Callable[[], str | None] | None = None) -> str | None:
+    """`uv tool install` spec of the running package (from its PEP 610 direct_url.json), or None when unknown."""
+    import json
+    from importlib.metadata import PackageNotFoundError, distribution
+    try:
+        raw = read() if read else distribution("claude-ssh-bridge").read_text("direct_url.json")
+        d = json.loads(raw) if raw else None
+    except (PackageNotFoundError, ValueError):
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("url"), str):
+        return None
+    vcs = d.get("vcs_info")
+    if isinstance(vcs, dict) and vcs.get("vcs") == "git":
+        return f"git+{d['url']}" + (f"@{vcs['commit_id']}" if vcs.get("commit_id") else "")
+    return str(d["url"])
+
+
+async def install_tool(run: Runner, spec: str | None, opt: Path = OPT_DIR) -> str:
+    """Install csb under `opt` (root-owned, world-readable) so the service user can run it; returns the exe path.
+    Without a known source an existing, valid exe is kept; otherwise a ConfigError tells the owner the one manual command."""
+    exe = opt / "bin" / "csb"
+    if spec is None:
+        if exe.is_file():
+            return str(exe)
+        raise ConfigError(f"cannot determine the csb source; run: UV_TOOL_DIR={opt}/tools UV_TOOL_BIN_DIR={opt}/bin "
+                          f"UV_PYTHON_INSTALL_DIR={opt}/python uv tool install --force <source> && chmod -R a+rX {opt}")
+    rc, _o, err = await run(["env", f"UV_TOOL_DIR={opt}/tools", f"UV_TOOL_BIN_DIR={opt}/bin",
+                             f"UV_PYTHON_INSTALL_DIR={opt}/python", "uv", "tool", "install", "--force", spec])
+    if rc != 0:
+        raise ConfigError(f"installing csb under {opt} failed (rc={rc}): {err.strip()[-300:]}")
+    await run(["chmod", "-R", "a+rX,go-w", str(opt)])
+    return str(exe)
+
+
+def write_install_meta(exe: str, meta: Path = Path(SYSTEM_INSTALL_META)) -> bool:
+    """Root-owned install metadata (root:root 0644) naming the service-user-runnable csb; False when already correct."""
+    import json
+    if not exe.startswith("/"):
+        raise ConfigError("exe must be absolute", path=exe)
+    text = json.dumps({"exe": exe}) + "\n"
+    try:
+        if not meta.is_symlink() and meta.read_text() == text:
+            return False
+    except OSError:
+        pass
+    meta.parent.mkdir(parents=True, exist_ok=True)
+    tmp = meta.with_name(meta.name + ".tmp")
+    tmp.write_text(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, meta)
     return True
 
 

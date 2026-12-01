@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 import pwd
 import shutil
-import sys
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,8 +48,13 @@ class Runtime:
     oauth_doctor: Callable[[Any], Any] = field(default=lambda app: None)  # (app) -> doctor.OAuthProbe | None
     root_ops: Callable[[], Any] = field(default=lambda: None)  # () -> root_checks-like module (composition-provided; WP-E harden/doctor)
     service_home: Callable[[str], str] = field(default=lambda user: str(Path("~" + user).expanduser()))  # home dir of the service user
+    root_doctor: Callable[[Config], Callable[[], Awaitable[Any]]] = field(default=lambda cfg: _no_root_checks)  # (cfg) -> async probe of the root-only doctor checks
     service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
     unlock: Callable[[Any, Callable[[str], None]], Awaitable[bool]] = _no_unlock  # (app, announce(text)) -> prompted+unlocked (H14; adapters stay in composition)
+
+
+async def _no_root_checks() -> list[tuple[str, str, str]]:
+    return []
 
 
 async def http_status(url: str) -> int:
@@ -136,12 +140,14 @@ def real_runtime() -> Runtime:
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
         validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
         jwt_selftest=_selftest(jwt_selftest), oauth_service=lambda app: c.oauth_of(app), oauth_doctor=c.oauth_doctor_probe,
-        service_owner=c.service_owner, root_ops=c.root_ops, unlock=c.unlock_cli, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+        service_owner=c.service_owner, root_ops=c.root_ops, root_doctor=lambda cfg: c.root_doctor_probe(cfg, Path()), unlock=c.unlock_cli, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
 
 
 # ---- H11: root runs as the service user ----
 DELEGATED_ENV = "CSB_DELEGATED"
-ROOT_ONLY = {("service", "install"), ("service", "uninstall"), ("service", "harden"), ("doctor", None)}
+# in-process as root: they touch root-owned things only (config, /etc, units) or merge root checks (doctor); every other command is
+# delegated to the service user. `service install` does its root steps, then re-execs itself as the service user (force=True).
+ROOT_ONLY = {("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"), ("config", "edit")}
 _VALUE_OPTS = {"--config"}
 
 
@@ -175,27 +181,60 @@ def delegation_argv(user: str, uid: int, exe: list[str], argv: list[str],
     raise ConfigError("neither setpriv nor runuser found: cannot drop root to the service user")
 
 
-def maybe_delegate(argv: list[str], service_user: str | None, *, euid: int | None = None,
-                   environ: Mapping[str, str] | None = None, exe: list[str] | None = None,
-                   which: Callable[[str], str | None] = shutil.which,
-                   lookup: Callable[[str], Any] = pwd.getpwnam,
-                   execve: Callable[[str, list[str], dict[str, str]], Any] = os.execvpe) -> bool:
-    """Root + non-root service user + not a root-only command => exec self as the service user (never returns).
-    Returns False when no delegation applies. Already delegated and still root => ConfigError (no loops)."""
+def service_exe() -> list[str]:
+    """The csb the SERVICE USER can run (install metadata written by `csb service install`) - never root's own interpreter."""
+    from csb.config.loader import read_install_exe
+    from csb.errors import ConfigError
+    exe = read_install_exe()
+    if exe is None:
+        raise ConfigError("no install metadata (/etc/csb/install.json): run `csb service install` as root to install csb for the service user")
+    return [exe]
+
+
+def delegation_plan(argv: list[str], service_user: str | None, *, euid: int | None = None,
+                    environ: Mapping[str, str] | None = None, exe: list[str] | None = None,
+                    which: Callable[[str], str | None] = shutil.which,
+                    lookup: Callable[[str], Any] = pwd.getpwnam) -> tuple[list[str], dict[str, str], str] | None:
+    """(command, env, cwd) to run `csb argv` as the service user, or None when delegation does not apply (not root, no/absent
+    service user). Already delegated and still root => ConfigError (no loops)."""
     from csb.errors import ConfigError
     euid = os.geteuid() if euid is None else euid
     env = dict(os.environ if environ is None else environ)
-    if euid != 0 or not service_user or service_user == "root" or is_root_only(argv):
-        return False
+    if euid != 0 or not service_user or service_user == "root":
+        return None
     if env.get(DELEGATED_ENV):
         raise ConfigError("already delegated but still root: refusing to loop")
     try:
         pw = lookup(service_user)
     except KeyError:
-        return False  # degraded: service user absent
+        return None  # degraded: service user absent
     if pw.pw_uid == 0:
-        return False
-    cmd = delegation_argv(service_user, pw.pw_uid, exe or [sys.executable, "-m", "csb.cli.main"], argv, which)
+        return None
+    cmd = delegation_argv(service_user, pw.pw_uid, exe or service_exe(), argv, which)
     env.update({DELEGATED_ENV: "1", "HOME": pw.pw_dir, "USER": service_user, "LOGNAME": service_user})
+    if os.path.isdir(f"/run/user/{pw.pw_uid}"):
+        env["XDG_RUNTIME_DIR"] = f"/run/user/{pw.pw_uid}"  # user systemd (`csb service install`) needs it
+    else:
+        env.pop("XDG_RUNTIME_DIR", None)
+    for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CSB_CONFIG"):
+        env.pop(k, None)  # root's locations must not leak into the service user's run
+    return cmd, env, pw.pw_dir
+
+
+def maybe_delegate(argv: list[str], service_user: str | None, *, euid: int | None = None,
+                   environ: Mapping[str, str] | None = None, exe: list[str] | None = None,
+                   which: Callable[[str], str | None] = shutil.which,
+                   lookup: Callable[[str], Any] = pwd.getpwnam,
+                   execve: Callable[[str, list[str], dict[str, str]], Any] = os.execvpe,
+                   chdir: Callable[[str], Any] = os.chdir, force: bool = False) -> bool:
+    """Root + non-root service user + not a root-only command => exec the service-user csb (never returns).
+    Returns False when no delegation applies."""
+    if is_root_only(argv) and not force:
+        return False
+    plan = delegation_plan(argv, service_user, euid=euid, environ=environ, exe=exe, which=which, lookup=lookup)
+    if plan is None:
+        return False
+    cmd, env, cwd = plan
+    chdir(cwd)  # root's cwd (e.g. /root, 0700) is unreadable by the service user
     execve(cmd[0], cmd, env)
     return True
