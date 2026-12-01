@@ -29,7 +29,7 @@ def _bridge(ui: Ui, d: dict[str, Any], now: datetime) -> Section:
     if b == "PANIC":
         rows.append(Row("next", "csb on --clear-panic", "warn"))
     elif b == "LOCKED":
-        rows.append(Row("next", "csb secrets encrypt" if d.get("vault_present") is False else "csb on  (passphrase)", "warn"))
+        rows.append(Row("next", "csb on  (first run sets your passphrase)" if d.get("vault_present") is False else "csb on  (passphrase)", "warn"))
     elif b == "ON" and (a := d.get("auth") or {}).get("provider") == "builtin" and a.get("totp_confirmed") is False:
         rows.append(Row("next", "csb auth totp confirm <code>" if a.get("totp_enrolled") else "csb auth totp enroll", "warn"))
     return Section("Bridge", rows)

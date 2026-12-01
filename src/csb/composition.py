@@ -1021,7 +1021,7 @@ async def serve(config_path: Path | None = None, *, start_enabled: bool = False,
             app.unlock_svc.lock("stop")
 
 
-async def unlock_cli(app: App, announce: Callable[[str], None], *, tries: int = 3, wait_s: float = 10.0) -> bool:
+async def unlock_cli(app: App, announce: Callable[[str], None], passphrase: str | None = None, *, tries: int = 3, wait_s: float = 10.0) -> bool:
     """`csb on`: when a daemon runs and the vault is provisioned but locked, prompt (TTY only) and unlock over the control
     socket. Returns True when this call unlocked; False when nothing to do (no vault / no daemon / already unlocked)."""
     if app.vault is None or not app.vault.exists():
@@ -1039,10 +1039,11 @@ async def unlock_cli(app: App, announce: Callable[[str], None], *, tries: int = 
     data = st.get("data") or {}
     if not st.get("ok") or data.get("unlocked"):
         return False
-    announce(f"Bridge is LOCKED. Enter unlock passphrase (input hidden, {tries} tries):")
+    if passphrase is None:
+        announce(f"Bridge is LOCKED. Enter unlock passphrase (input hidden, {tries} tries):")
     maxf = app.cfg.vault.unlock_max_failures
     for n in range(1, tries + 1):
-        pw = app.passphrase.prompt_unlock()
+        pw, passphrase = passphrase or app.passphrase.prompt_unlock(), None
         try:
             reply = await unlock_request(path, pw)
         finally:

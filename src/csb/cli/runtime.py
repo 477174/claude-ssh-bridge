@@ -22,7 +22,7 @@ Confirm = Callable[[str], Awaitable[bool]]
 HTTP_TIMEOUT_S = 5.0
 
 
-async def _no_unlock(app: Any, announce: Callable[[str], None]) -> bool:
+async def _no_unlock(app: Any, announce: Callable[[str], None], passphrase: str | None = None) -> bool:
     return False
 
 
@@ -51,7 +51,7 @@ class Runtime:
     root_doctor: Callable[[Config], Callable[[], Awaitable[Any]]] = field(default=lambda cfg: _no_root_checks)  # (cfg) -> async probe of the root-only doctor checks
     root_targets: Callable[[Path | None, Callable[[str], Awaitable[bool]]], Any] | None = None  # (config_path, confirm) -> TargetAdmin for the root CLI (D4)
     service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
-    unlock: Callable[[Any, Callable[[str], None]], Awaitable[bool]] = _no_unlock  # (app, announce(text)) -> prompted+unlocked (H14; adapters stay in composition)
+    unlock: Callable[..., Awaitable[bool]] = _no_unlock  # (app, announce(text)) -> prompted+unlocked (H14; adapters stay in composition)
 
 
 async def _no_root_checks() -> list[tuple[str, str, str]]:

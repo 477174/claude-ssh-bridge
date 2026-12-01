@@ -193,7 +193,8 @@ class FakeRuntime(Runtime):
         self.root_ops = lambda: None
         self.unlocks: list[str] = []
 
-        async def unlock(app: Any, announce: Any) -> bool:
+        async def unlock(app: Any, announce: Any, passphrase: str | None = None) -> bool:
+            self.unlocks.append(passphrase or "")
             return False
         self.unlock = unlock
         self.built: list[Any] = []
