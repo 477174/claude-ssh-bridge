@@ -13,10 +13,12 @@ from csb.cli import ui
 from csb.cli.setup_prompter import NonInteractivePrompter, TtyPrompter, is_tty
 from csb.cli.state import S
 from csb.cli.ui import render_setup as rs
+from csb.config.loader import read_config_pointer
 from csb.errors import CsbError
 from csb.ports import SetupContext, SetupOptions
 
 SUDO_CMD = "sudo csb setup"
+DEFAULT_CONFIG = "/etc/csb/config.toml"
 
 
 def _csv(v: str | None) -> tuple[str, ...] | None:
@@ -25,6 +27,16 @@ def _csv(v: str | None) -> tuple[str, ...] | None:
 
 def _sudo_cmd(argv: list[str]) -> str:
     return " ".join(["sudo", "csb", "setup", *argv[argv.index("setup") + 1:]]) if "setup" in argv else SUDO_CMD
+
+
+def _default_config() -> Path:
+    """--config > $CSB_CONFIG > the root-owned pointer /etc/csb/config-path (an existing install) > /etc/csb/config.toml (fresh host)."""
+    if os.environ.get("CSB_CONFIG"):
+        return Path(os.environ["CSB_CONFIG"])
+    try:
+        return read_config_pointer() or Path(DEFAULT_CONFIG)
+    except CsbError:
+        return Path(DEFAULT_CONFIG)
 
 
 def build_options(**kw: Any) -> SetupOptions:
@@ -58,7 +70,7 @@ def run_setup(st: Any, opts: SetupOptions, *, euid: int | None = None, interacti
         return 1
     tty = is_tty() if interactive is None else interactive
     prompter = prompter or (TtyPrompter(u, opts=opts) if tty else NonInteractivePrompter(opts))
-    cfg_path = st.config or Path(os.environ.get("CSB_CONFIG", "/etc/csb/config.toml"))
+    cfg_path = st.config or _default_config()
     if runner is None:
         from csb.composition import build_setup
         runner = build_setup(opts, prompter, cfg_path, on_event=lambda ev: rs.event_line(u, ev))

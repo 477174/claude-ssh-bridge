@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -104,3 +105,15 @@ def test_tty_prompter_secret_once_and_notice():
     assert "URL: https://h/mcp" in buf.getvalue()
     with pytest.raises(ConfigError):
         NonInteractivePrompter(SetupOptions()).secret("Unlock", "w")
+
+
+def test_default_config_follows_the_pointer(tmp_path, monkeypatch):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text("x = 1\n")
+    monkeypatch.delenv("CSB_CONFIG", raising=False)
+    monkeypatch.setattr(cmd_setup, "read_config_pointer", lambda: cfg)
+    assert cmd_setup._default_config() == cfg
+    monkeypatch.setattr(cmd_setup, "read_config_pointer", lambda: None)
+    assert cmd_setup._default_config() == Path("/etc/csb/config.toml")
+    monkeypatch.setenv("CSB_CONFIG", "/x/y.toml")
+    assert cmd_setup._default_config() == Path("/x/y.toml")
