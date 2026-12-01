@@ -9,7 +9,7 @@ pytestmark = pytest.mark.integration
 
 
 async def test_lockout_after_failures_blocks_valid_code():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         txn, csrf, _h = await st.open_login(cid, ch)
@@ -28,7 +28,7 @@ async def test_lockout_after_failures_blocks_valid_code():
 
 
 async def test_lockout_expires_and_login_works_again():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         txn, csrf, _h = await st.open_login(cid, ch)

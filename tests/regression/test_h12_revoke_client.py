@@ -31,7 +31,7 @@ async def test_h12_revoke_client_by_unique_prefix():
 
 
 async def test_h12_revoke_client_clears_txns_codes():
-    w = make_world(require_cli_consent_for_new_client=False)
+    w = make_world()
     c = await w.dcr()
     other = await w.dcr(name="o")
     await w.begin(c)
@@ -44,7 +44,7 @@ async def test_h12_revoke_client_clears_txns_codes():
 
 
 async def test_h12_revoke_client_with_grants_counts_and_revokes():
-    w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
+    w = make_world(max_active_grants=10, )
     c, _t = await w.tokens()
     assert await w.svc.revoke(c.client_id, actor="t") == 1
     assert await w.store.get_client(c.client_id) is None
@@ -52,7 +52,7 @@ async def test_h12_revoke_client_with_grants_counts_and_revokes():
 
 
 async def test_h12_sessions_lists_grantless_clients():
-    w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
+    w = make_world(max_active_grants=10, )
     g, _ = await w.tokens()
     lone = await w.dcr(name="lone")
     rows = {r.client_id: r for r in await w.svc.list_clients()}
@@ -61,7 +61,7 @@ async def test_h12_sessions_lists_grantless_clients():
 
 
 async def test_h12_clients_stale():
-    w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
+    w = make_world(max_active_grants=10, )
     used, _ = await w.tokens()
     old = await w.dcr(name="old")
     w.clock.advance(3601)

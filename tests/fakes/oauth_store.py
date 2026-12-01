@@ -82,10 +82,6 @@ class FakeOAuthStore:
             del self.txns[k]
         return len(dead)
 
-    async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]:
-        return sorted((t for t in self.txns.values() if t.consent == "pending" and t.expires_at > now),
-                      key=lambda t: (t.expires_at, t.txn_id))
-
     # codes
     async def put_code(self, code: AuthCode) -> None:
         self.codes[code.code_hash] = code

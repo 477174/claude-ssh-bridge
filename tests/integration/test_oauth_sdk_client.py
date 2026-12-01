@@ -1,7 +1,6 @@
 """The real mcp SDK OAuth client (OAuthClientProvider) against the builtin AS over ASGI."""
 from __future__ import annotations
 
-import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -13,7 +12,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from csb.config.schema import CLAUDE_CLIENT_METADATA_URL, CLAUDE_REDIRECT_URI
-from tests.integration.test_oauth_support import MCP_URL, Stack, form_value, oauth_stack, wait_url
+from tests.integration.test_oauth_support import MCP_URL, Stack, form_value, oauth_stack
 
 pytestmark = pytest.mark.integration
 
@@ -37,7 +36,7 @@ class MemStorage:
 
 
 def provider(st: Stack, storage: MemStorage, **kw: Any) -> OAuthClientProvider:
-    """redirect_handler drives the browser step (login + CLI consent) with httpx; callback_handler returns (code, state)."""
+    """redirect_handler drives the browser step (login with TOTP only) with httpx; callback_handler returns (code, state)."""
     cb: dict[str, tuple[str, str | None]] = {}
 
     async def redirect(url: str) -> None:
@@ -47,11 +46,6 @@ def provider(st: Stack, storage: MemStorage, **kw: Any) -> OAuthClientProvider:
         page = await st.http.get(login_url)
         txn, csrf = parse_qs(urlparse(login_url).query)["txn"][0], form_value(page.text, "csrf")
         r = await st.login(txn, csrf, st.code())
-        if r.status_code == 200:
-            m = re.search(r"csb consent ([A-Z0-9]{4}-[A-Z0-9]{4})", r.text)
-            assert m
-            await st.svc.approve_consent(m.group(1), actor="test")
-            r = await st.http.get(wait_url(r.text))
         assert r.status_code == 302
         q = parse_qs(urlparse(r.headers["location"]).query)
         cb["r"] = (q["code"][0], q.get("state", [None])[0])

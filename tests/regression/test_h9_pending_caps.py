@@ -26,10 +26,10 @@ async def test_h9_caps_global_and_no_event_on_refusal():
     w = make_world(max_pending_txns_per_client=10, max_pending_txns=2)
     await w.begin(await w.dcr())
     await w.begin(await w.dcr(name="b"))
-    before = len(w.events(ev.ConsentRequested))
+    before = len(w.events(ev.AuthorizationGranted))
     with pytest.raises(TooManyPendingError):
         await w.begin(await w.dcr(name="c"))
-    assert len(w.events(ev.ConsentRequested)) == before and await w.store.count_txns(w.clock.now()) == 2
+    assert len(w.events(ev.OAuthClientRegistered)) == before and await w.store.count_txns(w.clock.now()) == 2
 
 
 async def test_h9_expired_gc():
@@ -51,7 +51,7 @@ async def test_h9_gc_deletes_expired_txns():
 
 
 async def test_h9_caps_http_429_retry_after():
-    async with oauth_stack(max_pending_txns_per_client=1, require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack(max_pending_txns_per_client=1, ) as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         assert (await st.authorize(cid, challenge=ch)).status_code == 302

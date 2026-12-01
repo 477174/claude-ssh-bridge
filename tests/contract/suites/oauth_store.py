@@ -6,6 +6,8 @@ import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from csb.ports import (
     AuthCode,
     AuthTxn,
@@ -27,11 +29,10 @@ def client(cid="c1", kind="dcr", at=T0, **kw) -> OAuthClient:
                        registered_at=at, **kw)
 
 
-def txn(tid="t1", *, consent="not_required", ttl=300, now=T0) -> AuthTxn:
+def txn(tid="t1", *, ttl=300, now=T0) -> AuthTxn:
     return AuthTxn(txn_id=tid, csrf="csrf", client_id="c1", redirect_uri="https://claude.ai/api/mcp/auth_callback",
                    redirect_uri_provided_explicitly=True, code_challenge="x" * 43, scopes=("csb",), state="st",
-                   resource="https://h/mcp", created_at=now, expires_at=now + timedelta(seconds=ttl), consent=consent,
-                   consent_code="K7QM-2XPD" if consent == "pending" else None)
+                   resource="https://h/mcp", created_at=now, expires_at=now + timedelta(seconds=ttl))
 
 
 def code(name="code1", *, ttl=60, gid="g1") -> AuthCode:
@@ -61,9 +62,19 @@ async def rotate(store, presented: str, n: str, *, now=T0, grace=0, gid="g1"):
 
 
 class OAuthStoreContract:
+    @pytest.mark.parametrize("reason", ["off", "idle", "panic", "migration"])
+    async def test_revoke_all_reasons_kill_tokens(self, store, reason):
+        await seed_session(store, "g1")
+        await seed_session(store, "g2")
+        assert await store.revoke_all(reason, T0) == 2
+        assert (await store.get_grant("g1")).revoke_reason == reason
+        assert await store.lookup_access(h("a-g1"), T0) is None and await store.lookup_access(h("a-g2"), T0) is None
+        assert await store.list_grants(active_only=True, now=T0) == []
+        assert (await rotate(store, "r-g1", "x")).outcome != "ok"
+
     # ---- clients / registrations ----
     async def test_client_roundtrip_list_delete(self, store):
-        c = client("c1", last_used_at=T0 + timedelta(seconds=5), consented=True)
+        c = client("c1", last_used_at=T0 + timedelta(seconds=5))
         await store.put_client(c)
         await store.put_client(client("c2", "cimd", at=T0 + timedelta(seconds=1)))
         assert await store.get_client("c1") == c
@@ -78,15 +89,13 @@ class OAuthStoreContract:
 
     # ---- txns ----
     async def test_txn_lifecycle_and_expiry(self, store):
-        t = txn(consent="pending")
+        t = txn()
         await store.put_txn(t)
         assert await store.get_txn("t1", T0) == t
         assert await store.get_txn("t1", T0 + timedelta(seconds=300)) is None  # expires_at is exclusive
-        assert [x.txn_id for x in await store.pending_consents(T0)] == ["t1"]
-        assert await store.pending_consents(T0 + timedelta(seconds=301)) == []
-        t2 = replace(t, consent="approved", totp_ok=True)
+        t2 = replace(t, state="st2")
         await store.update_txn(t2)
-        assert await store.get_txn("t1", T0) == t2 and await store.pending_consents(T0) == []
+        assert await store.get_txn("t1", T0) == t2
         await store.delete_txn("t1")
         await store.delete_txn("t1")  # idempotent
         assert await store.get_txn("t1", T0) is None

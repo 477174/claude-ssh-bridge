@@ -10,7 +10,7 @@ from tests.unit.application.test_oauth_world import make_world
 
 
 async def test_h8_unconfirmed_totp_refused():
-    w = make_world(enrol=False, require_cli_consent_for_new_client=False)
+    w = make_world(enrol=False, )
     w.totp.enrol(label="csb", account="h")  # enrolled, NOT confirmed
     txn = await w.begin()
     claimed: list[int] = []
@@ -28,13 +28,13 @@ async def test_h8_unconfirmed_totp_refused():
 
 
 async def test_h8_confirmed_totp_works():
-    w = make_world(require_cli_consent_for_new_client=False)
+    w = make_world()
     _c, code = await w.full_login()
     assert code
 
 
 async def test_h8_http_503_when_unconfirmed():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         st.totp.enrol(label="csb", account="h")  # reset to unconfirmed
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()

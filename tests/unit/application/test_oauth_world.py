@@ -64,12 +64,10 @@ class W:
     async def login(self, txn, code: str | None = None) -> LoginResult:
         return await self.svc.submit_login(txn_id=txn.txn_id, csrf=txn.csrf, code=code or self.code(), remote_addr=None)
 
-    async def full_login(self, consent: bool = False) -> tuple[OAuthClient, str]:
-        """begin -> (consent) -> login -> redirect; returns (client, auth code)."""
+    async def full_login(self) -> tuple[OAuthClient, str]:
+        """begin -> login (TOTP alone) -> redirect; returns (client, auth code)."""
         c = await self.dcr()
         txn = await self.begin(c)
-        if txn.consent == "pending":
-            await self.svc.approve_consent(txn.consent_code or "", actor="t")
         self.clock.advance(30)  # each login needs its own TOTP step (replay protection)
         r = await self.login(txn)
         assert r.status == "redirect", r

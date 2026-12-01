@@ -24,7 +24,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from csb.adapters.mcp_server import REMOTE_ADDR_KEY
-from csb.adapters.oauth_login import WAIT_PATH, build_login_routes
+from csb.adapters.oauth_login import build_login_routes
 from csb.config.schema import (
     OAUTH_AS_METADATA_PATH,
     OAUTH_AUTHORIZE_PATH,
@@ -160,7 +160,7 @@ def _prm_paths(service: OAuthService) -> list[str]:
 
 
 def oauth_public_paths(service: OAuthService, cfg: Config) -> frozenset[str]:
-    paths = {OAUTH_AS_METADATA_PATH, OAUTH_AUTHORIZE_PATH, OAUTH_TOKEN_PATH, OAUTH_REVOKE_PATH, OAUTH_LOGIN_PATH, WAIT_PATH,
+    paths = {OAUTH_AS_METADATA_PATH, OAUTH_AUTHORIZE_PATH, OAUTH_TOKEN_PATH, OAUTH_REVOKE_PATH, OAUTH_LOGIN_PATH,
              *_prm_paths(service)}
     if cfg.auth.builtin.allow_dcr:
         paths.add(OAUTH_REGISTER_PATH)
