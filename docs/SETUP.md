@@ -67,7 +67,8 @@ csb config validate --strict
 - Required for every `csb on`. csb does not store it. Reboot, service restart or crash => LOCKED until `csb on`.
 - Change: `csb secrets set-passphrase`.
 - Lost passphrase: there is no recovery. `csb secrets reset` destroys the vault. Then re-provision the bridge key, ticket keys, TOTP and tunnel credential (§6, `csb tunnel rotate-credential`), and re-enrol.
-- Upgrading from plaintext secrets: `csb secrets encrypt` (prompts for a new passphrase twice; verifies, then removes plaintext). Add `--rotate` to also rotate the bridge key and ticket keys, because secure delete is not guaranteed on SSD, CoW, VHDX or backups.
+- First `csb on` with no vault, on a TTY: explains the passphrase, prompts a new one twice, runs the same migration as `csb secrets encrypt`, unlocks with it (no second prompt), enables, and offers TOTP enrolment. Without a TTY or with `--json` it refuses (exit 27).
+- Upgrading from plaintext secrets (explicit): `csb secrets encrypt` (prompts for a new passphrase twice; verifies, then removes plaintext). Add `--rotate` to also rotate the bridge key and ticket keys, because secure delete is not guaranteed on SSD, CoW, VHDX or backups.
 
 ### 3.1 TOTP enrolment (scan the QR code)
 
@@ -281,10 +282,10 @@ sudo csb service harden             # plan, then confirm
 
 ```sh
 csb service install --no-start   # installs csb under /opt/csb, writes /etc/csb/install.json + config-path, unit as the service user
-csb secrets encrypt                   # vault passphrase; plaintext secrets migrated; the old plaintext TOTP secret is DISCARDED (treat as exposed)
-csb on                                # unlock the vault + start
-csb auth totp enroll                  # NEW TOTP secret (QR once), confirm with a code
+csb on                                # first run: sets the vault passphrase (plaintext secrets migrated; an old plaintext TOTP is DISCARDED, treat as exposed), unlocks, starts, offers TOTP enrolment (QR, confirm with a code)
+csb auth totp enroll                  # only if you declined the offer
 csb target install <alias> --via <alias>   # per alias, needs the unlocked bridge (`csb on`)
+csb alias test <alias>                # expect: csb-gate ok
 csb doctor
 ```
 

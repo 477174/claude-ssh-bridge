@@ -10,6 +10,7 @@ import sys
 import time
 
 PROMPT = re.compile(rb"(?i)(passphrase|password)[^\n]*[:?]\s*$")
+OFFER = re.compile(rb"\[Y/n\]:\s*$")  # `csb on` TOTP enrolment offer: harness seeds its own TOTP, decline
 
 
 def run_pty(argv: list[str], answers: list[str], timeout: float = 120.0) -> tuple[int, str]:
@@ -30,7 +31,10 @@ def run_pty(argv: list[str], answers: list[str], timeout: float = 120.0) -> tupl
                 if not d:
                     break
                 buf, out = buf + d, out + d
-                if answers and PROMPT.search(buf.split(b"\n")[-1] if b"\n" in buf else buf):
+                if OFFER.search(buf):
+                    os.write(fd, b"n\n")
+                    buf = b""
+                elif answers and PROMPT.search(buf.split(b"\n")[-1] if b"\n" in buf else buf):
                     os.write(fd, (answers[min(n, len(answers) - 1)] + "\n").encode())
                     n, buf = n + 1, b""
         else:
