@@ -622,3 +622,127 @@ class OAuthService(Protocol):
     async def totp_enrol(self, *, reset: bool, actor: str) -> TotpEnrolment: ...  # reset=True => also revoke_all("totp_reset") + clear lockouts
     async def totp_confirm(self, code: str) -> bool: ...
     async def unlock(self) -> None: ...  # clear lockouts (`csb auth unlock`)
+
+
+# ================= Amendment 10: guided setup wizard (`csb setup`) =================
+# Signatures only. Resumable by DETECTION (no wizard state file): every step's detect() inspects the real host/config/vault.
+SetupStatus = Literal["done", "pending", "blocked"]
+
+
+@dataclass(frozen=True, slots=True)
+class StepState:
+    status: SetupStatus
+    detail: str = ""  # one short line shown next to the step
+    fix_hint: str | None = None  # shown when blocked/failed: the exact command or action
+
+
+@dataclass(frozen=True, slots=True)
+class SetupOptions:
+    """Parsed CLI flags. None = ask (interactive) or auto-default/refuse (non-interactive). Never carries the passphrase or a TOTP code."""
+    assume_yes: bool = False
+    check_only: bool = False
+    reconfigure: tuple[str, ...] = ()  # step ids forced to re-run
+    aliases: tuple[str, ...] | None = None
+    hostname: str | None = None
+    tunnel_name: str | None = None
+    service_user: str = "csb"
+    allow_wsl_automount: bool = False  # the single global change; default No
+    consent_timeout_s: int = 300
+    skip_consent: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SetupContext:
+    opts: SetupOptions
+    config_path: Path
+    answers: dict[str, Any]  # non-secret choices made earlier in this run (aliases, hostname, tunnel_id, egress); never secrets
+
+
+@dataclass(frozen=True, slots=True)
+class CloudflaredInfo:
+    binary: str | None
+    version: str | None
+    latest: str | None  # None = unknown/offline
+    cert_pem: Path | None  # root's ~/.cloudflared/cert.pem if present (route/create capability)
+    zones: tuple[str, ...]  # zones derivable from cert.pem
+    tunnels: tuple[tuple[str, str, Path | None], ...]  # (name, id, credentials file or None)
+
+
+@dataclass(frozen=True, slots=True)
+class PendingConsent:
+    consent_request_id: str
+    client_name: str
+    ip: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class HostKeyCheck:
+    alias: str
+    fingerprint: str
+    status: Literal["match", "mismatch", "unknown"]  # keyscan vs owner known_hosts
+
+
+@runtime_checkable
+class SetupStep(Protocol):
+    """One wizard step. id is stable (used by --reconfigure). `needs` = ids that must be done first.
+    detect() is read-only and idempotent; run() is idempotent and applies nothing half-way (raises CsbError, no partial state);
+    verify() re-checks after run() (read-only). A failing verify() is reported as a step failure."""
+    id: str
+    title: str
+    needs: tuple[str, ...]
+    async def detect(self, ctx: SetupContext) -> StepState: ...
+    async def run(self, ctx: SetupContext) -> None: ...
+    async def verify(self, ctx: SetupContext) -> StepState: ...
+
+
+@runtime_checkable
+class SetupPrompter(Protocol):
+    """All interaction. Every method takes `why` (one line, shown dim) and a default. Non-interactive implementation returns the default
+    or raises ConfigError("--<flag> is required") when none; secret()/code() raise ConfigError without a TTY."""
+    def secret_twice(self, prompt: str, why: str) -> str: ...  # /dev/tty, no echo, entered twice, never via flag/env
+    def code(self, prompt: str, why: str) -> str: ...  # /dev/tty 6 digits
+    def text(self, question: str, why: str, default: str | None) -> str: ...
+    def confirm(self, question: str, why: str, default: bool) -> bool: ...
+    def checklist(self, question: str, why: str, items: Sequence[tuple[str, str]], preselected: Sequence[str]) -> list[str]: ...
+    def show_qr(self, uri: str) -> None: ...
+    async def wait_consent(self, poll: Callable[[], Awaitable[PendingConsent | None]], timeout_s: int) -> PendingConsent | None: ...  # spinner; Ctrl-C/timeout -> None
+
+
+@runtime_checkable
+class HostProbe(Protocol):
+    """Read-only detectors (adapters)."""
+    def cloudflared(self) -> CloudflaredInfo: ...
+    async def egress_ip(self) -> str | None: ...
+    async def ssh_aliases(self) -> Sequence[str]: ...  # concrete Host names from the owner's ssh config (no wildcards)
+    async def host_key(self, alias: str) -> HostKeyCheck: ...  # ssh-keyscan vs owner known_hosts
+    def is_wsl(self) -> bool: ...
+    def mnt_writable_exposed(self) -> bool: ...
+
+
+@runtime_checkable
+class HostProvisioner(Protocol):
+    """Privileged, idempotent host mutations (adapter wraps the existing service install/harden/helpers code; runs as root and
+    delegates to the service user with the right ownerships; creates NOTHING under root's HOME)."""
+    def ensure_service_user(self, name: str) -> None: ...
+    def install_tree(self, user: str) -> Path: ...  # /opt/csb (bin/tools/python a+rX, from the running install)
+    def write_pointers(self, config_path: Path, install_root: Path) -> None: ...  # /etc/csb/install.json + config-path
+    def write_config(self, user: str, config_path: Path, text: str) -> None: ...  # root:<user> 0640
+    def install_unit(self, user: str) -> None: ...  # hardened unit, linger, enabled, not started
+    def harden(self, *, allow_wsl_automount: bool) -> Sequence[str]: ...  # returns actions applied/skipped
+    def update_cloudflared(self) -> str: ...  # scripts/update-cloudflared.sh (sha256-verified); returns new version
+    def copy_tunnel_credentials(self, src: Path, user: str) -> Path: ...  # into the service user's state dir, 0600; src untouched
+    def create_tunnel(self, name: str) -> tuple[str, Path]: ...  # `cloudflared tunnel create` (needs cert.pem); returns (id, credentials)
+    def route_dns(self, tunnel: str, hostname: str) -> None: ...  # `cloudflared tunnel route dns` (idempotent: "already exists" = ok)
+
+
+@runtime_checkable
+class DaemonControl(Protocol):
+    """The running (service-user) daemon via its control socket. Reuses the first-run use case of feat/on-first-run:
+    `start_unlocked` creates the vault when absent, else unlocks."""
+    def reachable(self) -> bool: ...
+    def locked(self) -> bool: ...
+    async def start_unlocked(self, passphrase: str) -> None: ...
+    async def enrol_totp(self) -> str: ...  # returns otpauth URI
+    async def confirm_totp(self, code: str) -> None: ...
+    async def pending_consents(self) -> Sequence[PendingConsent]: ...
+    async def decide_consent(self, consent_request_id: str, approve: bool) -> None: ...

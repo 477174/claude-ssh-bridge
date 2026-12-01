@@ -244,6 +244,20 @@ class ConsentDenied(Event):  # owner denied a pending consent on the host; NEVER
     actor: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SetupStepCompleted(Event):  # Amendment 10; never carries secrets/passphrase/codes
+    step: str
+    changed: bool  # False = already done (idempotent no-op)
+    duration_ms: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SetupStepFailed(Event):  # Amendment 10
+    step: str
+    code: str  # errors.py code
+    message: str
+
+
 ALL_EVENTS: tuple[type[Event], ...] = (
     CommandRequested, CommandClassified, CommandRejected, ApprovalRequested, ApprovalGranted,
     ApprovalDenied, ApprovalExpired, CommandStarted, CommandCompleted, CommandFailed,
@@ -251,4 +265,5 @@ ALL_EVENTS: tuple[type[Event], ...] = (
     OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
     LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested, ConsentDenied, TicketIssued, TicketKeyRotated,
     InlineApprovalIgnored, BridgeUnlocked, BridgeLocked, UnlockFailed,
+    SetupStepCompleted, SetupStepFailed,
 )

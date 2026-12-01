@@ -46,4 +46,5 @@ class TotpNotEnrolledError(ConfigError): code = "totp_not_enrolled"; exit_code =
 class OAuthStoreError(CsbError): code = "oauth_store_error"; exit_code = 51  # corrupt/unwritable oauth.db => builtin auth fails closed
 class AuditTamperedError(CsbError): code = "audit_tampered"; exit_code = 50
 class DoctorFailedError(CsbError): code = "doctor_failed"; exit_code = 60
+class SetupBlockedError(CsbError): code = "setup_blocked"; exit_code = 70  # Amendment 10: a wizard step cannot proceed; details: step, fix_hint
 class UserAbortError(CsbError): code = "user_abort"; exit_code = 130
