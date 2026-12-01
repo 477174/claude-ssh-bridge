@@ -220,7 +220,7 @@ def test_h4_doctor_extra_copies_and_cert(tmp_path):
     assert "TunnelSecret" not in "".join(msgs)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+@pytest.mark.skipif(os.geteuid() == 0, reason="N/A: root reads everything")
 def test_h4_doctor_unreadable_dir_is_skip(tmp_path):
     d = tmp_path / ".cloudflared"
     d.mkdir()

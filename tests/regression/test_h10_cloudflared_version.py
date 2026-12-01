@@ -28,7 +28,7 @@ def test_h10_update_script_is_posix_sh_and_checksum_mandatory():
     assert subprocess.run(["sh", "-n", str(SCRIPT)], check=False).returncode == 0
 
 
-@pytest.mark.skipif(not hasattr(__import__("os"), "geteuid") or __import__("os").geteuid() == 0, reason="non-root only")
+@pytest.mark.skipif(not hasattr(__import__("os"), "geteuid") or __import__("os").geteuid() == 0, reason="N/A: non-root only")
 def test_h10_update_script_refuses_non_root():
     r = subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, check=False)
     assert r.returncode != 0 and "root" in r.stderr

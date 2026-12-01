@@ -235,14 +235,23 @@ class Client:
 
 
 async def try_read(alias: str = "web-1", argv=("uptime",)) -> tuple[str, str]:
-    """('ok'|'refused'|'error', detail): connection failure counts as refused (server stopped)."""
-    try:
+    """('ok'|'refused'|'error', detail): connection failure counts as refused (server stopped).
+    Runs in its own task: a server killed mid-handshake leaks an anyio cancel scope (CancelledError) that must not poison the scenario task."""
+    async def go() -> tuple[str, str]:
         async with Client() as c:
             r = await c.call("ssh_read", alias=alias, argv=list(argv))
         if not r.is_error:
             return "ok", r.text
         return ("refused" if any(r.has(x) for x in REFUSAL_CODES) else "error"), r.text
-    except Exception as e:  # noqa: BLE001
+
+    t = asyncio.create_task(go())
+    done, _ = await asyncio.wait({t}, timeout=45)
+    if not done:
+        t.cancel()
+        return "refused", "timeout"
+    try:
+        return t.result()
+    except BaseException as e:  # noqa: BLE001  (incl. CancelledError of the isolated task)
         return "refused", f"{type(e).__name__}: {e}"
 
 
