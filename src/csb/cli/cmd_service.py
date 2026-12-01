@@ -1,6 +1,11 @@
-"""csb service install|uninstall|status."""
+"""csb service install|uninstall|harden|status."""
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -37,6 +42,28 @@ def install(ctx: typer.Context, supervisor: Sup = None,
                        "Re-run with --create-user.", err=True)
         path = st.run(app.service_admin(supervisor).install(start=start))
         st.out({"unit": str(path), "started": start}, f"installed {path}")
+
+
+@service_app.command("harden")
+def harden(ctx: typer.Context,
+           check: Annotated[bool, typer.Option("--check", help="read-only report")] = False,
+           seal_only: Annotated[bool, typer.Option("--seal-only", hidden=True)] = False) -> None:
+    """(root) seal audit segments (chattr +a), install the sealing .path unit, config pointer, WSL snippet."""
+    st = S(ctx)
+    with st.guard():
+        if os.geteuid() != 0:
+            raise ConfigError("service harden needs root: run `sudo csb service harden`")
+        ops = st.rt.root_ops()
+        if ops is None:
+            raise ConfigError("root operations are not wired in this build")
+        cfg = st.store.load()
+        audit = Path(cfg.audit.path)
+        if str(audit).startswith("~"):  # root's ~ is not the service user's
+            audit = Path(st.rt.service_home(cfg.server.service_user)) / str(audit)[2:]
+        rep = st.run(ops.harden(audit, st.store.path().resolve(), shutil.which("csb") or sys.argv[0],
+                                check=check, seal_only=seal_only, run=ops.run_argv,
+                                confirm=lambda plan: st.confirm(plan, assume_yes=st.yes)))
+        st.out(rep, json.dumps(rep, indent=2, default=str, sort_keys=True))
 
 
 @service_app.command("uninstall")
