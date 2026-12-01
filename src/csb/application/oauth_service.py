@@ -156,7 +156,8 @@ class OAuthServiceImpl:
         return self._b.require_cli_consent_for_new_client and (self._b.consent_scope == "grant" or not client.consented)
 
     async def begin_authorization(self, *, client: OAuthClient, redirect_uri: str, explicit: bool, code_challenge: str,
-                                  scopes: Sequence[str], state: str | None, resource: str | None) -> AuthTxn:
+                                  scopes: Sequence[str], state: str | None, resource: str | None,
+                                  remote_addr: str | None = None) -> AuthTxn:
         stored = await self._store.get_client(client.client_id)
         if stored is None:
             raise ClientRegistrationError("unknown client")
@@ -181,12 +182,12 @@ class OAuthServiceImpl:
             redirect_uri=redirect_uri, redirect_uri_provided_explicitly=explicit, code_challenge=code_challenge,
             scopes=scopes, state=state, resource=canonical, created_at=now,
             expires_at=now + timedelta(seconds=self._b.login_ttl_s),
-            consent="pending" if pending else "not_required", consent_code=consent_dom.new_code() if pending else None)
+            consent="pending" if pending else "not_required", consent_code=consent_dom.new_code() if pending else None, remote_addr=remote_addr)
         await self._store.put_txn(txn)
         await self._store.put_client(replace(client, last_used_at=now))
         if pending:
             await self._bus.publish(ConsentRequested(at=now, consent_request_id=uuid.uuid4().hex, client_name=client.client_name,
-                                                     created_at=txn.created_at, expires_at=txn.expires_at))
+                                                     created_at=txn.created_at, expires_at=txn.expires_at, remote_addr=remote_addr))
         return txn
 
     async def _check_pending_caps(self, client_id: str, now: datetime) -> None:

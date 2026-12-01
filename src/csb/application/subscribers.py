@@ -34,6 +34,8 @@ from csb.events import (
     PanicTriggered,
     RateLimitHit,
     SessionRevoked,
+    SetupStepCompleted,
+    SetupStepFailed,
     TicketIssued,
     TicketKeyRotated,
     TokenIssued,
@@ -212,6 +214,8 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(BridgeUnlocked, bus.on_audit)
     bus.subscribe(BridgeLocked, bus.on_audit)
     bus.subscribe(UnlockFailed, bus.on_audit)
+    bus.subscribe(SetupStepCompleted, bus.on_audit)
+    bus.subscribe(SetupStepFailed, bus.on_audit)
     bus.subscribe(OAuthClientRegistered, notify.on_oauth_client)  # type: ignore[arg-type]
     bus.subscribe(AuthorizationGranted, notify.on_authorization_granted)  # type: ignore[arg-type]
     bus.subscribe(LoginLockedOut, notify.on_login_lockout)  # type: ignore[arg-type]

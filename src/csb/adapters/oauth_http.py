@@ -23,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from csb.adapters.mcp_server import REMOTE_ADDR_KEY
 from csb.adapters.oauth_login import WAIT_PATH, build_login_routes
 from csb.config.schema import (
     OAUTH_AS_METADATA_PATH,
@@ -46,6 +47,7 @@ from csb.ports import ClientRegistrationRequest, IssuedTokens, OAuthClient, OAut
 
 _GRANTS = ["authorization_code", "refresh_token"]
 RETRY_AFTER_S = 30
+_REMOTE: contextvars.ContextVar[str | None] = contextvars.ContextVar("csb_authorize_remote", default=None)  # Amendment 11: H7-resolved client IP of the /authorize request
 _THROTTLED: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("csb_authorize_throttled", default=None)
 
 
@@ -95,7 +97,7 @@ class CsbAuthProvider:
             txn = await self._svc.begin_authorization(
                 client=stored, redirect_uri=str(params.redirect_uri), explicit=params.redirect_uri_provided_explicitly,
                 code_challenge=params.code_challenge, scopes=params.scopes or [OAUTH_SCOPE], state=params.state,
-                resource=params.resource)
+                resource=params.resource, remote_addr=_REMOTE.get())
         except TooManyPendingError as exc:  # H9: _Throttle429 turns the SDK's error redirect into a real 429
             flag = _THROTTLED.get()
             if flag is not None:
@@ -194,7 +196,11 @@ class _RequireS256:
                 return {"type": "http.disconnect"}
             sent = True
             return {"type": "http.request", "body": body, "more_body": False}
-        await self._inner(scope, replay, send)
+        tok = _REMOTE.set(scope.get(REMOTE_ADDR_KEY))
+        try:
+            await self._inner(scope, replay, send)
+        finally:
+            _REMOTE.reset(tok)
 
 
 class _PublicClientRevoke:

@@ -40,7 +40,7 @@ class H(BaseHTTPRequestHandler):
             jwk = json.loads(RSAAlgorithm.to_jwk(GOOD.public_key()))
             jwk.update(kid=KID, use="sig", alg="RS256")
             return self._send(200, json.dumps({"keys": [jwk]}))
-        if u.path == "/ip":  # egress-check endpoint: plain-text address the caller connects from
+        if u.path in ("/ip", "/"):  # egress-check endpoint ("/" = https://api.ipify.org in the setup e2e): plain-text address the caller connects from
             return self._send(200, self.client_address[0], "text/plain")
         if u.path == "/health":
             return self._send(200, "ok", "text/plain")
@@ -60,7 +60,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
-def make_tls(host="fake-access", ca_out="/shared/ca.pem", d="/tmp/tls"):
+def make_tls(host="fake-access", ca_out="/shared/ca.pem", d="/tmp/tls", sans=()):
     """Throwaway CA + server cert (SAN=host); CA published to the shared volume for the csb container."""
     import os
     os.makedirs(d, exist_ok=True)
@@ -76,7 +76,7 @@ def make_tls(host="fake-access", ca_out="/shared/ca.pem", d="/tmp/tls"):
     crt = (x509.CertificateBuilder().subject_name(name(host)).issuer_name(ca.subject)
            .public_key(key.public_key()).serial_number(x509.random_serial_number())
            .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=1))
-           .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
+           .add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in dict.fromkeys([host, *sans])]), critical=False)
            .sign(ca_key, hashes.SHA256()))
     kp, cp = f"{d}/key.pem", f"{d}/cert.pem"
     Path(kp).write_bytes(pem(key))
@@ -89,8 +89,9 @@ def make_tls(host="fake-access", ca_out="/shared/ca.pem", d="/tmp/tls"):
 
 
 if __name__ == "__main__":
-    cp, kp = make_tls()
-    srv = HTTPServer(("0.0.0.0", 8080), H)
+    import os
+    cp, kp = make_tls(sans=[n for n in os.environ.get("FAKE_ACCESS_SANS", "").split(",") if n])  # setup e2e: also answers as api.ipify.org on :443
+    srv = HTTPServer(("0.0.0.0", int(os.environ.get("FAKE_ACCESS_PORT", "8080"))), H)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cp, kp)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)

@@ -44,6 +44,7 @@ from csb.adapters.control_socket import (
     unlock_ops,
     unlock_request,
 )
+from csb.adapters.daemon_control import run_sync
 from csb.adapters.egress_ip import EgressIp
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.mcp_server import McpServer, build_app
@@ -288,13 +289,18 @@ class FileKeyStore:
         return Path(str(self._p) + ".pub")
 
     @staticmethod
-    def _write(priv: Path, pub: Path) -> str:
+    def new_pair() -> tuple[bytes, str]:
+        """(private PEM, public authorized_keys line): in memory only."""
         from cryptography.hazmat.primitives import serialization as ser
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         k = Ed25519PrivateKey.generate()
-        priv.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         pem = k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.NoEncryption())
-        line = k.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode() + f" csb-bridge@{platform.node()}"
+        return pem, k.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode() + f" csb-bridge@{platform.node()}"
+
+    @classmethod
+    def _write(cls, priv: Path, pub: Path) -> str:
+        priv.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        pem, line = cls.new_pair()
         for path, data, mode in ((priv, pem, 0o600), (pub, (line + "\n").encode(), 0o644)):
             path.unlink(missing_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
@@ -705,7 +711,40 @@ def control_ops(app: App) -> Ops:
         pending_keys.pop(str(a.get("alias", "")), None)
         return {"aborted": True}
 
-    ops: Ops = {"on": on, "off": off, "panic": panic, "status": status, **oauth_ops(app),
+    async def keys_ensure(a: dict[str, Any], uid: int) -> Any:
+        """Setup wizard (Amendment 11): bridge key + one ticket key per alias, generated INSIDE the unlocked daemon (vault only, no plaintext key
+        on disk; the .pub line is public). `check`: report only. Idempotent: existing keys are never replaced."""
+        from csb.errors import BridgeLockedError
+        root_only(uid, "keys_ensure")
+        if app.vault is None or app.minter is None or not app.vault.unlocked:
+            raise BridgeLockedError("bridge is locked: unlock the vault first")
+        v = app.vault
+
+        def have(name: str) -> bool:
+            try:
+                v.get(name)
+            except BridgeLockedError:
+                raise
+            except CsbError:
+                return False
+            return True
+        need_ssh, need_t = not have("ssh_key"), [n for n in app.cfg.aliases if not have(f"ticket/{n}")]
+        if not a.get("check"):
+            if need_ssh:
+                pem, line = FileKeyStore.new_pair()
+                v.put("ssh_key", pem)
+                pub = Path(str(expand(app.cfg.ssh.key_path)) + ".pub")
+                pub.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                pub.write_text(line + "\n")
+                if app.agent is not None:
+                    app.agent.start(pem, app.cfg.bridge.idle_auto_off_minutes * 60)
+                need_ssh = False
+            for n in need_t:
+                app.minter.rotate(n)
+            need_t = []
+        return {"complete": not need_ssh and not need_t, "ssh_key": not need_ssh, "ticket_missing": need_t}
+
+    ops: Ops = {"on": on, "off": off, "panic": panic, "status": status, "keys_ensure": keys_ensure, **oauth_ops(app),
                 "ticket_key_new": ticket_key_new, "ticket_key_commit": ticket_key_commit, "ticket_key_abort": ticket_key_abort}
     if app.unlock_svc is not None:
         vault_ops = unlock_ops(app.unlock_svc)
@@ -818,7 +857,7 @@ def oauth_ops(app: App) -> Ops:
         for t in await svc().pending_consents():
             c = await svc().resolve_client(t.client_id)
             out.append({"client_id": t.client_id, "client_name": c.client_name if c else "", "redirect_host": urlsplit(t.redirect_uri).hostname or "",
-                        "created_at": _iso(t.created_at), "expires_at": _iso(t.expires_at), "code": t.consent_code})
+                        "created_at": _iso(t.created_at), "expires_at": _iso(t.expires_at), "code": t.consent_code, "remote_addr": t.remote_addr})
         return out
 
     async def sessions(a: dict[str, Any], uid: int) -> Any:
@@ -942,12 +981,28 @@ def oauth_doctor_probe(app: App) -> OAuthProbe | None:
             out.append(f"{what} owner uid {st.st_uid} is not the service user")
         return out
 
+    def totp_state() -> tuple[bool, bool]:
+        """(enrolled, confirmed). The doctor CLI's own vault is locked (the passphrase lives with the daemon): ask the unlocked daemon."""
+        assert app.totp is not None
+        try:
+            return app.totp.enrolled(), app.totp.confirmed()
+        except BridgeLockedError:
+            reply = run_sync(control_request(control_socket_path(app.store.state_dir()), "status", timeout_s=5))  # OSError => stays "locked"
+            au = dict((reply.get("data") or {}).get("auth") or {}) if reply.get("ok") else {}
+            if "totp_confirmed" not in au:
+                raise
+            return bool(au.get("totp_enrolled")), bool(au["totp_confirmed"])
+
     def totp_problems() -> list[str]:
         p = _under(b.totp_secret_file, app.store.state_dir())
-        if app.totp is None or not app.totp.enrolled():
+        if app.totp is None:
             return [f"TOTP not enrolled (run `csb auth totp enroll`): {p}"]
-        out = mode_owner(p, "totp secret")
-        if not app.totp.confirmed():
+        enrolled, confirmed = totp_state()
+        if not enrolled:
+            return [f"TOTP not enrolled (run `csb auth totp enroll`): {p}"]
+        in_vault = app.vault is not None and app.vault.exists()
+        out = [] if in_vault else mode_owner(p, "totp secret")  # in the vault there is no file to check
+        if not confirmed:
             out.append("TOTP enrolled but not confirmed (run `csb auth totp enroll` to confirm)")
         return out
 
@@ -1055,3 +1110,38 @@ async def unlock_cli(app: App, announce: Callable[[str], None], passphrase: str 
             raise _ERRORS.get(str(err.get("code")), CsbError)(str(err.get("message", "")))
         announce(f"\u2716 wrong passphrase ({n}/{maxf})")
     raise UnlockFailedError("unlock failed; next: wait for the lockout to pass, then run `csb on` again")
+
+
+def setup_create_vault(config_path: Path, passphrase: str) -> None:
+    """Wizard first run (Amendment 11), executed in a child process AS THE SERVICE USER: the same `secrets_admin.create_vault` use case as
+    `csb on` / `csb secrets encrypt`. No-op when the vault exists."""
+    from csb.application import secrets_admin
+    app = build(config_path)
+    if app.vault is None or app.vault.exists():
+        return
+    secrets_admin.create_vault(app.vault, app.plaintext_secret_paths, passphrase)
+
+
+def build_setup(opts: Any, prompter: Any, config_path: Path, on_event: Callable[[Any], None] | None = None) -> Any:
+    """Wire the `csb setup` runner (Amendment 10/11): real adapters, ports only inside application/setup. Lazy imports: root-only command."""
+    from csb.adapters.daemon_control import SocketDaemonControl, run_as_user, service_user_of
+    from csb.adapters.host_probe import SystemHostProbe, SystemSetupHost
+    from csb.adapters.host_provisioner import SystemHostProvisioner
+    from csb.application.setup import SetupRunner
+    from csb.application.setup_steps import default_steps
+    from csb.events import SetupStepCompleted, SetupStepFailed
+
+    clock, bus = SystemClock(), InProcessEventBus()
+    if on_event is not None:
+        async def _h(ev: Any) -> None:
+            on_event(ev)
+        bus.subscribe(SetupStepCompleted, _h)
+        bus.subscribe(SetupStepFailed, _h)
+
+    def create_vault(cfg_path: Path, pw: str) -> None:
+        run_as_user(service_user_of(cfg_path), setup_create_vault, cfg_path, pw)
+    probe, prov = SystemHostProbe(), SystemHostProvisioner()
+    daemon = SocketDaemonControl(config_path, create_vault=create_vault)
+    host = SystemSetupHost(config_path, probe=probe, daemon=daemon)
+    steps = default_steps(probe, prov, daemon, prompter, opts, host=host, resolver=build_ssh_resolver(), rerun_command="sudo csb setup")
+    return SetupRunner(steps, prompter, bus, clock)

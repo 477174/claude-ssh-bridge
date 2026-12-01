@@ -56,3 +56,12 @@ def ensure_service_user(st: State, name: str, *, interactive: bool = True) -> st
                 f"Create it later with `csb service install --create-user` (or: {hint}).", err=True)
         return "degraded"
     return "created"
+
+
+def install_for_service_user(st: State, ops: Any) -> str:
+    """Root step shared with `csb setup` (HostProvisioner.install_tree + write_pointers): csb under /opt/csb for the service user,
+    then /etc/csb/{install.json,config-path}. Returns the service-user exe."""
+    exe: str = st.run(ops.install_tool(ops.run_argv, ops.tool_spec()))
+    ops.write_install_meta(exe)
+    ops.write_pointer(st.store.path().resolve())
+    return exe

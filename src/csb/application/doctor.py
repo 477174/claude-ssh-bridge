@@ -202,7 +202,11 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
         p = cfg.tunnel.credentials_file
         if not p:
             return Check("tunnel.credentials", "WARN", "tunnel.credentials_file not set")
-        return Check("tunnel.credentials", "PASS" if env.path_exists(p) else "FAIL", p)
+        if env.path_exists(p):
+            return Check("tunnel.credentials", "PASS", p)
+        if env.path_exists(f"{cfg.vault.dir}/tunnel_credential.enc"):  # `secrets encrypt` / first `csb on` moved it into the vault and shredded the file
+            return Check("tunnel.credentials", "PASS", "in the vault")
+        return Check("tunnel.credentials", "FAIL", p)
 
     async def ingress() -> Check:
         s = await env.tunnel.status()

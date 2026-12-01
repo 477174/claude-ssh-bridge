@@ -9,6 +9,69 @@ Platform notes:
 - WSL2: supported. Needs `systemd=true` in `/etc/wsl.conf` for `csb service install`; otherwise run `csb serve` in foreground. A VM idle stop also stops the service. A `wsl --shutdown` or reboot leaves the bridge LOCKED until you run `csb on`.
 - Windows native: unsupported. Use WSL2.
 
+## Guided setup (recommended): `sudo csb setup`
+
+One command does everything below ("Advanced" sections 1-9 are what it does for you). It runs as root (it creates the service user, `/opt/csb`, the systemd unit), asks only what it cannot guess, and is safe to re-run: every step first inspects the real host (no state file), skips what is done and resumes where an interrupted run stopped.
+
+```sh
+uv tool install git+https://github.com/<owner>/claude-ssh-bridge   # 1. install (as you)
+sudo csb setup                                                      # 2. guided setup (re-run any time)
+sudo csb setup --check                                              #    read-only checklist; exit 0 only when everything is done
+```
+
+Daily: `csb on` / `csb off` / `csb status`, `csb pending --watch` (live view: `a` approve, `d` deny, `n` next), `csb approve <id>`.
+
+### What it asks (in this order)
+
+| # | Prompt (exact text) | Notes / non-interactive form |
+|---|---|---|
+| 1 | `Aliases to expose to the bridge` + `numbers or names, comma-separated, 'none' for nothing [..]:` | Checklist of the Host entries of YOUR ssh config. Nothing preselected unless already configured. `--aliases a,b` |
+| 2 | `Public hostname [csb-<you>.<zone>]:` | Enter accepts the proposal. `--hostname H` (required when nothing can be proposed) |
+| 3 | `Pin match\|mismatch\|unknown host key of <alias> (<fingerprint>)?` `[y/N]` | Only when the key is not already in your known_hosts. Default No: check the fingerprint on the server first. `--yes` never pins. |
+| 4 | `Choose the unlock passphrase:` then `Choose the unlock passphrase (again):` | First run (no vault). With an existing vault: `Unlock passphrase:` once. Typed on the terminal only: never an argument, variable, file or pipe, also with `--yes`. |
+| 5 | A QR code, then `6-digit code from your authenticator (6 digits):` | Scan with your authenticator app, type the code it shows. Shown once. |
+| 6 | `Install on <alias>?` `[Y/n]` per target (the plan is printed above it) | Needs your own root ssh access to the target (the e2e covers `User root` aliases: the gate reads a root-only ticket key). `--yes` accepts. |
+| 7 | `Add the connector in Claude Desktop` (URL + steps), then `Waiting for the MCP client to connect (up to 300s, Ctrl-C skips) ...`, then `Approve <client> from <ip>?` `[y/N]` | Default No. Ctrl-C or `--skip-consent` skips: approve later with `csb pending` / `csb approve <id>`. `--consent-timeout S` |
+
+Only if WSL's `/mnt/c` is writable from the service: `Change WSL automount (affects the whole distro)?` `[y/N]` (default No; `--allow-wsl-automount`).
+
+### What it does for you
+
+`preflight` (root, systemd, ssh) → `service_user` (`csb`, plain `useradd`) → `install` (`/opt/csb`, `/etc/csb/install.json`, `/etc/csb/config-path`) → `cloudflared` (verified by sha256, warns when offline) → `aliases` → `tunnel` (reuses an existing named tunnel, else creates one with your `cloudflared tunnel login`) → `hostkeys` → `config` (`/etc/csb/config.toml`, root:csb 0640, then `csb config apply` as the service user) → `creds` (tunnel credential into the service user's state, 0600; nothing under `/root`) → `dns` → `egress` (pins `from=` to the current public IP) → `unit` (hardened user unit, linger) → `daemon` (creates the vault as the service user, starts and unlocks it) → `keys` (bridge key + ticket keys, generated inside the unlocked daemon) → `harden` → `totp` → `targets` (gate installed over YOUR ssh access) → `aliastest` → `connector` (switches the bridge ON, prints the connector URL, waits for the consent) → `doctor`.
+
+The bridge is ON when the wizard ends (the connector can only connect while it is on). `csb off` switches it off; after a reboot it stays LOCKED until `csb on`.
+
+### Flags
+
+`sudo csb setup [--check] [--reconfigure STEP]... [--yes] [--aliases a,b] [--hostname H] [--tunnel-name N] [--service-user csb] [--allow-wsl-automount] [--skip-consent] [--consent-timeout SECONDS]`
+
+* `--yes` accepts install plans only. It never approves a consent, never pins a mismatching host key, never changes WSL automount, and still asks passphrase and TOTP code on the terminal. Without a terminal those two steps refuse.
+* `--reconfigure STEP` forces a step (and re-verifies what depends on it), e.g. `--reconfigure totp` for a new QR.
+* Not root: it prints `sudo csb setup <same arguments>` and exits 1. Ctrl-C exits 130; re-run to resume.
+
+### When a step stops (fix hints)
+
+A failing step prints its cause and a `fix:` line, exits with the error's code (70 = blocked) and changes nothing after it. Fix, then re-run `sudo csb setup`.
+
+| Step | Typical stop | Fix |
+|---|---|---|
+| `preflight` | not root / missing tool | `sudo csb setup`; install `systemd`, `ssh` |
+| `install` | the service user cannot run `/opt/csb/bin/csb` | `chmod -R a+rX /opt/csb` (python must live under `/opt/csb/python`: root's HOME is 0700) |
+| `tunnel` | no tunnel and no cloudflared login | `sudo cloudflared tunnel login`, re-run |
+| `hostkeys` | host key mismatch / unknown not trusted | verify the fingerprint on the server, re-run interactively |
+| `egress` | cannot determine the public IP | check connectivity (`[bridge] egress_check_url`) |
+| `harden` | cannot seal the audit log | needs root with CAP_LINUX_IMMUTABLE (not a restricted container) |
+| `daemon` | daemon did not come up | `journalctl --user -u csb` as the service user |
+| `totp` | code rejected 3 times | `sudo csb setup --reconfigure totp` |
+| `targets` | install on `<alias>` failed | `csb target plan <alias>`; you need root ssh access to the target |
+| `doctor` | a check fails | `csb doctor` |
+
+Everything the wizard does can also be done by hand; that is the advanced path below.
+
+---
+
+# Advanced: manual setup (what the wizard does)
+
 ## 1. Prerequisites
 
 - Python >= 3.12

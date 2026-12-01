@@ -80,7 +80,7 @@ def wire(rt: Any) -> FakeOAuth:
                 return {"client_id": (await o.deny_consent(str(a.get("code", "")), actor="t")).client_id}
             case "consents":
                 return [{"client_id": t.client_id, "client_name": "Claude", "redirect_host": "claude.ai", "created_at": iso(t.created_at),
-                         "expires_at": iso(t.expires_at), "code": t.consent_code} for t in await o.pending_consents()]
+                         "expires_at": iso(t.expires_at), "code": t.consent_code, "remote_addr": t.remote_addr} for t in await o.pending_consents()]
             case "sessions":
                 return [{"grant_id": v.grant.grant_id, "client_id": v.grant.client_id, "client_name": v.client_name, "client_kind": v.client_kind,
                          "created_at": iso(v.grant.created_at), "expires_at": iso(v.grant.expires_at),

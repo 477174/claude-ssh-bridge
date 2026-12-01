@@ -1,0 +1,7 @@
+#!/bin/sh
+# container stand-in: `loginctl enable-linger <user>` -> linger marker + the runtime dir user@UID would create
+set -eu
+[ "${1:-}" = enable-linger ] || exit 0
+u=$2; uid=$(id -u "$u")
+mkdir -p /var/lib/systemd/linger "/run/user/$uid"; : > "/var/lib/systemd/linger/$u"
+chown "$uid:$(id -g "$u")" "/run/user/$uid"; chmod 0700 "/run/user/$uid"
