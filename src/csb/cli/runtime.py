@@ -219,7 +219,7 @@ def delegation_plan(argv: list[str], service_user: str | None, *, euid: int | No
         env["XDG_RUNTIME_DIR"] = f"/run/user/{pw.pw_uid}"  # user systemd (`csb service install`) needs it
     else:
         env.pop("XDG_RUNTIME_DIR", None)
-    for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CSB_CONFIG"):
+    for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CSB_CONFIG", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_ID"):
         env.pop(k, None)  # root's locations must not leak into the service user's run
     return cmd, env, pw.pw_dir
 

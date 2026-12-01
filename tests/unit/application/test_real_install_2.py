@@ -95,11 +95,11 @@ def test_d1_delegation_uses_install_meta_never_root_interpreter(monkeypatch):
     from csb.cli import runtime
     monkeypatch.setattr(loader, "read_install_exe", lambda *a, **k: "/opt/csb/bin/csb")
     calls, cd = [], []
-    runtime.maybe_delegate(["status"], "csb", euid=0, environ={"XDG_CONFIG_HOME": "/root/.config"}, which=lambda n: "/x/" + n,
+    runtime.maybe_delegate(["status"], "csb", euid=0, environ={"XDG_CONFIG_HOME": "/root/.config", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/0/bus"}, which=lambda n: "/x/" + n,
                            lookup=lambda n: PW, execve=lambda f, a, e: calls.append((a, e)), chdir=cd.append)
     argv, env = calls[0]
     assert argv[-2:] == ["/opt/csb/bin/csb", "status"] and sys.executable not in argv and "-m" not in argv
-    assert cd == ["/home/csb"] and "XDG_CONFIG_HOME" not in env and env["HOME"] == "/home/csb"
+    assert cd == ["/home/csb"] and "XDG_CONFIG_HOME" not in env and "DBUS_SESSION_BUS_ADDRESS" not in env  # root's bus is not csb's and env["HOME"] == "/home/csb"
 
 
 def test_d1_no_install_meta_is_a_clear_error(monkeypatch):
