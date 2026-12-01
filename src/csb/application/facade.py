@@ -28,12 +28,10 @@ class BridgeFacade:
 
     async def list_aliases(self, *, caller: AccessClaims) -> Sequence[Mapping[str, Any]]:
         self._state.ensure_serving()
-        self._idle.touch()
         return [{"alias": n, "host": a.host,
                  "read_patterns": [*self._cfg.policy.read_allowlist, *a.read_patterns],
                  "read_without_approval": a.read_without_approval}
                 for n, a in sorted(self._cfg.aliases.items())]
 
     async def status(self, *, caller: AccessClaims) -> Mapping[str, Any]:
-        self._idle.touch()
         return self._status.brief()
