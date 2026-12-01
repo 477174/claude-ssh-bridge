@@ -17,8 +17,6 @@ class SshRequest:
     argv: tuple[str, ...]
     timeout_s: int
     max_output_bytes: int
-    agent_sock: str | None = None  # H14: SshExecutor sets SSH_AUTH_SOCK=<this>, IdentitiesOnly, no IdentityFile; None while locked => BridgeLockedError
-    ticket: str | None = None  # H1: wire ticket from TicketMinter.mint; None only for ping. The adapter sends `csb-gate v2 <ticket> <hex>...`
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,25 +92,7 @@ class AuditVerifyReport:
     first_bad_seq: int | None
 
 
-@dataclass(frozen=True, slots=True)
-class Notification:
-    title: str
-    body: str
-    approval_id: str | None = None
-    priority: Literal["low", "default", "high"] = "high"
-
-
 # ---------- ports ----------
-@dataclass(frozen=True, slots=True)
-class SshHostConfig:
-    """Effective ssh settings of an alias (as `ssh -G` reports them)."""
-    hostname: str
-    user: str | None
-    port: int
-    proxy_jump: str | None
-    identity_files: tuple[str, ...]
-
-
 @runtime_checkable
 class Clock(Protocol):
     def now(self) -> datetime: ...  # tz-aware UTC
@@ -122,104 +102,28 @@ class Clock(Protocol):
 
 @runtime_checkable
 class SshExecutor(Protocol):
+    """Amendment 13. Runs `ssh <alias> -- <argv>` through the owner's own ssh access. The daemon-side adapter (ExecutorClient) forwards to the
+    privileged executor over a unix socket; the executor-side adapter (SshRunner) spawns ssh. No keys, tickets or agents cross this port."""
     async def run(self, req: SshRequest) -> SshResult:
-        """argv only, never via local shell. Raises SshError/SshTimeoutError/HostKeyMismatchError/OutputTooLargeError(never; truncates)."""
+        """argv only, never via local shell; each arg shell-quoted for the remote shell. Raises BridgeDisabledError (executor OFF), AliasNotAllowedError,
+        ExecutorUnavailableError (socket missing/refused/peer rejected), SshError/SshTimeoutError/HostKeyMismatchError. Output beyond max_output_bytes is truncated (truncated=True)."""
         ...
 
     async def probe(self, alias: str) -> SshResult:
-        """Run the fixed harmless probe (doctor/alias test): remote command `csb-gate v2 ping` => stdout `csb-gate ok 2 <server_epoch_s> <key:yes|no>`; needs no ticket and reveals nothing else.
-        Wire v2 (authoritative, Amendment 7; vectors in tests/fixtures/gate_wire_v2.json): `csb-gate v2 <ticket> <hex(arg)>...`; every arg non-empty and NUL-free (empty args are rejected with SshError). v1 is refused by the gate."""
-        ...
-
-    async def scan_host_key(self, alias: str) -> tuple[str, str]:
-        """Return (known_hosts_line, sha256 fingerprint) for confirmation; does not pin."""
+        """Run the fixed harmless probe `true` on the alias (doctor / setup alias test); same errors as run."""
         ...
 
 
 @runtime_checkable
 class ApprovalChannel(Protocol):
-    name: str  # plugin id: "elicitation" | "cli" | "ntfy" | "telegram" | "webhook" (registry in composition)
+    name: str  # plugin id: "cli" (only channel after Amendment 13)
 
     async def request(self, req: ApprovalRequest) -> ApprovalDecision:
-        """The use case MUST await this inside the tool-call task (or a task created from it): the elicitation channel
-        finds the MCP session through a ContextVar, which only propagates to that task and its children.
+        """The use case MUST await this inside the tool-call task.
         Resolve when decided, or return verdict=expired at req.expires_at, or 'unavailable' if channel cannot ask (e.g. client lacks elicitation)."""
         ...
 
     async def cancel(self, approval_id: str) -> None: ...
-
-
-@runtime_checkable
-class TicketMinter(Protocol):
-    """H1. Mints one-time execution tickets for the target gate. Per-alias secret in cfg.ticket.key_dir (0600). Wire contract: docs/CONTRACT-AMENDMENT-7.md §1.
-    ticket = "<iat>-<exp>-<nonce32>-<reqhash64>-<mac64>" ([0-9a-f-] only; iat/exp decimal epoch seconds; reqhash = sha256 hex of the approval/request id; mac = HMAC-SHA256 hex)."""
-    def mint(self, alias: str, argv: tuple[str, ...], request_hash: str) -> str:
-        """H14: key comes from SecretVault.get("ticket/<alias>") (BridgeLockedError when locked). Raises TicketError when the key is missing/unreadable (fail closed). Never logs key or ticket MAC."""
-        ...
-
-    def rotate(self, alias: str, key: str | None = None) -> str:
-        """A9: key=None generates a fresh 64-hex key; a given key (64 hex) is installed as-is (target-first rotation). Atomically replace the bridge-side file (0600), return the hex key for the target installer. Old key stops verifying once the target is updated."""
-        ...
-
-    def destroy(self, alias: str | None = None) -> None:
-        """Delete bridge-side key(s) (panic). After this no ticket can be minted: fail closed."""
-        ...
-
-
-@runtime_checkable
-class SecretVault(Protocol):
-    """H14. Encrypted-at-rest secrets (bridge SSH key, per-alias ticket keys, TOTP secret, tunnel credential).
-    Crypto: scrypt (stdlib hashlib) derives KEK from passphrase; KEK wraps a random 32-byte DEK; each secret = AES-256-GCM(DEK, nonce12, AAD=name) via `cryptography` (AESGCM). No homemade primitives.
-    Plaintext only in process memory (bytearray, best-effort zeroed on lock) or the 0600 tmpfs credential file. Never logged/serialised."""
-    @property
-    def unlocked(self) -> bool: ...
-
-    def init(self, passphrase: str) -> None:
-        """Create vault.json. Raises WeakPassphraseError (len/entropy/banned) or CsbError if it exists."""
-        ...
-
-    def unlock(self, passphrase: str, *, peer_uid: int | None = None) -> None:
-        """Derive KEK, unwrap DEK, load every secret into memory. Raises UnlockFailedError (details retry_after_s) on wrong passphrase/rate limit (publishes UnlockFailed); constant-time-ish, same error for all causes. Publishes BridgeUnlocked."""
-        ...
-
-    def lock(self, reason: Literal["off", "idle", "panic", "stop", "cli"]) -> None:
-        """Idempotent. Wipe DEK + secrets, publish BridgeLocked. Callers also stop SshAgent and delete the tmpfs credential."""
-        ...
-
-    def get(self, name: str) -> bytes:
-        """Names: "ssh_key", "ticket/<alias>", "totp", "tunnel_credential". Raises BridgeLockedError when locked, CsbError when absent."""
-        ...
-
-    def put(self, name: str, secret: bytes) -> None:
-        """Encrypt + atomically write <dir>/<name>.enc (0600). Requires unlocked (or init flow)."""
-        ...
-
-    def change_passphrase(self, old: str, new: str) -> None:
-        """Rewrap DEK only (secrets untouched). Applies the same strength rules."""
-        ...
-
-    def migrate_plaintext(self, paths: dict[str, str], discard: tuple[str, ...] = ()) -> list[str]:
-        """`csb secrets encrypt`: name->plaintext path; encrypt, fsync, verify decrypt, then overwrite-and-unlink the plaintext (best-effort secure delete; documented as not guaranteed on CoW/SSD). Returns names migrated. `discard`: names whose plaintext is deleted WITHOUT migration (legacy TOTP)."""
-        ...
-
-    def plaintext_leftovers(self) -> list[str]:
-        """Doctor: configured secret paths that still exist unencrypted (=> FAIL)."""
-        ...
-
-
-@runtime_checkable
-class SshAgent(Protocol):
-    """H14. Private ssh-agent spawned by the bridge (never the user's agent). Socket <vault.runtime_dir>/agent.sock (dir 0700, sock 0600). `ssh-agent -a <sock> -t <idle_window_s> -D`."""
-    def start(self, key: bytes, lifetime_s: int) -> str:
-        """Spawn agent, load key via stdin-fed ssh-add (no key file on disk), return socket path. Raises SshError on failure."""
-        ...
-
-    def stop(self) -> None:
-        """Kill agent, remove socket. Idempotent."""
-        ...
-
-    @property
-    def socket_path(self) -> str | None: ...
 
 
 @runtime_checkable
@@ -268,12 +172,6 @@ class ConfigStore(Protocol):
 
 
 @runtime_checkable
-class Notifier(Protocol):
-    name: str
-    async def notify(self, n: Notification) -> None: ...
-
-
-@runtime_checkable
 class ProcessSupervisor(Protocol):
     """Adapters: systemd_user, launchd, foreground (WSL without systemd / unsupported OS)."""
     def install(self, name: str, unit_text: str) -> Path: ...   # systemd user unit / launchd plist. systemd_user: caller MUST reload afterwards (`systemctl --user daemon-reload`) before start()
@@ -303,46 +201,18 @@ class CloudflareApi(Protocol):  # optional provider-specific provisioning (tunne
 
 
 @runtime_checkable
-class TargetInstaller(Protocol):
-    """Installs csb-gate + gate.conf + authorized_keys via the USER'S existing access.
-    Confirmation: the adapter is constructed with `confirm: Callable[[str], Awaitable[bool]]`; install/uninstall call it with the
-    plan text and raise UserAbortError unless it returns True (no default-yes). `plan()` is the side-effect-free dry-run text.
-    gate.conf is ALWAYS written on install (the gate is fail-closed: missing gate.conf => refuse)."""
-    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str, ticket_key: str | None = None) -> str: ...
-    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str, ticket_key: str | None = None) -> None:
-        """H1: ticket_key (64 hex) is written to GATE_TICKET_KEY_PATH (root 0600, atomic) + GATE_NONCE_DIR (0700) created; None => existing key untouched (install without a key leaves the gate refusing everything)."""
-        ...
-    async def uninstall(self, alias: str, *, via_user_ssh: str) -> None: ...
-    async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]:
-        """Always contains {"installed": bool} (key block AND gate present); adapters may add more keys (v2: "gate_version", "ticket_key": bool, "hostkey_fp")."""
-        ...
-    async def rotate_ticket_key(self, alias: str, ticket_key: str, *, via_user_ssh: str) -> None:
-        """H1: atomically replace GATE_TICKET_KEY_PATH on the target and clear GATE_NONCE_DIR. Confirmation as install."""
-        ...
-    async def prune_backups(self, alias: str, keep: int, *, via_user_ssh: str, dry_run: bool = False) -> Sequence[str]:
-        """H12: delete ONLY csb-created backups (exact names `authorized_keys.csb-bak.<ts>` / `gate.conf.csb-bak.<ts>` / `csb-gate.csb-bak.<ts>` that csb wrote) keeping the newest `keep` per file; returns removed (or would-be) paths. Never touches other files (e.g. authorized_keys.bak*)."""
-        ...
-
-
-@runtime_checkable
 class ToolFacade(Protocol):
     """Port between the MCP server adapter and the application layer (implemented by application, consumed by adapters/mcp_server.py).
     `caller` = verified AccessClaims. Result contract (all tools): the mapping is serialised as ONE JSON text content.
     Errors: raise CsbError; the server renders isError with text "<code>: <msg>" (code from errors.py).
     `execute` result: {stdout, stderr, exit_status, truncated, duration_ms} and, when approval was required and granted, `approval_id`.
-    When the use case must keep waiting past mcp_wait_s it returns {"status": "pending", "approval_id": ...} for `poll`."""
+    Approval only happens when approval.mode != "none" (default "none": run immediately). When the use case must keep waiting past
+    mcp_wait_s it returns {"status": "pending", "approval_id": ...} for `poll`."""
     async def execute(self, *, tool: Literal["ssh_read", "ssh_exec"], alias: str,
                       argv: tuple[str, ...], reason: str | None, caller: AccessClaims) -> Mapping[str, Any]: ...
     async def poll(self, *, approval_id: str, caller: AccessClaims) -> Mapping[str, Any]: ...
     async def list_aliases(self, *, caller: AccessClaims) -> Sequence[Mapping[str, Any]]: ...
     async def status(self, *, caller: AccessClaims) -> Mapping[str, Any]: ...
-
-
-@runtime_checkable
-class SshConfigResolver(Protocol):
-    """Resolves the user's effective ssh config for an alias (adapter: `ssh -G <alias>`, argv, no shell, timeout).
-    Raises SshError if ssh cannot resolve (binary missing => callers may fall back to an in-process reader, with a warning)."""
-    async def resolve(self, alias: str) -> SshHostConfig: ...
 
 
 @runtime_checkable
@@ -356,12 +226,11 @@ class ServiceUserManager(Protocol):
 
 
 # ================= Amendment 3: builtin OAuth authorization server =================
-# Value types are persisted by OAuthStore. Secrets (codes, tokens, consent codes) cross these types ONLY as sha256 hex digests ("*_hash").
+# Value types are persisted by OAuthStore. Secrets (codes, tokens) cross these types ONLY as sha256 hex digests ("*_hash").
 ClientKind = Literal["dcr", "cimd"]
 TokenKind = Literal["access", "refresh"]
 TokenStatus = Literal["active", "used", "revoked"]
-ConsentState = Literal["not_required", "pending", "approved", "denied"]
-RevokeReason = Literal["cli", "reuse", "panic", "off", "totp_reset", "expired", "client_deleted"]
+RevokeReason = Literal["cli", "reuse", "panic", "off", "idle", "totp_reset", "expired", "client_deleted", "migration"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,12 +241,11 @@ class OAuthClient:
     kind: ClientKind
     registered_at: datetime
     last_used_at: datetime | None = None
-    consented: bool = False  # a grant of this client was approved via CLI (consent_scope="client")
 
 
 @dataclass(frozen=True, slots=True)
 class AuthTxn:
-    """A pending /authorize request awaiting the owner's TOTP (+ optional CLI consent). Server-side; the browser only holds `txn_id` + `csrf`."""
+    """A pending /authorize request awaiting the owner's TOTP. Server-side; the browser only holds `txn_id` + `csrf`."""
     txn_id: str  # >=256-bit random, URL-safe; the only handle in the login URL
     csrf: str  # >=128-bit random, hidden form field, constant-time compared
     client_id: str
@@ -389,10 +257,7 @@ class AuthTxn:
     resource: str  # canonical resource URL (audience)
     created_at: datetime
     expires_at: datetime
-    consent: ConsentState
-    consent_code: str | None  # short display code ("K7QM-2XPD"), plaintext by Amendment 5: ttl=txn ttl, set None when consent is approved; never logged/audited/notified; None when not_required
-    totp_ok: bool = False  # TOTP accepted, waiting for CLI consent
-    remote_addr: str | None = None  # Amendment 11: requester IP (H7-resolved) captured at begin_authorization; shown by `consents`/the wizard
+    remote_addr: str | None = None  # Amendment 11: requester IP (H7-resolved) captured at begin_authorization
 
 
 @dataclass(frozen=True, slots=True)
@@ -495,7 +360,7 @@ class ClientRegistrationRequest:
     scope: str | None
 
 
-LoginStatus = Literal["redirect", "wait_consent", "invalid_code", "locked", "expired", "bad_csrf", "denied"]
+LoginStatus = Literal["redirect", "invalid_code", "locked", "expired", "bad_csrf"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,7 +396,6 @@ class OAuthStore(Protocol):
     async def delete_txn(self, txn_id: str) -> None: ...
     async def count_txns(self, now: datetime, client_id: str | None = None) -> int: ...  # H9: unexpired pending txns (client_id None = global)
     async def delete_expired_txns(self, now: datetime) -> int: ...  # H9: fast GC, called on every begin_authorization when count >= 80% of the global cap and by gc()
-    async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]: ...  # consent == "pending", not expired
     # codes
     async def put_code(self, code: AuthCode) -> None: ...
     async def take_code(self, code_hash: str, now: datetime) -> CodeTake: ...  # ATOMIC single-use; expired => code=None
@@ -586,9 +450,9 @@ class ClientMetadataFetcher(Protocol):
 
 @runtime_checkable
 class OAuthService(Protocol):
-    """Application facade (use cases register_client/begin_authorization/login/consent/exchange/refresh/verify/revoke/...). Consumed by the
+    """Application facade (use cases register_client/begin_authorization/login/exchange/refresh/verify/revoke/...). Consumed by the
     SDK-provider adapter, the login-page adapter, the builtin AccessVerifier, control ops and the CLI. Publishes events (events.py).
-    Errors: ClientRegistrationError, LoginLockedError, ConsentNotFoundError, SessionNotFoundError, TotpNotEnrolledError, OAuthStoreError, AccessDeniedError."""
+    Errors: ClientRegistrationError, LoginLockedError, SessionNotFoundError, TotpNotEnrolledError, OAuthStoreError, AccessDeniedError."""
     def canonical_resource(self) -> str: ...  # https://<tunnel.hostname><server.path>
     def issuer(self) -> str: ...  # https://<tunnel.hostname>
     # clients
@@ -602,13 +466,9 @@ class OAuthService(Protocol):
         ...
     async def get_login(self, txn_id: str) -> AuthTxn | None: ...  # for rendering (None => expired/unknown)
     async def submit_login(self, *, txn_id: str, csrf: str, code: str, remote_addr: str | None) -> LoginResult:
-        """Order: txn exists -> csrf (const-time) -> lockout check (global + client) -> TOTP match -> claim_totp_step (replay) -> consent gate -> mint AuthCode.
+        """Order: txn exists -> csrf (const-time) -> lockout check (global + client) -> TOTP match -> claim_totp_step (replay) -> mint AuthCode (TOTP alone authorizes; no CLI consent).
         Failures record lockout + publish LoginFailed/LoginLockedOut. Never reveals which check failed beyond LoginStatus."""
         ...
-    async def poll_login(self, txn_id: str, csrf: str) -> LoginResult: ...  # wait page refresh: redirect once consent approved
-    async def approve_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # `csb consent <code>`; case-insensitive, ignores '-'; ConsentNotFoundError
-    async def deny_consent(self, code: str, *, actor: str) -> AuthTxn: ...  # Amendment 6: `csb consent --deny`; clears the code, consent="denied"; ConsentNotFoundError
-    async def pending_consents(self) -> Sequence[AuthTxn]: ...
     async def gc(self) -> int: ...  # expired txns/codes/tokens/grants, idle DCR clients
     # token endpoint
     async def load_code(self, client_id: str, code: str) -> AuthCode | None: ...  # read-only peek (SDK flow = load, PKCE check, then exchange); only exchange_code consumes
@@ -640,7 +500,7 @@ class StepState:
 
 @dataclass(frozen=True, slots=True)
 class SetupOptions:
-    """Parsed CLI flags. None = ask (interactive) or auto-default/refuse (non-interactive). Never carries the passphrase or a TOTP code."""
+    """Parsed CLI flags. None = ask (interactive) or auto-default/refuse (non-interactive). Never carries a TOTP code."""
     assume_yes: bool = False
     check_only: bool = False
     reconfigure: tuple[str, ...] = ()  # step ids forced to re-run
@@ -649,8 +509,9 @@ class SetupOptions:
     tunnel_name: str | None = None
     service_user: str = "csb"
     allow_wsl_automount: bool = False  # the single global change; default No
-    consent_timeout_s: int = 300
-    skip_consent: bool = False
+    first_grant_timeout_s: int = 600  # connector step waits this long for the first authorized grant (0 = do not wait)
+    owner: str | None = None  # account whose ~/.ssh the executor uses; None = SUDO_USER or the invoking user
+    migrate_only: bool = False  # `csb migrate`: only the legacy cleanup (Amendment 13 §8)
 
 
 @dataclass(frozen=True, slots=True)
@@ -670,20 +531,6 @@ class CloudflaredInfo:
     tunnels: tuple[tuple[str, str, Path | None], ...]  # (name, id, credentials file or None)
 
 
-@dataclass(frozen=True, slots=True)
-class PendingConsent:
-    consent_request_id: str
-    client_name: str
-    ip: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class HostKeyCheck:
-    alias: str
-    fingerprint: str
-    status: Literal["match", "mismatch", "unknown"]  # keyscan vs owner known_hosts
-
-
 @runtime_checkable
 class SetupStep(Protocol):
     """One wizard step. id is stable (used by --reconfigure). `needs` = ids that must be done first.
@@ -700,16 +547,14 @@ class SetupStep(Protocol):
 @runtime_checkable
 class SetupPrompter(Protocol):
     """All interaction. Every method takes `why` (one line, shown dim) and a default. Non-interactive implementation returns the default
-    or raises ConfigError("--<flag> is required") when none; secret()/code() raise ConfigError without a TTY."""
-    def secret_twice(self, prompt: str, why: str) -> str: ...  # /dev/tty, no echo, entered twice, never via flag/env
-    def secret(self, prompt: str, why: str) -> str: ...  # Amendment 11: /dev/tty, no echo, entered once (unlock an existing vault)
+    or raises ConfigError("--<flag> is required") when none; code() raises ConfigError without a TTY."""
     def notice(self, title: str, lines: Sequence[str]) -> None: ...  # Amendment 11: non-blocking info panel (never prompts, never fails)
     def code(self, prompt: str, why: str) -> str: ...  # /dev/tty 6 digits
     def text(self, question: str, why: str, default: str | None) -> str: ...
     def confirm(self, question: str, why: str, default: bool) -> bool: ...
     def checklist(self, question: str, why: str, items: Sequence[tuple[str, str]], preselected: Sequence[str]) -> list[str]: ...
     def show_qr(self, uri: str) -> None: ...
-    async def wait_consent(self, poll: Callable[[], Awaitable[PendingConsent | None]], timeout_s: int) -> PendingConsent | None: ...  # spinner; Ctrl-C/timeout -> None
+    async def wait_first_grant(self, poll: Callable[[], Awaitable[bool]], timeout_s: int) -> bool: ...  # spinner until a grant exists; Ctrl-C/timeout -> False
 
 
 @runtime_checkable
@@ -717,8 +562,7 @@ class HostProbe(Protocol):
     """Read-only detectors (adapters)."""
     def cloudflared(self) -> CloudflaredInfo: ...
     async def egress_ip(self) -> str | None: ...
-    async def ssh_aliases(self) -> Sequence[str]: ...  # concrete Host names from the owner's ssh config (no wildcards)
-    async def host_key(self, alias: str) -> HostKeyCheck: ...  # ssh-keyscan vs owner known_hosts
+    async def ssh_aliases(self) -> Sequence[str]: ...  # concrete Host names from the OWNER's ssh config (SetupOptions.owner; no wildcards)
     def is_wsl(self) -> bool: ...
     def mnt_writable_exposed(self) -> bool: ...
 
@@ -732,31 +576,48 @@ class ConfigState:
 
 @runtime_checkable
 class SetupHost(Protocol):
-    """Read-only host/daemon detectors the steps need beyond the other setup ports (Amendment 11; adapter: SystemHostProbe, wired in composition).
-    Only the `*_target`, `ensure_keys` and `alias_test` members act on the world; everything else is side-effect free."""
+    """Read-only host/daemon detectors the steps need (adapter: SystemHostProbe). Only `alias_test`, `executor_on` and `legacy_*` act on the world."""
     def is_root(self) -> bool: ...
     def missing_tools(self) -> Sequence[str]: ...  # systemd, ssh, uv/python
-    def owner_name(self) -> str: ...  # the invoking owner (SUDO_USER or current), used for the hostname proposal
+    def owner_name(self) -> str: ...  # SetupOptions.owner or SUDO_USER or current; the account whose ssh access the executor uses
     def service_user_exists(self, name: str) -> bool: ...
-    def install_ok(self, user: str) -> bool: ...  # tree readable by user, same version as running, install.json + config-path present
-    def config_state(self, path: Path) -> ConfigState: ...  # ok requires no placeholders and root:<user> 0640
-    def creds_path(self, user: str, tunnel_name: str) -> Path: ...  # where the tunnel credentials live for the service user
-    def creds_present(self, user: str, tunnel_name: str) -> bool: ...  # exists, 0600, owned by user
+    def install_ok(self, user: str) -> bool: ...
+    def config_state(self, path: Path) -> ConfigState: ...  # ok requires no placeholders, schema_version 2, root-owned, not group/other-writable
+    def creds_path(self, user: str, tunnel_name: str) -> Path: ...  # <service user state dir>/tunnel-credentials.json
+    def creds_present(self, user: str, tunnel_name: str) -> bool: ...  # exists, 0600, owned by the SERVICE USER (not root)
     def dns_routed(self, hostname: str) -> bool: ...
-    def unit_ready(self) -> bool: ...  # hardened unit installed, linger, enabled
+    def unit_ready(self) -> bool: ...  # daemon unit (hardened, linger) AND executor socket+service units installed/enabled
     def harden_clean(self, *, allow_wsl_automount: bool) -> bool: ...
-    def vault_exists(self) -> bool: ...
-    def keys_present(self) -> bool: ...  # bridge key + ticket keys in the vault
-    async def ensure_keys(self) -> None: ...  # generated inside the daemon (no plaintext on disk)
     def totp_confirmed(self) -> bool: ...
-    async def host_key_line(self, alias: str) -> str: ...  # full "<type> <base64>" of the alias' scanned key
-    async def target_installed(self, alias: str) -> bool: ...
-    async def target_plan(self, alias: str) -> str: ...
-    async def install_target(self, alias: str) -> None: ...  # daemon ticket_key_new -> push via owner ssh -> commit local
-    async def alias_test(self, alias: str) -> bool: ...
-    async def bridge_on(self) -> None: ...  # Amendment 12: `csb on` minus the unlock (vault already unlocked): key in the agent, tunnel up; idempotent
+    async def alias_test(self, alias: str) -> bool: ...  # executor probe through the owner's ssh
+    async def executor_on(self) -> bool: ...  # executor state file says ON
     async def has_grants(self) -> bool: ...  # some MCP client is already authorized
     async def doctor_failures(self) -> Sequence[str]: ...  # one line per FAIL check
+    def legacy_found(self) -> "LegacyInventory": ...  # read-only scan (§8 of Amendment 13)
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyInventory:
+    """What the old model left behind. Empty on a clean/new host."""
+    targets: tuple[str, ...]  # aliases in the old config with target_gate (cleanup via the owner's ssh)
+    local_paths: tuple[Path, ...]  # vault dir/files, *.enc, ticket keys, plaintext bridge key, agent sockets, old totp.secret, old tunnel credential locations
+    old_config: bool  # schema_version 1 config present
+
+
+@dataclass(frozen=True, slots=True)
+class LegacyReport:
+    cleaned_targets: tuple[str, ...]
+    skipped_targets: tuple[tuple[str, str], ...]  # (alias, reason): unreachable / non-csb lines would change / backup failed
+    removed_paths: tuple[Path, ...]
+    totp_reset: bool
+
+
+@runtime_checkable
+class LegacyCleaner(Protocol):
+    """Amendment 13 §8. For every old target (via the OWNER's ssh, like `ssh <alias>`): back up authorized_keys, remove ONLY csb blocks, csb-gate and /etc/csb;
+    verify every non-csb authorized_keys line is byte-identical before and after (else restore the backup and report skipped). Then delete local artefacts.
+    Idempotent. Raises MigrationError only for local failures; per-target failures are reported in LegacyReport."""
+    async def clean(self, inv: LegacyInventory, *, owner: str, dry_run: bool) -> LegacyReport: ...
 
 
 @runtime_checkable
@@ -765,24 +626,37 @@ class HostProvisioner(Protocol):
     delegates to the service user with the right ownerships; creates NOTHING under root's HOME)."""
     def ensure_service_user(self, name: str) -> None: ...
     def install_tree(self, user: str) -> Path: ...  # /opt/csb (bin/tools/python a+rX, from the running install)
-    def write_pointers(self, config_path: Path, install_root: Path) -> None: ...  # /etc/csb/install.json + config-path
-    def write_config(self, user: str, config_path: Path, text: str) -> None: ...  # root:<user> 0640
-    def install_unit(self, user: str) -> None: ...  # hardened unit, linger, enabled, not started
+    def write_pointers(self, config_path: Path, install_root: Path) -> None: ...  # /etc/csb/install.json + config-path (root-owned)
+    def write_config(self, user: str, config_path: Path, text: str) -> None: ...  # root:<user> 0640 (root-owned dir /etc/csb; the executor allowlist lives here, never writable by the service user)
+    def install_unit(self, user: str) -> None: ...  # hardened daemon unit, linger, enabled, not started
+    def install_executor_units(self, owner: str, user: str) -> None: ...  # csb-executor.socket + csb-executor.service (User=<owner>, SocketGroup=<user>), enabled; see Amendment 13 §3
     def harden(self, *, allow_wsl_automount: bool) -> Sequence[str]: ...  # returns actions applied/skipped
     def update_cloudflared(self) -> str: ...  # scripts/update-cloudflared.sh (sha256-verified); returns new version
-    def copy_tunnel_credentials(self, src: Path, user: str) -> Path: ...  # into the service user's state dir, 0600; src untouched
+    def copy_tunnel_credentials(self, src: Path, user: str) -> Path: ...  # into the service user's STATE dir, chown <user> 0600; src untouched; replaces any root-owned copy
     def create_tunnel(self, name: str) -> tuple[str, Path]: ...  # `cloudflared tunnel create` (needs cert.pem); returns (id, credentials)
     def route_dns(self, tunnel: str, hostname: str) -> None: ...  # `cloudflared tunnel route dns` (idempotent: "already exists" = ok)
 
 
 @runtime_checkable
 class DaemonControl(Protocol):
-    """The running (service-user) daemon via its control socket. Reuses the first-run use case of feat/on-first-run:
-    `start_unlocked` creates the vault when absent, else unlocks."""
+    """The running (service-user) daemon via its control socket."""
     def reachable(self) -> bool: ...
-    def locked(self) -> bool: ...
-    async def start_unlocked(self, passphrase: str) -> None: ...
-    async def enrol_totp(self) -> str: ...  # returns otpauth URI
+    async def enrol_totp(self) -> str: ...  # returns otpauth URI (seed file written by the service user in its state dir, 0600)
     async def confirm_totp(self, code: str) -> None: ...
-    async def pending_consents(self) -> Sequence[PendingConsent]: ...
-    async def decide_consent(self, consent_request_id: str, approve: bool) -> None: ...
+
+
+# ================= Amendment 13: privileged executor =================
+@dataclass(frozen=True, slots=True)
+class ExecutorStatus:
+    on: bool
+    since: datetime | None
+    aliases: tuple[str, ...]  # current allowlist as the executor read it from the root-owned config
+    inflight: int
+
+
+@runtime_checkable
+class ExecutorControl(Protocol):
+    """Admin side of the executor socket. Peer-credential matrix (SO_PEERCRED, checked per connection, no config switch):
+    service uid -> exec, probe, status, set_on(False); owner uid and uid 0 -> everything incl. set_on(True); any other uid -> connection closed, audited."""
+    async def status(self) -> ExecutorStatus: ...
+    async def set_on(self, on: bool, *, reason: str) -> None: ...  # True only from owner/root peers, else AccessDeniedError
