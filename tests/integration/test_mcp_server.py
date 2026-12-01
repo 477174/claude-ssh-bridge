@@ -6,6 +6,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+from tests.fakes.ports import FakeClock
 from tests.integration.test_mcp_support import Keys, mcp_stack
 
 pytestmark = pytest.mark.integration
@@ -62,11 +63,13 @@ async def test_host_header_checked():
 
 
 async def test_denied_requests_publish_access_denied():
-    keys, ev = Keys(), []
-    async with mcp_stack(keys, published=ev) as (url, _f, _), httpx.AsyncClient() as c:
+    keys, ev, clock = Keys(), [], FakeClock()
+    async with mcp_stack(keys, published=ev, clock=clock) as (url, _f, _), httpx.AsyncClient() as c:
         await c.post(url, json={})
+        await c.post(url, json={}, headers=bearer(keys, aud="x"))  # same remote within the throttle window: counted, not audited
+        clock.advance(11)
         await c.post(url, json={}, headers=bearer(keys, aud="x"))
-    assert [e.reason_code for e in ev] == ["invalid_token", "invalid_token"]
+    assert [e.reason_code for e in ev] == ["invalid_token", "invalid_token"] and [e.suppressed for e in ev] == [0, 1]
 
 
 async def test_jwks_outage_denies_new_tokens_after_cache_cold():

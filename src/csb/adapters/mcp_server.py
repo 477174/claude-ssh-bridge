@@ -107,27 +107,30 @@ class AuthMiddleware:
         scope[CLAIMS_KEY] = claims
         await self.app(scope, receive, send)
 
-    def _audit_401(self, remote: str | None) -> bool:
-        """H9: True when a 401 line for `remote` may be audited now; suppressed ones are counted and logged with the next line."""
+    def _audit_401(self, remote: str | None) -> int | None:
+        """H9: None while the 401 line for `remote` is throttled (counted); otherwise the number of lines suppressed since the
+        last audited one (carried by AccessDenied.suppressed, A9)."""
         now = self.clock.now()
         key = remote or "-"
         last, suppressed = self._last401.get(key, (None, 0))
         if last is not None and (now - last).total_seconds() < DENY_401_INTERVAL_S:
             self._last401[key] = (last, suppressed + 1)
-            return False
+            return None
         if suppressed:
             log.warning("suppressed %d unauthenticated 401 audit lines for %s", suppressed, key)
         if len(self._last401) >= MAX_THROTTLE_KEYS:
             self._last401.clear()
         self._last401[key] = (now, 0)
-        return True
+        return suppressed
 
     async def _deny(self, scope: Scope, send: Send, status: int, code: str,
                     email: str | None, msg: str) -> None:
         remote = scope.get(REMOTE_ADDR_KEY)
-        if self.publish is not None and (status != 401 or self._audit_401(remote)):
+        skipped = 0 if status != 401 else self._audit_401(remote)
+        if self.publish is not None and skipped is not None:
             try:
-                await self.publish(AccessDenied(at=self.clock.now(), reason_code=code, remote_addr=remote, email=email))
+                await self.publish(AccessDenied(at=self.clock.now(), reason_code=code, remote_addr=remote, email=email,
+                                                suppressed=skipped))
             except Exception:  # noqa: BLE001, S110  # fail-closed: audit/notify failure must not open the gate
                 pass  # audit/notify failure must not open the gate
         www = None

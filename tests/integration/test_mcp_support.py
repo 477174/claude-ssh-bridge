@@ -150,7 +150,7 @@ def jwks_app(state: dict[str, Any]) -> Starlette:
 
 @contextlib.asynccontextmanager
 async def mcp_stack(keys: Keys, facade: FakeFacade | None = None, *, published: list[Any] | None = None,
-                    **auth_kw: Any) -> AsyncIterator[tuple[str, FakeFacade, dict[str, Any]]]:
+                    clock: FakeClock | None = None, **auth_kw: Any) -> AsyncIterator[tuple[str, FakeFacade, dict[str, Any]]]:
     """Real JWKS HTTP server + real MCP app. Yields (mcp_url, facade, jwks_state)."""
     facade = facade or FakeFacade()
     state: dict[str, Any] = {"doc": jwks_doc(keys)}
@@ -167,6 +167,6 @@ async def mcp_stack(keys: Keys, facade: FakeFacade | None = None, *, published: 
         host_port.close()
         app = build_app(facade, server=ServerCfg(port=sport if sport >= 1024 else 8765), auth=cfg,
                         verifier=verifier, extract=token_extractor(cfg), public_hostname="csb.example.com",
-                        clock=FakeClock(), publish=pub)
+                        clock=clock or FakeClock(), publish=pub)
         async with serve_asgi(app) as port:
             yield f"http://127.0.0.1:{port}/mcp", facade, state

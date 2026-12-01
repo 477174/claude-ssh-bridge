@@ -38,7 +38,7 @@ def _run(*a: str, **kw):
 def sshd(tmp_path_factory):
     d = tmp_path_factory.mktemp("sshd")
     (d / "Dockerfile").write_text(DOCKERFILE)
-    img = "csb-hA-sshd-test"
+    img = "csb-ha-sshd-test"
     _run("docker", "build", "-q", "-t", img, str(d))
     for n in ("admin", "bridge"):
         _run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(d / n))
@@ -55,6 +55,7 @@ def sshd(tmp_path_factory):
         yield d, port, cid
     finally:
         subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
+        subprocess.run(["docker", "rmi", img], capture_output=True, check=False)
 
 
 def _ticket(key: str, hostkey_line: str, argv: list[str], now: int) -> str:
