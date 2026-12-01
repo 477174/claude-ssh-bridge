@@ -9,9 +9,11 @@ from csb.adapters.clock import SystemClock
 from csb.adapters.egress_ip import EGRESS_CACHE_S
 from csb.adapters.event_bus import InProcessEventBus
 from csb.config.schema import ApprovalCfg, AuditCfg, SshCfg
-from csb.errors import BridgeDisabledError, ConfigError, CsbError, PanicLockedError
+from csb.errors import BridgeDisabledError, BridgeLockedError, ConfigError, CsbError, PanicLockedError
 from csb.events import BridgeEnabled, CommandStarted
 from tests.fakes.samples import T0, sample_config
+
+PW = "correct horse battery 42!"
 
 
 def write_cfg(tmp_path, **over):
@@ -72,6 +74,14 @@ async def test_build_and_run_op_fallback_without_server(tmp_path, monkeypatch):
     app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
     with pytest.raises(BridgeDisabledError):
         app.state.ensure_serving()
+    with pytest.raises(BridgeLockedError):  # D1: no vault -> never enabled
+        await c.run_op(app, "on")
+    assert app.state.view().enabled is False
+    app.vault.init(PW)  # type: ignore[union-attr]
+    app.vault.lock("cli")  # type: ignore[union-attr]
+    with pytest.raises(BridgeLockedError):  # vault locked -> never enabled
+        await c.run_op(app, "on")
+    app.vault.unlock(PW)  # type: ignore[union-attr]
     assert (await c.run_op(app, "on"))["enabled"] is True
     assert (await c.run_op(app, "status"))["enabled"] is True
     assert (await c.run_op(app, "off"))["enabled"] is False
@@ -91,6 +101,11 @@ async def test_control_socket_roundtrip(tmp_path, monkeypatch):
     ctl = ControlSocketServer(c.control_socket_path(app.store.state_dir()), c.control_ops(app))
     await ctl.start()
     try:
+        with pytest.raises(BridgeLockedError):  # daemon refuses `on` while locked / no vault
+            await c.run_op(app, "on")
+        app.vault.init(PW)  # type: ignore[union-attr]
+        app.vault.lock("cli")  # type: ignore[union-attr]
+        app.vault.unlock(PW)  # type: ignore[union-attr]
         assert (await c.run_op(app, "on"))["enabled"] is True
         assert (await c.run_op(app, "status"))["server"] == "running"
         assert await c.run_op(app, "pending") == []

@@ -50,7 +50,9 @@ class SetBridgeState:
 
     def __init__(self, *, store: ConfigStore, clock: Clock, bus: EventBus, tunnel: TunnelController,
                  hostname: str, cancel_pending: Callable[[str], Awaitable[None]],
-                 oauth: OAuthService | None = None, revoke_grants_on_off: bool = False) -> None:
+                 oauth: OAuthService | None = None, revoke_grants_on_off: bool = False,
+                 need_unlocked: Callable[[], None] | None = None) -> None:
+        self._need_unlocked = need_unlocked
         self._store, self._clock, self._bus = store, clock, bus
         self._tunnel, self._hostname, self._cancel = tunnel, hostname, cancel_pending
         self._oauth, self._revoke_on_off = oauth, revoke_grants_on_off
@@ -61,6 +63,8 @@ class SetBridgeState:
         self._store.write_state(s)
 
     async def enable(self, *, actor: str = "cli", clear_panic: bool = False) -> BridgeStatus:
+        if self._need_unlocked is not None:
+            self._need_unlocked()  # no vault / locked vault: never enable (defence in depth, server side)
         st = self._store.read_state()
         if (st.get("panic_locked") or st.get("unreadable")) and not clear_panic:
             raise PanicLockedError("panic lock set; use --clear-panic to resume")

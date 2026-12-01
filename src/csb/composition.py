@@ -77,7 +77,8 @@ from csb.config.loader import config_hash, discover_config_path, expand, validat
 from csb.config.schema import OAUTH_AS_METADATA_PATH, AliasCfg, Config
 from csb.config.store import TomlConfigStore, forbid_root_state
 from csb.domain import redirects
-from csb.errors import ConfigError, CsbError, UnlockFailedError
+from csb.messages import NO_VAULT_MSG
+from csb.errors import BridgeLockedError, ConfigError, CsbError, UnlockFailedError
 from csb.events import TicketKeyRotated
 from csb.ports import (
     AccessVerifier,
@@ -525,7 +526,17 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     book = app_uc.ApprovalBook(clock)
     decide = app_uc.DecideApproval(book=book, clock=clock, bus=bus)
     state = app_uc.BridgeStateService(store)
-    bridge = app_uc.SetBridgeState(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=host, cancel_pending=decide.cancel_all,
+    def need_unlocked() -> None:
+        if not vault.exists():
+            raise BridgeLockedError(NO_VAULT_MSG)
+        if not vault.unlocked:
+            raise BridgeLockedError("bridge is locked: run `csb on` and enter the passphrase")
+
+    async def start_tunnel_unlocked() -> None:  # defence in depth: the public tunnel is only ever up when ON+UNLOCKED
+        need_unlocked()
+        await tunnel.start()
+
+    bridge = app_uc.SetBridgeState(need_unlocked=need_unlocked, store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=host, cancel_pending=decide.cancel_all,
                                 oauth=oauth, revoke_grants_on_off=cfg.auth.builtin.revoke_grants_on_off)
     interval = os.environ.get("CSB_TEST_CHECK_INTERVAL_S")
     idle = app_uc.IdleMonitor(idle_minutes=cfg.bridge.idle_auto_off_minutes, clock=clock, state=state,
@@ -578,7 +589,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     targets = app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases), payload=target_payload(cfg, keys),
                                  minter=minter, bus=bus, clock=clock)
     serve_uc = app_uc.Serve(
-        cfg=cfg, state=state, set_state=bridge, drift=drift, execute=execute, idle=idle, start_tunnel=tunnel.start,
+        cfg=cfg, state=state, set_state=bridge, drift=drift, execute=execute, idle=idle, start_tunnel=start_tunnel_unlocked,
         stop_tunnel=tunnel.stop, disable_ingress=lambda: tunnel.disable_ingress(host),
         oauth_gc=oauth.gc if oauth else None)
 
@@ -705,6 +716,14 @@ def control_ops(app: App) -> Ops:
                 return await vault_ops["unlock"](a, uid)
             return await oauth_unlock(a, uid)
         ops.update(vault_ops)
+        vault_lock = vault_ops["lock"]
+
+        async def lock(a: dict[str, Any], uid: int) -> Any:
+            r = await vault_lock(a, uid)
+            if app.state.view().enabled:  # ON requires UNLOCKED: locking cuts ingress too
+                await app.bridge.disable(actor=f"uid:{uid}")
+            return r
+        ops["lock"] = lock
         ops["unlock"] = unlock
     if app.cli_channel is not None:
         ops.update(approval_ops(app.cli_channel))
