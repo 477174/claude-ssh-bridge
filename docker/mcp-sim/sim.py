@@ -183,7 +183,7 @@ async def with_cli_approval(c: "Client", tool: str, **args) -> "Result":
         await asyncio.sleep(0.3)
     assert aid, f"no approval id with `csb approve <id>` hint in the elicitation text: {c.decider.prompts}"
     p = csb("approve", "--yes", aid)
-    assert p.returncode == 0, p.stderr
+    assert p.returncode == 0, f"approve {aid!r}: {p.stderr}"
     return await asyncio.wait_for(task, 60)
 
 

@@ -47,7 +47,7 @@ class RequestApproval:
         if wait:
             await self._bus.publish(RateLimitHit(at=self._clock.now(), request_id=request_id, caller_email=caller_email))
             raise RateLimitedError("too many denied/expired approvals; try later", retry_after_s=wait)
-        a = new_approval(secrets.token_urlsafe(16), request_id, alias, argv, self._clock.now(), self._ttl)
+        a = new_approval(secrets.token_hex(16), request_id, alias, argv, self._clock.now(), self._ttl)
         e = Entry(a, tool, caller_email, reason)
         self._book.add(e)
         await self._bus.publish(ApprovalRequested(
