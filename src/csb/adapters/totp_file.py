@@ -17,6 +17,7 @@ from csb.errors import (
     InsecurePermissionsError,
     TotpNotEnrolledError,
 )
+from csb.messages import NO_VAULT_MSG
 from csb.ports import SecretVault, TotpEnrolment
 
 VAULT_NAME = "totp"
@@ -50,8 +51,13 @@ class TotpFileVerifier:
             return None
         return self._parse(raw, VAULT_NAME)
 
+    def _no_vault(self) -> bool:
+        """A vault is wired but not provisioned yet (pre-`csb secrets encrypt`): enrolment stays on the 0600 file, which `secrets encrypt` migrates."""
+        exists = getattr(self._vault, "exists", None)
+        return self._vault is not None and exists is not None and not exists()
+
     def _read(self) -> dict[str, object] | None:
-        if self._vault is not None:
+        if self._vault is not None and not self._no_vault():
             return self._read_vault()
         try:
             fd = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -63,7 +69,7 @@ class TotpFileVerifier:
             return self._parse(f.read(), str(self._path))
 
     def _write(self, secret_b32: str, confirmed: bool, label: str = "csb", account: str = "csb") -> None:
-        if self._vault is not None:
+        if self._vault is not None and not self._no_vault():
             if not self._vault.unlocked:
                 raise BridgeLockedError("vault locked: run `csb on`")
             doc = {"v": 1, "secret_b32": secret_b32, "confirmed": confirmed, "label": label, "account": account}
@@ -115,4 +121,6 @@ class TotpFileVerifier:
         self._write(str(d["secret_b32"]), True, str(d.get("label", "csb")), str(d.get("account", "csb")))
 
     def match(self, code: str, at: datetime, window: int) -> int | None:
+        if self._no_vault():  # D2: never verify logins against the plaintext legacy secret when a vault is required
+            raise BridgeLockedError(NO_VAULT_MSG)
         return totp.match_step(totp.from_b32(str(self._need()["secret_b32"])), code, at, window)

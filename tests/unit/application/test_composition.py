@@ -91,6 +91,7 @@ async def test_build_and_run_op_fallback_without_server(tmp_path, monkeypatch):
     assert p["key_revoked"] is True
     with pytest.raises(PanicLockedError):
         await c.run_op(app, "on")
+    app.vault.unlock(PW)  # type: ignore[union-attr]  # panic locked the vault
     assert (await c.run_op(app, "on", {"clear_panic": True}))["panic_locked"] is False
 
 

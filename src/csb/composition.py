@@ -516,7 +516,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     unlock_svc = UnlockService(vault, agent, bus, clock, cfg.vault, idle_minutes=cfg.bridge.idle_auto_off_minutes,
                                lock_hooks=[_wipe_cred])
     minter = VaultTicketMinter(vault, cfg.aliases, cfg.ticket, clock)
-    oauth, totp, ostore = build_oauth(cfg, sd, bus, clock, vault if vault.exists() else None) if cfg.auth.provider == "builtin" else (None, None, None)
+    oauth, totp, ostore = build_oauth(cfg, sd, bus, clock, vault) if cfg.auth.provider == "builtin" else (None, None, None)
     verifier = AUTH_PROVIDERS[cfg.auth.provider](cfg, httpx.AsyncClient(follow_redirects=False), **({"service": oauth} if oauth else {}))
     ssh_cfg_path = sd / "ssh" / "config"
     ssh = OpenSshExecutor(cfg.ssh, cfg.aliases, ssh_cfg_path, agent_sock=agent_sock)

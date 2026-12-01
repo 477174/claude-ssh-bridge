@@ -63,11 +63,11 @@ class SetBridgeState:
         self._store.write_state(s)
 
     async def enable(self, *, actor: str = "cli", clear_panic: bool = False) -> BridgeStatus:
-        if self._need_unlocked is not None:
-            self._need_unlocked()  # no vault / locked vault: never enable (defence in depth, server side)
         st = self._store.read_state()
         if (st.get("panic_locked") or st.get("unreadable")) and not clear_panic:
             raise PanicLockedError("panic lock set; use --clear-panic to resume")
+        if self._need_unlocked is not None:
+            self._need_unlocked()  # no vault / locked vault: never enable (defence in depth, server side)
         prev = dict(st)
         self._write(enabled=True, **({"panic_locked": False} if clear_panic else {}))
         try:
