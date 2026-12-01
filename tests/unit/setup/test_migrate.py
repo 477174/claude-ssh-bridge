@@ -252,3 +252,9 @@ async def test_unusable_old_credential_does_not_block_the_migration():
     await r.uc.run(r.ctx)
     assert "clean" in r.log and "install_config" in r.log and r.ctx.answers["migrated"] is True
     assert any("unusable" in t for t, _l in r.prompter.notices)
+
+
+def test_v1_to_v2_drops_a_list_whose_item_the_new_schema_rejects():
+    """Regression (real machine): v1 approval.channels = ["elicitation", "cli"] made the whole migration fail with approval.channels.0."""
+    out = v1_to_v2(V1.replace('[approval]\nmode', '[approval]\nchannels = ["elicitation", "cli"]\nmode'), owner="root")
+    assert Config.model_validate(tomllib.loads(out)).schema_version == 2 and "elicitation" not in out
