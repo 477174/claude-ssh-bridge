@@ -11,6 +11,15 @@ Official endpoints (verified on developers.cloudflare.com):
 - Org team domain GET /accounts/{account_id}/access/organizations (`auth_domain`):
   https://developers.cloudflare.com/api/resources/zero_trust/subresources/organizations/
 
+- Tunnels (WP-D, H4): GET /accounts/{account_id}/cfd_tunnel?name=&is_deleted=false (list),
+  PATCH /accounts/{account_id}/cfd_tunnel/{tunnel_id} body {"tunnel_secret": <base64, >=32 bytes>} ("Sets the password
+  required to run a locally-managed tunnel"; the new secret replaces the old one), and
+  DELETE /accounts/{account_id}/cfd_tunnel/{tunnel_id}/connections (cleans up stale connections):
+  https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/methods/edit/
+  https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/subresources/connections/methods/delete/
+  Scope: Account "Cloudflare Tunnel: Edit". Verified against the official cloudflare-typescript SDK
+  (CloudflaredEditParams.tunnel_secret, connections.delete) generated from the API schema.
+
 Least-privilege token scopes (Account level): "Access: Apps and Policies Write" (apps, policies,
 managed OAuth, MCP portals) and "Access: Organizations, Identity Providers, and Groups Read" (team domain).
 See docs/cloudflare-api-scopes.md. Token is sent only in the Authorization header; never logged.
@@ -194,3 +203,27 @@ class CloudflareApiClient:
             "managed_oauth": bool((app.get("oauth_configuration") or {}).get("enabled")),
             "redirect_uri_allowed": self._oauth_ok(app, CLAUDE_REDIRECT_URI),
         }
+
+    # -- tunnel credential rotation (H4). Not in the frozen CloudflareApi port: used via application.tunnel_admin.TunnelApi.
+    async def find_tunnel(self, name: str) -> tuple[str, str]:
+        """(account_id, tunnel_id) of the live tunnel called `name`; CloudflareApiError if absent/ambiguous."""
+        acct = await self._acct()
+        res = await self._call("GET", f"/accounts/{acct}/cfd_tunnel",
+                               params={"name": name, "is_deleted": "false"})
+        hits = [t for t in res or [] if t.get("name") == name]
+        if len(hits) != 1:
+            raise CloudflareApiError(f"tunnel {name!r}: expected exactly 1 match, got {len(hits)}")
+        return acct, str(hits[0]["id"])
+
+    async def rotate_tunnel_secret(self, tunnel_id: str, secret_b64: str) -> None:
+        """PATCH tunnel_secret (new connector password). Dry-run default: recorded in `planned`, not sent."""
+        acct = await self._acct()
+        await self._write("PATCH", f"/accounts/{acct}/cfd_tunnel/{tunnel_id}", {"tunnel_secret": secret_b64})
+
+    async def cut_connections(self, tunnel_id: str) -> None:
+        """DELETE .../connections: drop connectors still registered with the old secret."""
+        acct = await self._acct()
+        if self.dry_run:
+            self.planned.append(f"DELETE /accounts/{acct}/cfd_tunnel/{tunnel_id}/connections")
+            return
+        await self._call("DELETE", f"/accounts/{acct}/cfd_tunnel/{tunnel_id}/connections")
