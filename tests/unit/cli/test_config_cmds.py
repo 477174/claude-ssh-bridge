@@ -40,18 +40,26 @@ def test_validate_provider_hook_failure(cli, svc):
     assert cli.js("config", "validate")[0] == 2
 
 
-def test_validate_ok_and_strict_drift(cli):
+def _cloudflare(svc):
+    """Drift needs a derived artefact: only the cloudflare provider has one (cloudflared.yml)."""
+    cfg = svc.store_obj.load()
+    svc.store_obj.save(cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t"})}))
+
+
+def test_validate_ok_and_strict_drift(cli, svc):
+    _cloudflare(svc)
     assert cli("config", "validate").exit_code == 0
     code, out = cli.js("config", "validate", "--strict")
     assert code == 2 and out["error"]["code"] == "config_drift"
 
 
 def test_apply_dry_run_then_apply_then_strict_ok(cli, svc):
+    _cloudflare(svc)
     code, out = cli.js("config", "apply", "--dry-run")
     assert code == 0 and out["data"]["changed"] and out["data"]["dry_run"]
-    assert not (svc.root / "ssh" / "known_hosts").exists()
+    assert not (svc.root / "cloudflared.yml").exists()
     assert cli("config", "apply").exit_code == 0
-    assert (svc.root / "ssh" / "known_hosts").exists() and (svc.root / "ssh" / "config").exists()
+    assert (svc.root / "cloudflared.yml").exists()
     assert cli("config", "validate", "--strict").exit_code == 0
     assert cli.js("config", "apply")[1]["data"]["changed"] == []
 

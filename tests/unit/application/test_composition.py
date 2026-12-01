@@ -144,7 +144,10 @@ async def test_daemon_ops_against_the_executor_socket(tmp_path, monkeypatch):
             await ctl.stop()
 
 
-async def test_daemon_request_hints_when_daemon_is_down(tmp_path):
+async def test_daemon_request_hints_when_daemon_is_down(tmp_path, monkeypatch):
+    def _missing(n):  # never reach a real daemon of a service user that exists on the dev host
+        raise KeyError(n)
+    monkeypatch.setattr(c.pwd, "getpwnam", _missing)
     app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
     with pytest.raises(CsbError, match="daemon not reachable"):
         await c.daemon_request(app.cfg, app.store, "status")

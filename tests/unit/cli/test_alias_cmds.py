@@ -17,7 +17,7 @@ def test_add_writes_only_the_name_no_host_details(cli, svc):
 
 def test_add_duplicate_and_invalid_name(cli, svc):
     assert cli.js("alias", "add", "web-1")[0] == 2
-    assert cli.js("alias", "add", "-rf")[0] != 0 and "-rf" not in svc.store_obj.load().aliases
+    assert cli("alias", "add", "--", "-rf").exit_code != 0 and "-rf" not in svc.store_obj.load().aliases
 
 
 def test_add_non_root_config_is_a_clear_error(cli, svc, monkeypatch):

@@ -107,5 +107,5 @@ def test_connector_claude_rules_and_url(cli):
 def test_connector_generic_and_format_json(cli):
     r = cli("connector", "instructions", "--client", "generic", "--format", "json")
     d = json.loads(r.stdout)
-    assert d["client"] == "generic" and "jwt_header" in d
+    assert d["client"] == "generic" and "tools" in d
     assert cli("connector", "instructions", "--client", "bogus").exit_code == 2

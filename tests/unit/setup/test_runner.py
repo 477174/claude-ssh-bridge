@@ -100,7 +100,7 @@ async def test_reconfigure_unknown_step_rejected():
 
 async def test_check_is_read_only_and_exit_semantics():
     rig = Rig()
-    plan, ok = await rig.runner.check(rig.ctx())
+    plan, ok = await rig.runner.check(rig.ctx(check_only=True))
     assert not ok and mutations(rig.w) == [] and rig.bus.published == []
     assert len(plan) == 13 and [s.id for s, _ in plan][:3] == ["legacy", "preflight", "service_user"]
 
@@ -132,7 +132,8 @@ async def test_full_run_then_idempotent_and_check_ok():
     res2 = await rig.runner.run(rig.ctx())
     assert {x.step.id for x in res2 if x.changed} == {"doctor"}  # the alias probes re-run every time (read-only on the host)
     assert mutations(rig.w) == []
-    assert (await rig.runner.check(rig.ctx()))[1]
+    plan, ok = await rig.runner.check(rig.ctx(check_only=True))
+    assert ok, [(s.id, st) for s, st in plan if st.status != "done"]
 
 
 async def test_resume_after_stop_at_each_boundary():

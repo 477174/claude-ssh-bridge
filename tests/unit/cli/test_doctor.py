@@ -118,7 +118,7 @@ def test_tamper_and_jwt(tmp_path):
 def test_cloudflare_checks_only_for_cloudflare(tmp_path):
     cfg = sample_config()
     assert "tunnel.cloudflared" not in _run(_env(tmp_path, cfg=cfg))
-    cf = cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t"})})
+    cf = cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t", "credentials_file": "tunnel-credentials.json"})})
     c = _run(_env(tmp_path, cfg=cf, which=lambda b: None, path_exists=lambda p: False))
     assert c["tunnel.cloudflared"].status == "FAIL" and c["tunnel.credentials"].status == "FAIL"
     assert _run(_env(tmp_path, cfg=cf))["tunnel.credentials"].status == "PASS"
@@ -143,6 +143,7 @@ def _host_independent(monkeypatch):
     for name in ("_perm_problems", "_secret_problems"):
         monkeypatch.setattr(f"csb.cli.cmd_doctor.{name}", lambda *a: [])
     monkeypatch.setattr("csb.cli.cmd_doctor._executor_env_problems", lambda cfg: [])
+    monkeypatch.setattr("csb.cli.cmd_doctor._is_root", lambda: False)  # the suite may run as root
 
 
 def _checks(out):
@@ -152,6 +153,7 @@ def _checks(out):
 def test_cli_doctor_green_when_on(cli, svc):
     cli("config", "apply")
     cli("on")
+    svc.tunnel.running = True  # the daemon (not the CLI) runs the tunnel
     code, out = cli.js("doctor")
     assert code == 0 and out["ok"] and "FAIL" not in json.dumps(out)
     assert _checks(out)["ssh.web-1"] == "PASS" and _checks(out)["executor.state"] == "PASS"
@@ -167,11 +169,14 @@ def test_cli_doctor_exit_60_when_executor_down(cli, svc):
 def test_cli_doctor_prod_json_and_fix_conflict(cli, svc):
     cli("config", "apply")
     cli("on")
+    svc.tunnel.running = True
     assert cli.js("doctor", "--prod")[0] == 0
     assert cli("doctor", "--prod", "--fix").exit_code == 2
 
 
 def test_cli_doctor_fix_applies_drift(cli, svc):
+    cfg = svc.store_obj.load()
+    svc.store_obj.save(cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t"})}))
     cli("on")
     assert _checks(cli.js("doctor")[1])["config.drift"] == "WARN"
     assert _checks(cli.js("doctor", "--fix")[1])["config.drift"] == "PASS"

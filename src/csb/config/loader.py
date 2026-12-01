@@ -17,7 +17,7 @@ from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
 from csb.errors import ConfigError, InsecurePermissionsError
 
 SYSTEM_INSTALL_META = "/etc/csb/install.json"  # written by `csb service install` (root:root 0644): {"exe": service-user-runnable csb}
-ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+ALIAS_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}\Z")
 _BAD_VALUE_RE = re.compile(r"[\s\"'\\\x00-\x1f]")
 
 
