@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 import typer
 
+from csb.application.tunnel_admin import TunnelRotator
 from csb.cli.state import S
 from csb.config.loader import expand
 from csb.config.schema import CLAUDE_REDIRECT_URI, Config
@@ -94,6 +95,35 @@ def status(ctx: typer.Context) -> None:
         d = {"provider": cfg.tunnel.provider, "cloudflared_version": s.cloudflared_version,
              "process_running": s.process_running, "ingress_active": s.ingress_active, "connections": s.connections}
         st.out(d, "\n".join(f"{k}: {v}" for k, v in d.items()))
+
+
+@tunnel_app.command("rotate-credential")
+def rotate_credential(
+        ctx: typer.Context,
+        method: Annotated[str, typer.Option("--method", help="api|cert|auto")] = "auto",
+        cert: Annotated[Path | None, typer.Option("--cert", help="cert.pem (default ~/.cloudflared/cert.pem)")] = None) -> None:
+    """New connector secret (API token preferred, cert.pem fallback). Clears the post-panic `csb on` block."""
+    st = S(ctx)
+    with st.guard():
+        cfg = st.cfg()
+        a = st.app()
+        cert_path = cert or Path(os.path.expanduser("~/.cloudflared/cert.pem"))
+        api = None
+        if cfg.tunnel.api_token_file and method != "cert":
+            api = st.rt.cf_api(read_token(cfg.tunnel.api_token_file), cfg.tunnel.account_id, False)
+        rot = TunnelRotator(
+            cfg=cfg, store=st.store, audit=a.audit, clock=a.clock, tunnel=a.tunnel, cert_ops=a.tunnel,  # type: ignore[arg-type]
+            vault=getattr(a, "vault", None),
+            credentials_file=expand(cfg.tunnel.credentials_file) if cfg.tunnel.credentials_file else None)
+        rep = st.run(rot.rotate(method=method, api=api, cert=cert_path, confirm=st.confirm))  # type: ignore[arg-type]
+        text = f"credential rotated via {rep.method} (tunnel {rep.tunnel}); restarted: {rep.restarted}"
+        if rep.config_set:
+            text += f"\nconfig not writable here; run as root: {rep.config_set}"
+        text += "\nnext: delete any old credential copies and cert.pem (`csb doctor` lists them)"
+        st.out({"method": rep.method, "tunnel": rep.tunnel, "restarted": rep.restarted,
+                "config_set": rep.config_set}, text)
+        if getattr(a, "vault", None) is None:
+            st.info("note: no vault wired; credential written to tunnel.credentials_file (0600)")
 
 
 def register(app: typer.Typer) -> None:

@@ -33,6 +33,8 @@ def register(app: typer.Typer) -> None:
         with st.guard():
             a = st.app()
             locked = a.state.view().panic_locked
+            if st.store.read_state().get("tunnel_credential_destroyed"):  # H4: refuse before any prompt
+                raise PanicLockedError("tunnel credential destroyed by panic; run `csb tunnel rotate-credential` first")
             if locked and not clear_panic:
                 raise PanicLockedError("panic lock active; resume with `csb on --clear-panic`")
             if locked and not st.confirm("Clear the panic lock? (rotate the key first: `csb key rotate`)"):  # --yes never skips
@@ -57,14 +59,15 @@ def register(app: typer.Typer) -> None:
             st.out(dict(data or {}), "bridge disabled")
 
     @app.command("panic")
-    def panic(ctx: typer.Context, yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
+    def panic(ctx: typer.Context, yes: Annotated[bool, typer.Option("--yes")] = False,
+              keep_tunnel_credential: Annotated[bool, typer.Option("--keep-tunnel-credential", help="drills: do not delete the credential copy")] = False) -> None:
         """off + lock + revoke key; prints revocation steps."""
         st = S(ctx)
         with st.guard():
             a = st.app()
             if not st.confirm("PANIC: disable, lock and revoke the bridge key?", assume_yes=yes or st.yes):
                 raise typer.Abort()
-            data = dict(st.run(st.rt.run_op(a, "panic", None)) or {})
+            data = dict(st.run(st.rt.run_op(a, "panic", {"keep_tunnel_credential": True} if keep_tunnel_credential else None)) or {})
             steps = list(data.get("revocation_steps") or [])
             text = "PANIC done.\n" + "\n".join(f"- {x}" for x in steps) + "".join(f"\nwarning: {w}" for w in data.get("warnings") or [])
             st.out(data, text)
