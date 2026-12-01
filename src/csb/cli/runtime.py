@@ -5,7 +5,11 @@
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection
+import os
+import pwd
+import shutil
+import sys
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +43,8 @@ class Runtime:
     # builtin OAuth seam (docs/OAUTH-RUNTIME-API.md); defaults keep non-builtin callers/fakes valid
     oauth_service: Callable[[Any], Any] = field(default=lambda app: app.oauth)  # (app) -> OAuthService (direct, in-process)
     oauth_doctor: Callable[[Any], Any] = field(default=lambda app: None)  # (app) -> doctor.OAuthProbe | None
+    root_ops: Callable[[], Any] = field(default=lambda: None)  # () -> root_checks-like module (composition-provided; WP-E harden/doctor)
+    service_home: Callable[[str], str] = field(default=lambda user: str(Path("~" + user).expanduser()))  # home dir of the service user
     service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
 
 
@@ -107,11 +113,11 @@ def _edit(path: Path) -> None:
 def real_runtime() -> Runtime:
     from csb import composition as c
     from csb.cli.selftest import jwt_selftest
-    from csb.config.loader import expand
+    from csb.config.loader import discover_config_path, expand
     from csb.config.store import TomlConfigStore
 
     def store(p: Path | None) -> ConfigStore:
-        return TomlConfigStore(p or c.default_config_path())
+        return TomlConfigStore(p or discover_config_path())
 
     async def egress(app: Any, alias: str) -> str | None:
         res: str | None = await app.egress(alias, app.cfg.aliases[alias])
@@ -125,4 +131,66 @@ def real_runtime() -> Runtime:
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
         validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
         jwt_selftest=_selftest(jwt_selftest), oauth_service=lambda app: c.oauth_of(app), oauth_doctor=c.oauth_doctor_probe,
-        service_owner=c.service_owner, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+        service_owner=c.service_owner, root_ops=getattr(c, "root_ops", lambda: None), ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+
+
+# ---- H11: root runs as the service user ----
+DELEGATED_ENV = "CSB_DELEGATED"
+ROOT_ONLY = {("service", "install"), ("service", "uninstall"), ("service", "harden"), ("doctor", None)}
+_VALUE_OPTS = {"--config"}
+
+
+def command_path(argv: list[str]) -> tuple[str | None, str | None]:
+    """First two positionals of a csb argv tail (global options skipped)."""
+    pos: list[str] = []
+    it = iter(argv)
+    for a in it:
+        if a in _VALUE_OPTS:
+            next(it, None)
+        elif not a.startswith("-"):
+            pos.append(a)
+        if len(pos) == 2:
+            break
+    return (pos[0] if pos else None, pos[1] if len(pos) > 1 else None)
+
+
+def is_root_only(argv: list[str]) -> bool:
+    c, sub = command_path(argv)
+    return (c, sub) in ROOT_ONLY or (c, None) in ROOT_ONLY
+
+
+def delegation_argv(user: str, uid: int, exe: list[str], argv: list[str],
+                    which: Callable[[str], str | None] = shutil.which) -> list[str]:
+    if which("setpriv"):
+        return ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--init-groups", "--inh-caps=-all",
+                "--bounding-set=-all", "--no-new-privs", *exe, *argv]
+    if which("runuser"):
+        return ["runuser", "-u", user, "--", *exe, *argv]
+    from csb.errors import ConfigError
+    raise ConfigError("neither setpriv nor runuser found: cannot drop root to the service user")
+
+
+def maybe_delegate(argv: list[str], service_user: str | None, *, euid: int | None = None,
+                   environ: Mapping[str, str] | None = None, exe: list[str] | None = None,
+                   which: Callable[[str], str | None] = shutil.which,
+                   lookup: Callable[[str], Any] = pwd.getpwnam,
+                   execve: Callable[[str, list[str], dict[str, str]], Any] = os.execvpe) -> bool:
+    """Root + non-root service user + not a root-only command => exec self as the service user (never returns).
+    Returns False when no delegation applies. Already delegated and still root => ConfigError (no loops)."""
+    from csb.errors import ConfigError
+    euid = os.geteuid() if euid is None else euid
+    env = dict(os.environ if environ is None else environ)
+    if euid != 0 or not service_user or service_user == "root" or is_root_only(argv):
+        return False
+    if env.get(DELEGATED_ENV):
+        raise ConfigError("already delegated but still root: refusing to loop")
+    try:
+        pw = lookup(service_user)
+    except KeyError:
+        return False  # degraded: service user absent
+    if pw.pw_uid == 0:
+        return False
+    cmd = delegation_argv(service_user, pw.pw_uid, exe or [sys.executable, "-m", "csb.cli.main"], argv, which)
+    env.update({DELEGATED_ENV: "1", "HOME": pw.pw_dir, "USER": service_user, "LOGNAME": service_user})
+    execve(cmd[0], cmd, env)
+    return True
