@@ -37,9 +37,12 @@ def render_message(req: ApprovalRequest) -> str:
         f"alias: {req.alias}\n"
         f"command: {shlex.join(req.argv)}\n"
         f"argv(json): {json.dumps(list(req.argv))}\n"
+        f"approval id: {req.approval_id}\n"
         f"request id: {req.request_id}\n"
         f"code: {short_code(req.request_hash)}\n"
-        f"expires: {req.expires_at.isoformat()}"
+        f"expires: {req.expires_at.isoformat()}\n"
+        f"Approve on the host: csb approve {req.approval_id}\n"
+        "(answering here only acknowledges; a decline denies)"
     )
 
 
