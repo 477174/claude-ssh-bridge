@@ -29,6 +29,10 @@ async def _legacy_step(w, prompter, uc):
     return next(s for s in default_steps(probe, prov, daemon, prompter, opts, host=host, migrate=uc) if s.id == "legacy"), opts
 
 
+class _NoFiles:
+    def needs_relocation(self, _p): return False
+
+
 async def test_dry_run_on_old_layout_plans_every_target_and_local_artefact(tmp_path):
     global scan
     home, state, conf = machine(tmp_path)
@@ -45,7 +49,7 @@ async def test_dry_run_on_old_layout_plans_every_target_and_local_artefact(tmp_p
 
     async def noop():
         return 0
-    uc = MigrateLegacy(host=FakeSetupHost(w), cleaner=SystemLegacyCleaner(lambda _o: run, FakeClock()), prov=FakeHostProvisioner(w), files=None,  # type: ignore[arg-type]
+    uc = MigrateLegacy(host=FakeSetupHost(w), cleaner=SystemLegacyCleaner(lambda _o: run, FakeClock()), prov=FakeHostProvisioner(w), files=_NoFiles(),  # type: ignore[arg-type]
                        bus=FakeEventBus(), clock=FakeClock(), prompter=prompter, stop_services=noop, revoke_all=noop)
     step, opts = await _legacy_step(w, prompter, uc)
     ctx = SetupContext(opts, tmp_path / "etc" / "config.toml", {"dry_run": True})

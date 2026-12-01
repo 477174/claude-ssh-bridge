@@ -139,7 +139,7 @@ def test_remote_command_roundtrips_through_shell_parsing():
 
 def test_ssh_argv_exact():
     a = w.ssh_argv("ssh", 7, "web", ("ls", "a b"))
-    assert a == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=7", "-o", "StrictHostKeyChecking=yes", "-o",
+    assert a == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=7", "-o",
                  "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no",
                  "-o", "ControlPath=none", "-T", "--", "web", "ls 'a b'"]
 
@@ -173,3 +173,19 @@ def test_clip_and_result_fields():
     assert w.clip("abcdef", 3) == "abc…" and w.clip("ab", 3) == "ab"
     f = w.result_fields(w.RunOutcome(1, b"\xffok", b"e", True, 4))
     assert f == {"exit_status": 1, "stdout": "\ufffdok", "stderr": "e", "truncated": True, "duration_ms": 4}
+
+
+def test_ssh_argv_never_forces_host_key_policy():
+    a = " ".join(w.ssh_argv("ssh", 7, "web", ("x",)))
+    assert "HostKey" not in a and "UserKnownHosts" not in a and "BatchMode=yes" in a
+
+
+def test_chain_perms():
+    d = (0, 0o40755, False)
+    assert w.chain_perms_ok([d, d, (0, 0o100644, False)])
+    assert not w.chain_perms_ok([d, (5, 0o40755, False), (0, 0o100644, False)])  # foreign-owned dir
+    assert not w.chain_perms_ok([d, (0, 0o40775, False)])  # group-writable dir
+    assert w.chain_perms_ok([(0, 0o41777, False), d])  # sticky root dir (/tmp)
+    assert not w.chain_perms_ok([(0, 0o41777, False), (5, 0o40755, False)])
+    assert not w.chain_perms_ok([d, (5, 0o120777, True)])  # symlink owned by someone else
+    assert w.chain_perms_ok([d, (0, 0o120777, True)])

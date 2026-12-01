@@ -16,8 +16,13 @@ class Legacy(Step):
 
     async def detect(self, ctx: SetupContext) -> StepState:
         inv = self.d.host.legacy_found()
-        if not (inv.targets or inv.local_paths or inv.old_config):
+        reloc = self.d.migrate is not None and self.d.migrate.needs_relocation(ctx)
+        if not (inv.targets or inv.local_paths or inv.old_config or reloc):
             return done("none found")
+        if reloc and not (inv.targets or inv.local_paths or inv.old_config):
+            if not self._dry(ctx) and not self.d.host.is_root():
+                return blocked("config is in a location the service user controls; root needed to move it", self.d.rerun_command)
+            return pending("config must move to a root-owned location")
         if self._dry(ctx):  # must be PENDING: a "done" detect makes the runner skip run() and the plan is never printed
             return pending(f"dry run: {len(inv.targets)} target(s), {len(inv.local_paths)} local artefact(s)")
         if not self.d.host.is_root():

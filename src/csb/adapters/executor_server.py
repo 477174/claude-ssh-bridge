@@ -9,6 +9,7 @@ import json
 import os
 import pwd
 import socket
+import stat
 import struct
 import sys
 import tomllib
@@ -94,6 +95,7 @@ class Executor:
             if not w.config_perms_ok(file_uid=ptr_st.st_uid, file_mode=ptr_st.st_mode, dir_uid=self._dir_st(self._pointer).st_uid,
                                      dir_mode=self._dir_st(self._pointer).st_mode, trusted_uid=self._trusted):
                 raise ValueError("pointer_perms")
+            self._check_chain(self._pointer)
             path = Path(self._pointer.read_text().strip())
             if not path.is_absolute():
                 raise ValueError("pointer_relative")
@@ -101,6 +103,7 @@ class Executor:
             if not w.config_perms_ok(file_uid=st.st_uid, file_mode=st.st_mode, dir_uid=dst.st_uid, dir_mode=dst.st_mode,
                                      trusted_uid=self._trusted):
                 raise ValueError("config_perms")
+            self._check_chain(path)
             key = (ptr_st.st_mtime_ns, st.st_mtime_ns, st.st_ino, st.st_size, str(path))
             if self._cfg and self._cfg[0] == key:
                 return self._cfg[1]
@@ -110,6 +113,14 @@ class Executor:
             raise w.WireError("executor_unavailable", "config_invalid") from e
         self._cfg = (key, cfg)
         return cfg
+
+    def _check_chain(self, p: Path) -> None:
+        """Every component from `/` to `p` (and to its symlink-resolved target) is trusted-owned and not group/other-writable."""
+        for q in dict.fromkeys((p, Path(os.path.realpath(p)))):
+            parts = [Path("/"), *[Path("/", *q.parts[1:i + 1]) for i in range(1, len(q.parts))]]
+            ents = [(s.st_uid, s.st_mode, stat.S_ISLNK(s.st_mode)) for s in (os.lstat(c) for c in parts)]
+            if not w.chain_perms_ok(ents, trusted_uid=self._trusted):
+                raise ValueError("config_chain_perms")
 
     @staticmethod
     def _dir_st(p: Path) -> os.stat_result:
