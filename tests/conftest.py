@@ -50,3 +50,13 @@ def repo_root() -> Path:
 
 
 from tests.fakes.fixtures import sshd_target  # noqa: F401  (session fixture, needs docker)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(request, tmp_path_factory, monkeypatch):  # type: ignore[no-untyped-def]
+    """Offline tiers must never touch the real home (csb state defaults to ~/.local/state/csb): HOME = per-test tmp dir."""
+    if any(m in request.keywords for m in ("integration", "e2e", "prod")):
+        return
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    for k in ("XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "CSB_CONFIG"):
+        monkeypatch.delenv(k, raising=False)

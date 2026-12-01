@@ -278,7 +278,7 @@ sudo csb service harden             # plan, then confirm
 ### 11.4 Owner command list after a fresh install (service user `csb`, as root)
 
 ```sh
-sudo csb service install --no-start   # installs csb under /opt/csb, writes /etc/csb/install.json + config-path, unit as the service user
+csb service install --no-start   # installs csb under /opt/csb, writes /etc/csb/install.json + config-path, unit as the service user
 csb secrets encrypt                   # vault passphrase; plaintext secrets migrated; the old plaintext TOTP secret is DISCARDED (treat as exposed)
 csb on                                # unlock the vault + start
 csb auth totp enroll                  # NEW TOTP secret (QR once), confirm with a code
