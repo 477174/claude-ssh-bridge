@@ -175,3 +175,6 @@ Use the first step that fits. Do steps in order when compromise is suspected.
 - `csb off` when not in use; idle auto-off (`[bridge] idle_auto_off_minutes`, default 120).
 - Targets use a dedicated user without sudo.
 - `csb doctor` clean before relying on the bridge.
+
+### Audit single-writer / archived forks
+Every audit append takes an exclusive `flock` on `audit.jsonl.lock` (0600) and re-reads the real tail from disk (no cached head); rotation happens under the same lock, so server and CLI processes cannot fork the chain. A segment found forked is moved aside (never edited/deleted) as `audit.jsonl.forked-<UTC>`; `csb audit verify` reports it as "archived, known fork at seq N" without failing the live chain. The new chain's first record (`AuditChainAnchor`) carries the archived file's sha256.
