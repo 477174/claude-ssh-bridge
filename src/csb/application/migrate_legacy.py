@@ -89,6 +89,10 @@ def v1_to_v2(text: str, *, owner: str) -> str:
         except ValidationError as e:
             err = e.errors()[0]
             loc = list(err["loc"])
+            for i, part in enumerate(loc):
+                if isinstance(part, int):  # a rejected list item (e.g. approval.channels = ["elicitation", "cli"]): drop the whole list
+                    loc = loc[:i]
+                    break
             d: Any = data
             for lk in loc[:-1]:
                 d = d.get(lk) if isinstance(d, dict) else None
