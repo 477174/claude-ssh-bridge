@@ -154,3 +154,13 @@ async def test_local_deletion_is_confined_to_roots(tmp_path):
     with pytest.raises(MigrationError):
         await c.clean(inv(paths=[bad]), owner="root", dry_run=False)
     assert bad.exists()
+
+
+async def test_owner_ssh_run_honours_the_owners_host_key_policy(tmp_path):
+    """Regression: a forced StrictHostKeyChecking=yes beat the owner's `UserKnownHostsFile /dev/null` aliases -> every such target 'unreachable'."""
+    from csb.adapters.legacy_cleaner import owner_ssh_run
+    fake = tmp_path / "ssh"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    fake.chmod(0o755)
+    rc, out, _e = await owner_ssh_run("root", ssh_bin=str(fake))("a", "true")
+    assert rc == 0 and b"BatchMode=yes" in out and b"StrictHostKeyChecking" not in out
