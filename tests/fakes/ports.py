@@ -30,9 +30,7 @@ from csb.ports import (
     AuditRecord,
     AuditVerifyReport,
     Handler,
-    Notification,
     ProcessStatus,
-    SshHostConfig,
     SshRequest,
     SshResult,
     TunnelStatus,
@@ -62,7 +60,7 @@ class FakeClock:
 
 
 class FakeSshExecutor:
-    """Mini interpreter: echo, true/false, sleep N, `sh -c '... head -c N ...'`; scriptable via `results`."""
+    """SshExecutor (Amendment 13: run + probe). Mini interpreter: echo, true/false, sleep N, `sh -c '... head -c N ...'`; scriptable via `results`."""
 
     def __init__(self, known: Sequence[str] = ("web-1",), hostkey_mismatch: Sequence[str] = ("web-badkey",)) -> None:
         self.known = set(known) | set(hostkey_mismatch)
@@ -103,12 +101,7 @@ class FakeSshExecutor:
 
     async def probe(self, alias: str) -> SshResult:
         self._check(alias)
-        return SshResult(0, "csb-gate ok 1\n", "", False, 1)
-
-    async def scan_host_key(self, alias: str) -> tuple[str, str]:
-        if alias not in self.known:
-            raise SshError(f"unknown alias {alias}")
-        return (f"{alias} ssh-ed25519 AAAAFAKE", "SHA256:" + hashlib.sha256(alias.encode()).hexdigest()[:43])
+        return SshResult(0, "", "", False, 1)  # `true`
 
 
 class FakeApprovalChannel:
@@ -276,15 +269,6 @@ class FakeConfigStore:
         self._state = dict(state)
 
 
-class FakeNotifier:
-    def __init__(self, name: str = "fake") -> None:
-        self.name = name
-        self.sent: list[Notification] = []
-
-    async def notify(self, n: Notification) -> None:
-        self.sent.append(n)
-
-
 class FakeProcessSupervisor:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -359,47 +343,6 @@ class FakeCloudflareApi:
         return {"exists": a is not None, "emails": a["emails"] if a else (), "mfa": bool(a and a["mfa"])}
 
 
-class FakeTargetInstaller:
-    def __init__(self) -> None:
-        self.installed: dict[str, dict[str, str]] = {}
-        self.ticket_keys: dict[str, str] = {}
-        self.pruned: list[tuple[str, int, bool]] = []
-
-    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str,
-             ticket_key: str | None = None) -> str:
-        return f"via {via_user_ssh}: install gate + gate.conf + key line for {alias}"
-
-    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str,
-                      ticket_key: str | None = None) -> None:
-        self.installed[alias] = {"gate": gate_script, "line": authorized_line, "conf": gate_conf}
-        if ticket_key:
-            self.ticket_keys[alias] = ticket_key
-
-    async def rotate_ticket_key(self, alias: str, ticket_key: str, *, via_user_ssh: str) -> None:
-        self.ticket_keys[alias] = ticket_key
-
-    async def prune_backups(self, alias: str, keep: int, *, via_user_ssh: str, dry_run: bool = False) -> Sequence[str]:
-        self.pruned.append((alias, keep, dry_run))
-        return []
-
-    async def uninstall(self, alias: str, *, via_user_ssh: str) -> None:
-        self.installed.pop(alias, None)
-
-    async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]:
-        return {"installed": alias in self.installed, "ticket_key": alias in self.ticket_keys}
-
-
-class FakeSshConfigResolver:
-    """`ssh -G` semantics: unknown aliases resolve to hostname=alias, port 22 (no error)."""
-    def __init__(self, table: Mapping[str, SshHostConfig] | None = None) -> None:
-        self.table = dict(table or {})
-
-    async def resolve(self, alias: str) -> SshHostConfig:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", alias) or alias.startswith("-"):
-            raise SshError(f"invalid alias {alias!r}")
-        return self.table.get(alias) or SshHostConfig(hostname=alias, user=None, port=22, proxy_jump=None, identity_files=())
-
-
 class FakeServiceUserManager:
     def __init__(self, confirm: Callable[[str], Awaitable[bool]] | None = None, existing: Sequence[str] = ()) -> None:
         self._confirm, self.users, self.created = confirm, set(existing), []
@@ -419,10 +362,9 @@ class FakeServiceUserManager:
         self.created.append(name)
 
 
-ALL_FAKES = {
+ALL_FAKES = {  # ExecutorControl: tests.fakes.executor.FakeExecutor (also a SshExecutor)
     "Clock": FakeClock, "SshExecutor": FakeSshExecutor, "ApprovalChannel": FakeApprovalChannel,
     "AuditSink": FakeAuditSink, "TunnelController": FakeTunnelController, "AccessVerifier": FakeAccessVerifier,
-    "ConfigStore": FakeConfigStore, "Notifier": FakeNotifier, "ProcessSupervisor": FakeProcessSupervisor,
-    "EventBus": FakeEventBus, "CloudflareApi": FakeCloudflareApi, "TargetInstaller": FakeTargetInstaller,
-    "SshConfigResolver": FakeSshConfigResolver, "ServiceUserManager": FakeServiceUserManager,
+    "ConfigStore": FakeConfigStore, "ProcessSupervisor": FakeProcessSupervisor,
+    "EventBus": FakeEventBus, "CloudflareApi": FakeCloudflareApi, "ServiceUserManager": FakeServiceUserManager,
 }

@@ -1,9 +1,14 @@
 [Config]
 config.load: [ok] ok
 config.drift: [!] drifted
--> next: csb config accept (or csb doctor --fix)
+-> next: csb config apply (or csb doctor --fix)
+[Executor]
+executor.socket: [ok] /run/csb/executor.sock reachable
 [Tunnel]
 tunnel.cloudflared: [x] not found
+[Aliases]
+ssh.web-1: [x] host key unknown or changed: run `ssh web-1` once
+-> next: ssh <alias> once as the owner (host key), or set executor.ssh_auth_sock for passphrase keys
 [Audit]
 audit.chain: [ok] intact
-[x] 2 ok, 1 warn, 1 fail  FAILING
+[x] 3 ok, 1 warn, 2 fail  FAILING

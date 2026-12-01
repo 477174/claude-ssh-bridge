@@ -30,11 +30,10 @@ def _run(*cmd: str, **kw: object) -> subprocess.CompletedProcess[str]:
 
 @pytest.fixture(scope="session")
 def sshd_target(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-def]
-    """Container running sshd + csb-gate (mode=open), restricted authorized_keys for a fresh bridge key."""
+    """Plain sshd container (no csb artefacts on the target); `key_path` is a fresh key authorized for the test user."""
     docker = require_bin("docker")
     keygen = require_bin("ssh-keygen")
     keyscan = require_bin("ssh-keyscan")
-    require((ROOT / "src/csb/resources/csb-gate.sh").exists(), "src/csb/resources/csb-gate.sh (WP2) not merged")
     d = tmp_path_factory.mktemp("sshd")
     key = d / "id_ed25519"
     _run(keygen, "-q", "-t", "ed25519", "-N", "", "-C", "csb-bridge@test", "-f", str(key))

@@ -1,91 +1,115 @@
+"""csb on|off|panic|status|serve (Amendment 13): owner/root drive the executor socket + the daemon control socket; no prompt on `on`."""
 from __future__ import annotations
 
 
-def _key(cli, svc):
-    cli("key", "generate")
-    return svc.root / "ssh" / "id_ed25519"
 
-
-def test_on_via_daemon_does_not_start_service(cli, svc):
-    svc.set_daemon()
+def test_on_has_no_prompt_turns_executor_on_then_daemon(cli, svc):
     code, out = cli.js("on")
-    assert code == 0 and svc.control_calls[-1][0] == "on" and out["data"]["service_started"] is False
-    assert svc.store_obj.read_state()["enabled"] is True
+    assert code == 0 and svc.exec.on is True and svc.exec.set_on_calls == [(True, "csb on")]
+    assert [o for o, _ in svc.ops] == ["status", "on"]
+    assert svc.store_obj.read_state()["enabled"] is True and svc.tunnel.ingress is True
 
 
-def test_on_without_daemon_starts_via_supervisor(cli, svc):
-    svc._sup.install("csb", "unit")
+def test_on_daemon_down_never_touches_executor(cli, svc):
+    svc.daemon = False
     code, out = cli.js("on")
-    assert code == 0 and out["data"]["service_started"] is True and "csb" in svc._sup.running
-    assert svc.store_obj.read_state()["enabled"] is True
+    assert code == 1 and "daemon not reachable" in out["error"]["message"]
+    assert svc.exec.set_on_calls == [] and svc.exec.on is False
 
 
-def test_on_without_daemon_or_unit_still_enables_with_warning(cli, svc):
-    code, out = cli.js("on")
-    assert code == 0 and out["data"]["service_started"] is False and svc.store_obj.read_state()["enabled"] is True
-
-
-def test_on_refused_while_panic_locked(cli, svc):
+def test_on_refused_while_panic_locked_executor_stays_off(cli, svc):
     svc.store_obj.write_state({"enabled": False, "panic_locked": True})
     code, out = cli.js("on")
+    assert code == 13 and out["error"]["code"] == "panic_locked" and svc.exec.set_on_calls == []
+
+
+def test_on_daemon_refusal_rolls_the_executor_back_off(cli, svc):
+    svc.store_obj.write_state({"enabled": False, "panic_locked": False, "tunnel_credential_destroyed": True})
+    code, out = cli.js("on")
     assert code == 13 and out["error"]["code"] == "panic_locked"
+    assert svc.exec.on is False and svc.exec.set_on_calls == [(True, "csb on"), (False, "csb on failed")]
 
 
 def test_clear_panic_needs_confirmation_even_with_yes(cli, svc):
-    svc._sup.install("csb", "unit")
     svc.store_obj.write_state({"enabled": False, "panic_locked": True})
     assert cli("--yes", "on", "--clear-panic", input="n\n").exit_code == 130
-    assert svc.store_obj.read_state()["panic_locked"] is True
+    assert svc.store_obj.read_state()["panic_locked"] is True and svc.exec.on is False
     assert cli("on", "--clear-panic", input="y\n").exit_code == 0
-    assert svc.store_obj.read_state()["panic_locked"] is False
+    assert svc.store_obj.read_state()["panic_locked"] is False and svc.exec.on is True
 
 
-def test_off_without_daemon_cuts_ingress(cli, svc):
-    svc.store_obj.write_state({"enabled": True, "panic_locked": False})
-    assert cli("off").exit_code == 0
-    assert svc.store_obj.read_state()["enabled"] is False and svc._tunnel.ingress is False
+def test_on_executor_unreachable_fails_closed(cli, svc):
+    svc.exec.down = True
+    code, out = cli.js("on")
+    assert code == 32 and out["error"]["code"] == "executor_unavailable" and svc.store_obj.read_state()["enabled"] is False
 
 
-def test_off_via_daemon(cli, svc):
-    svc.set_daemon()
-    assert cli("off").exit_code == 0 and svc.control_calls[-1][0] == "off"
+def test_off_executor_off_daemon_off(cli, svc):
+    cli("on")
+    code, out = cli.js("off")
+    assert code == 0 and svc.exec.on is False and svc.exec.set_on_calls[-1] == (False, "csb off")
+    assert svc.store_obj.read_state()["enabled"] is False and svc.tunnel.ingress is False
+
+
+def test_off_with_executor_down_still_turns_daemon_off_with_warning(cli, svc):
+    cli("on")
+    svc.exec.down = True
+    code, out = cli.js("off")
+    assert code == 0 and svc.store_obj.read_state()["enabled"] is False and out["data"]["warnings"]
+
+
+def test_off_daemon_down_reports_error_but_executor_is_off(cli, svc):
+    cli("on")
+    svc.daemon = False
+    code, _ = cli.js("off")
+    assert code == 1 and svc.exec.on is False
 
 
 def test_panic_requires_confirmation(cli, svc):
-    key = _key(cli, svc)
+    cli("on")
     assert cli("panic", input="n\n").exit_code == 130
-    assert key.exists() and not svc.store_obj.read_state().get("panic_locked")
+    assert svc.exec.on is True and not svc.store_obj.read_state().get("panic_locked")
 
 
-def test_panic_persists_revokes_key_and_prints_steps(cli, svc):
-    key = _key(cli, svc)
+def test_panic_cuts_everything_and_prints_steps(cli, svc):
+    cli("on")
     code, out = cli.js("panic", "--yes")
     st = svc.store_obj.read_state()
     assert code == 0 and st["panic_locked"] is True and st["enabled"] is False
-    assert not key.exists() and key.with_name(key.name + ".revoked").exists()
-    assert any("target uninstall" in s for s in out["data"]["revocation_steps"]) and out["data"]["key_revoked"] is True
-    r = cli("panic", "--yes")
-    assert "csb target uninstall" in r.stdout
+    assert svc.exec.on is False and svc.unit_stops == 1 and svc.tunnel.running is False
+    assert out["data"]["executor_off"] is True and out["data"]["revocation_steps"]
+    assert "csb on --clear-panic" in cli("panic", "--yes").stdout
 
 
-def test_panic_via_daemon(cli, svc):
-    svc.set_daemon()
-    assert cli("panic", "--yes").exit_code == 0 and svc.control_calls[-1][0] == "panic"
-
-
-def test_daemon_error_maps_to_exit_code(cli, svc):
-    svc.set_daemon()
-    svc.daemon_fail = "x"
+def test_panic_without_root_warns_but_still_locks(cli, svc):
+    from csb.errors import CsbError
+    svc.unit_stop_error = CsbError("permission denied")
     code, out = cli.js("panic", "--yes")
-    assert code == 13 and out["error"]["code"] == "panic_locked"
+    assert code == 0 and svc.store_obj.read_state()["panic_locked"] is True
+    assert any("units not stopped" in w for w in out["data"]["warnings"])
 
 
-def test_status_no_daemon_and_with_daemon(cli, svc):
+def test_panic_with_executor_already_stopped(cli, svc):
+    svc.exec.down = True
+    code, out = cli.js("panic", "--yes")
+    assert code == 0 and svc.store_obj.read_state()["panic_locked"] is True
+
+
+def test_status_reports_executor_and_daemon(cli, svc):
     code, out = cli.js("status")
     d = out["data"]
-    assert code == 0 and d["daemon"] is False and d["enabled"] is False and "drift" in d and "audit_head" in d
-    svc.set_daemon()
-    assert cli.js("status")[1]["data"]["daemon"] is True
+    assert code == 0 and d["daemon"] is True and d["executor"]["on"] is False and d["enabled"] is False
+    cli("on")
+    d = cli.js("status")[1]["data"]
+    assert d["executor"]["on"] is True and d["enabled"] is True and "audit_head" in d
+
+
+def test_status_daemon_down_and_executor_down(cli, svc):
+    svc.daemon = False
+    svc.exec.down = True
+    code, out = cli.js("status")
+    d = out["data"]
+    assert code == 0 and d["daemon"] is False and d["executor"]["error"] == "executor_unavailable"
 
 
 def test_status_public_reachability(cli, svc):
@@ -106,3 +130,5 @@ def test_serve_accepts_config_flag_for_unit(cli, svc, tmp_path):
 
 def test_serve_allow_uid_repeatable(cli, svc):
     assert cli("serve", "--allow-uid", "1000", "--allow-uid", "0").exit_code == 0 and svc.served == [(None, False, {1000, 0})]
+
+

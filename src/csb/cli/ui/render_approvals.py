@@ -1,4 +1,4 @@
-"""Approval prompt/panel. `plain_request_text` is pure and shared with the elicitation channel."""
+"""Approval prompt/panel. `plain_request_text` is pure and shared with the CLI channel."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -19,8 +19,10 @@ def is_dangerous(tok: str) -> bool:
 
 
 def _target(d: dict[str, Any]) -> str:
+    if not d.get("host"):
+        return str(d.get("alias", "?"))
     user = f"{d['user']}@" if d.get("user") else ""
-    return f"{d.get('alias', '?')} ({user}{d.get('host', '?')})"
+    return f"{d.get('alias', '?')} ({user}{d['host']})"
 
 
 def argv_rows(argv: Sequence[str]) -> list[Row]:

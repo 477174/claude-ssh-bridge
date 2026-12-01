@@ -1,81 +1,9 @@
 from __future__ import annotations
 
-from tests.unit.cli.conftest import PUB, Cli, FakeRuntime
 
-NI = ["init", "--non-interactive", "--auth-provider", "oidc_jwt", "--issuer", "https://idp.example.com/",
-      "--jwks-url", "https://idp.example.com/jwks.json", "--audience", "aud1", "--email", "me@example.com",
-      "--tunnel-provider", "none", "--hostname", "csb.example.com"]
-
-
-def fresh(tmp_path):
-    return Cli(FakeRuntime(tmp_path, with_config=False))
-
-
-def test_init_non_interactive_writes_config_key_and_artefacts(tmp_path):
-    c = fresh(tmp_path)
-    code, out = c.js(*NI, "--port", "9001")
-    cfg = c.svc.store_obj.load()
-    assert code == 0 and cfg.server.port == 9001 and cfg.auth.allowed_emails == ("me@example.com",)
-    assert out["data"]["public_key"] == PUB and (tmp_path / "ssh" / "id_ed25519").exists()
-    assert (tmp_path / "ssh" / "config").exists()
-
-
-def test_init_non_interactive_missing_required(tmp_path):
-    code, out = fresh(tmp_path).js("init", "--non-interactive")
-    assert code == 2 and "hostname" in out["error"]["message"]
-    code, out = fresh(tmp_path).js("init", "--non-interactive", "--auth-provider", "oidc_jwt", "--hostname", "csb.example.com")
-    assert code == 2
-
-
-def test_init_cloudflare_access_needs_team_domain(tmp_path):
-    code, out = fresh(tmp_path).js("init", "--non-interactive", "--auth-provider", "cloudflare_access", "--audience", "a", "--email", "me@example.com",
-                                   "--hostname", "csb.example.com", "--tunnel-name", "t")
-    assert code == 2 and "team-domain" in out["error"]["message"]
-
-
-def test_init_refuses_overwrite_without_force(cli):
-    assert cli.js(*NI)[0] == 2
-
-
-def test_init_force_overwrites(cli, svc):
-    assert cli.js(*NI, "--force", "--port", "9002")[0] == 0 and svc.store_obj.load().server.port == 9002
-
-
-def test_init_interactive_prompts(tmp_path):
-    c = fresh(tmp_path)
-    answers = "oidc_jwt\nme@example.com\naud1\nhttps://idp.example.com/\nhttps://idp.example.com/jwks.json\nnone\ncsb.example.com\n8765\nn" + "\n"  # last: decline service user
-    r = c("init", input=answers)
-    assert r.exit_code == 0, r.output
-    assert c.svc.store_obj.load().tunnel.hostname == "csb.example.com"
-
-
-def test_init_import_aliases_requires_fingerprint_confirmation(tmp_path, monkeypatch):
-    conf = tmp_path / "ssh_config"
-    conf.write_text("Host web-*\n  HostName w.example.com\n  User deploy\n")
-    monkeypatch.setattr("csb.cli.cmd_alias.USER_SSH_CONFIG", conf)
-    c = fresh(tmp_path)
-    r = c(*NI, "--import-aliases", "web-9", input="y\n")
-    assert r.exit_code == 0 and "web-9" in c.svc.store_obj.load().aliases
-    c2 = fresh(tmp_path / "b")
-    assert c2(*NI, "--import-aliases", "web-9", input="n\n").exit_code == 130
-
-
-def test_init_no_service_user(tmp_path):
-    c = fresh(tmp_path)
-    code, out = c.js(*NI, "--no-service-user")
-    assert code == 0 and out["data"]["service_user"] is None and c.svc.users.created == []
-
-
-def test_init_creates_service_user_only_with_confirmation(tmp_path):
-    c = fresh(tmp_path)
-    code, out = c.js("--yes", *NI)
-    assert code == 0 and out["data"]["service_user"] == "created" and c.svc.users.created == ["csb"]
-
-
-def test_init_declined_service_user_degrades_with_warning(tmp_path):
-    c = fresh(tmp_path)  # non-interactive without --yes => declined
-    r = c(*NI)
-    assert r.exit_code == 0 and "DEGRADED same-user mode" in r.output and c.svc.users.created == []
+def test_init_is_replaced_by_setup(cli):
+    code, out = cli.js("init")
+    assert code == 2 and "sudo csb setup" in out["error"]["message"]
 
 
 def test_json_error_shape_and_exit_code(cli):
@@ -98,7 +26,7 @@ def test_unknown_command_is_usage_error(cli):
 
 def test_help_lists_every_command(cli):
     out = cli("--help").stdout
-    for name in ("init", "config", "alias", "key", "target", "tunnel", "on", "off", "status", "panic", "serve",
+    for name in ("init", "config", "alias", "tunnel", "on", "off", "status", "panic", "serve",
                  "service", "approve", "deny", "pending", "logs", "audit", "doctor", "connector"):
         assert name in out
 

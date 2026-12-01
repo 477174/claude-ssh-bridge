@@ -1,4 +1,5 @@
-"""Idle auto-off: no execute/poll for bridge.idle_auto_off_minutes (pending approvals count as activity) => same disable use case as `csb off`, then the vault is locked ('idle')."""
+"""Idle auto-off: no execute/poll for bridge.idle_auto_off_minutes (pending approvals count as activity) => same disable use case as `csb off`
+(executor off, tunnel down, grants revoked iff bridge.revoke_on_off) with reason "idle"."""
 from __future__ import annotations
 
 import logging
@@ -20,9 +21,9 @@ class IdleMonitor:
 
     def __init__(self, *, idle_minutes: int, clock: Clock, state: BridgeStateService,
                  pending_count: Callable[[], int], disable: Callable[[str], Awaitable[object]],
-                 lock: Callable[[str], object] | None = None, check_interval_s: float = CHECK_INTERVAL_S) -> None:
+                 check_interval_s: float = CHECK_INTERVAL_S) -> None:
         self._min, self._clock, self._state, self._pending, self._disable = idle_minutes, clock, state, pending_count, disable
-        self._lock, self._interval = lock, check_interval_s
+        self._interval = check_interval_s
         self._last_mono, self._last_wall = clock.monotonic(), clock.now().timestamp()
 
     def touch(self) -> None:
@@ -47,11 +48,7 @@ class IdleMonitor:
             log.info("idle check: %.0fs/%ds pending=%d", el, self._min * 60, pending)
         if idle_expired(0.0, el, self._min, pending):
             log.warning("idle for %d min: switching bridge off", self._min)
-            try:
-                await self._disable("idle")
-            finally:
-                if self._lock is not None:  # H14: idle off also locks the vault (agent/credential teardown is the callable's job)
-                    self._lock("idle")
+            await self._disable("idle")
             return True
         return False
 

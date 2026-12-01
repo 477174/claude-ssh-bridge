@@ -1,8 +1,7 @@
-"""csb sessions | revoke | consent (builtin OAuth)."""
+"""csb sessions | clients | revoke (builtin OAuth; no consent step: TOTP alone authorizes)."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 import typer
 
@@ -11,33 +10,20 @@ from csb.cli.state import S
 from csb.errors import ConfigError
 
 
-def _age(iso: str) -> str:
-    d = datetime.fromisoformat(iso)
-    sec = int((datetime.now(UTC) - (d if d.tzinfo else d.replace(tzinfo=UTC))).total_seconds())
-    return f"{sec}s" if sec < 120 else f"{sec // 60}m"
-
-
-def _pending(t: dict[str, Any], *, with_code: bool) -> dict[str, Any]:
-    return {k: v for k, v in t.items() if with_code or k != "code"}
-
-
 def register(app: typer.Typer) -> None:
     @app.command("sessions")
     def sessions(ctx: typer.Context) -> None:
-        """Connector sessions (grants) and pending consents."""
+        """Connector sessions (grants)."""
         st = S(ctx)
         with st.guard():
             rows = [r for r in op(st, "sessions") if not r.get("revoked_at")]
-            pend = [_pending(t, with_code=False) for t in op(st, "consents")]
             clients = [c for c in op(st, "clients", {}) if not c["grants"]]  # H12: registered clients without any grant (kind=client, grants=0)
             text = st.table([(r["grant_id"][:8], r["client_name"], r["created_at"] or "-", r["last_used_at"] or "never", r["expires_at"] or "-")
                              for r in rows], ("ID", "CLIENT", "CREATED", "LAST USED", "EXPIRES")) if rows else "no sessions"
             if clients:
                 text += "\n" + st.table([(c["client_id"][:8], c["client_name"], "client", c["created_at"] or "-", "0") for c in clients],
                                         ("ID", "CLIENT", "KIND", "CREATED", "GRANTS"))
-            if pend:
-                text += "\npending consents: " + str(len(pend)) + " (csb consent)"
-            st.out({"sessions": rows, "pending_consents": pend, "clients": clients}, text, kind=None if pend or clients else "sessions")
+            st.out({"sessions": rows, "clients": clients}, text, kind=None if clients else "sessions")
 
     @app.command("clients")
     def clients(ctx: typer.Context, stale: Annotated[bool, typer.Option("--stale", help="only clients with no grant ever and older than 1 h")] = False) -> None:
@@ -77,26 +63,3 @@ def register(app: typer.Typer) -> None:
                 raise typer.Abort()
             n = op(st, "revoke", {"target": tgt})["revoked"]
             st.out({"revoked": n}, f"revoked {n} session(s)")
-
-    @app.command("consent")
-    def consent(ctx: typer.Context, code: Annotated[str | None, typer.Argument()] = None,
-                deny: Annotated[bool, typer.Option("--deny", help="reject the pending request")] = False,
-                show_code: Annotated[bool, typer.Option("--show-code", help="include codes in --json list")] = False) -> None:
-        """No code: list pending consents. With code (dash optional, case-insensitive): approve (or --deny)."""
-        st = S(ctx)
-        with st.guard():
-            if code is None:
-                if deny:
-                    raise ConfigError("--deny needs a code")
-                items = op(st, "consents")
-                rows = [_pending(t, with_code=not st.json or show_code) for t in items]
-                text = "\n".join(f'{t["code"]}  {t["client_name"]}  redirect={t["redirect_host"]}  age={_age(t["created_at"])}'
-                                 for t in items) or "no pending consents"
-                st.out(rows, text)
-                return
-            if deny:  # control op `consent_deny`; never fall back to `consent` (that approves)
-                op(st, "consent_deny", {"code": code})
-                st.out({"denied": True}, "denied")
-                return
-            data = op(st, "consent", {"code": code})
-            st.out({"approved": True, **data}, f"approved consent for {data.get('client_id')}")

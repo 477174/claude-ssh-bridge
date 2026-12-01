@@ -25,20 +25,15 @@ SAMPLES = [
     ev.ConfigDriftDetected(at=AT, artefact="x"),
     ev.RateLimitHit(at=AT, caller_email="x"),
     ev.OAuthClientRegistered(at=AT, client_id="c", client_name="n", kind="dcr", redirect_uris=("https://example.com/cb",)),
-    ev.AuthorizationGranted(at=AT, grant_id="g", client_id="c", scopes=(), resource="https://example.com/mcp", consent="cli"),
+    ev.AuthorizationGranted(at=AT, grant_id="g", client_id="c", scopes=(), resource="https://example.com/mcp"),
     ev.TokenIssued(at=AT, grant_id="g", client_id="c", access_expires_at=AT + timedelta(hours=1)),
     ev.TokenRefreshed(at=AT, grant_id="g", client_id="c", access_expires_at=AT + timedelta(hours=1)),
     ev.TokenReuseDetected(at=AT, grant_id="g", client_id="c", token_kind="refresh_token"),
     ev.LoginFailed(at=AT, client_id="c", reason="invalid_code"),
     ev.LoginLockedOut(at=AT, scope="global", client_id=None, locked_until=AT + timedelta(minutes=1), level=1),
     ev.SessionRevoked(at=AT, grant_id="g", client_id="c", count=1, reason="cli"),
-    ev.ConsentRequested(at=AT, consent_request_id="r", client_name="n", created_at=AT, expires_at=AT + timedelta(minutes=5)),
-    ev.ConsentDenied(at=AT, client_id="c", actor="uid:1"),
-    ev.TicketIssued(at=AT, alias="a", nonce="n" * 32, expires_at=AT + timedelta(seconds=60), approval_id=None),
-    ev.TicketKeyRotated(at=AT, alias="a", action="rotated"),
-    ev.InlineApprovalIgnored(at=AT, approval_id="i", alias="a", channel="elicitation"),
-    ev.BridgeUnlocked(at=AT), ev.BridgeLocked(at=AT, reason="off"),
-    ev.UnlockFailed(at=AT, attempt=1),
+    ev.GrantsRevoked(at=AT, reason="idle", count=2),
+    ev.LegacyCleaned(at=AT, kind="local_path", ref="/home/csb/.local/state/csb/vault"),
     ev.SetupStepCompleted(at=AT, step="config", changed=True, duration_ms=12),
     ev.SetupStepFailed(at=AT, step="daemon", code="setup_blocked", message="daemon did not come up"),
 ]
@@ -77,25 +72,16 @@ async def test_write_ahead_audited_before_subscribers_run(tmp_path):
     assert order == [1]
 
 
-async def test_notifier_access_denied_rate_limited_and_rejected_low(tmp_path):
-    w = make_world(tmp_path)
-    await w.bus.publish(SAMPLES[13])
-    await w.bus.publish(SAMPLES[13])
-    assert len([n for n in w.notifier.sent if n.title == "csb access denied"]) == 1
-    w.clock.advance(61)
-    await w.bus.publish(SAMPLES[13])
-    assert len([n for n in w.notifier.sent if n.title == "csb access denied"]) == 2
-    await w.bus.publish(SAMPLES[2])
-    assert w.notifier.sent[-1].priority == "low"
+async def test_no_notifier_remains(tmp_path):
+    import csb.application as a
+    assert not hasattr(a, "NotifySubscriber") and not hasattr(a.subscribers, "NotifySubscriber")
 
 
-async def test_approval_push_redacts_secrets_and_has_cli_hint(tmp_path):
+async def test_legacy_and_grants_events_carry_no_secret_material(tmp_path):
     w = make_world(tmp_path)
-    e = ev.ApprovalRequested(at=AT, approval_id="id12345678", alias="web-1", argv=("echo", "password=hunter2"),
-                             request_hash="h", expires_at=AT + timedelta(seconds=5), channels=("cli",))
-    await w.bus.publish(e)
-    body = w.notifier.sent[-1].body
-    assert "hunter2" not in body and "csb approve id123456" in body
+    await w.bus.publish(ev.GrantsRevoked(at=AT, reason="off", count=1))
+    await w.bus.publish(ev.LegacyCleaned(at=AT, kind="totp_seed", ref="totp.secret"))
+    assert [r.payload.get("reason") or r.payload.get("kind") for r in w.audit.records] == ["off", "totp_seed"]
 
 
 async def test_metrics_and_status_cache(tmp_path):

@@ -9,25 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from csb.errors import ApprovalNotFoundError
-from csb.ports import ApprovalDecision, ApprovalRequest, Clock, Notification
+from csb.ports import ApprovalDecision, ApprovalRequest, Clock
 
 MIN_PREFIX = 6
-
-
-def approval_notification(
-    req: ApprovalRequest, *, preview_chars: int = 80, redact: Callable[[str], str] = lambda s: s
-) -> Notification:
-    """Push text: request id + alias + short command preview + CLI hint. No approve links, no secrets."""
-    cmd = redact(" ".join(req.argv))
-    if len(cmd) > preview_chars:
-        cmd = cmd[:preview_chars] + "…"
-    short = req.approval_id[:MIN_PREFIX + 2]
-    return Notification(
-        title=f"csb approval: {req.alias}",
-        body=(f"request {req.request_id}\nalias: {req.alias}\ncmd: {cmd}\n"
-              f"approve: csb approve {short}\ndeny: csb deny {short}"),
-        approval_id=req.approval_id, priority="high",
-    )
 
 
 class CliApprovalChannel:

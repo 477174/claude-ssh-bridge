@@ -1,10 +1,7 @@
-"""Event wiring: AuditedBus (write-ahead audit), audit/notifier/metrics/status-cache subscribers."""
+"""Event wiring: AuditedBus (write-ahead audit), audit/metrics/status-cache subscribers."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
-
-from csb.domain.classification import redact
 from csb.errors import CsbError
 from csb.events import (
     AccessDenied,
@@ -15,8 +12,6 @@ from csb.events import (
     AuthorizationGranted,
     BridgeDisabled,
     BridgeEnabled,
-    BridgeLocked,
-    BridgeUnlocked,
     CommandClassified,
     CommandCompleted,
     CommandFailed,
@@ -24,10 +19,9 @@ from csb.events import (
     CommandRequested,
     CommandStarted,
     ConfigDriftDetected,
-    ConsentDenied,
-    ConsentRequested,
     Event,
-    InlineApprovalIgnored,
+    GrantsRevoked,
+    LegacyCleaned,
     LoginFailed,
     LoginLockedOut,
     OAuthClientRegistered,
@@ -36,14 +30,11 @@ from csb.events import (
     SessionRevoked,
     SetupStepCompleted,
     SetupStepFailed,
-    TicketIssued,
-    TicketKeyRotated,
     TokenIssued,
     TokenRefreshed,
     TokenReuseDetected,
-    UnlockFailed,
 )
-from csb.ports import AuditSink, Clock, EventBus, Handler, Notification, Notifier
+from csb.ports import AuditSink, EventBus, Handler
 
 from .common import event_payload
 from .idle import IdleMonitor
@@ -51,8 +42,6 @@ from .status import Metrics, StatusCache
 
 log = logging.getLogger("csb.events")
 WRITE_AHEAD: tuple[type[Event], ...] = (CommandRequested, ApprovalGranted, CommandStarted)
-ACCESS_DENIED_NOTIFY_MIN_INTERVAL_S = 60.0
-PREVIEW_CHARS = 80
 
 
 class AuditedBus:
@@ -84,80 +73,7 @@ class AuditedBus:
         await self._audit.append(type(event).__name__, event_payload(event))
 
 
-class NotifySubscriber:
-    def __init__(self, notifiers: Sequence[Notifier], clock: Clock, redact_patterns: Sequence[str], max_chars: int) -> None:
-        self._n, self._clock, self._pat, self._max = tuple(notifiers), clock, tuple(redact_patterns), max_chars
-        self._last_denied = -1e18
-
-    async def _send(self, n: Notification) -> None:
-        for x in self._n:
-            try:
-                await x.notify(n)
-            except Exception:
-                log.exception("notifier %s failed", x.name)
-
-    def _cmd(self, argv: Sequence[str]) -> str:
-        c = redact(" ".join(argv), self._pat, self._max)
-        return c if len(c) <= PREVIEW_CHARS else c[:PREVIEW_CHARS] + "…"
-
-    async def on_approval_requested(self, ev: ApprovalRequested) -> None:
-        short = ev.approval_id[:8]
-        await self._send(Notification(
-            f"csb approval: {ev.alias}",
-            f"request {ev.request_id}\nalias: {ev.alias}\ncmd: {self._cmd(ev.argv)}\nexpires: {ev.expires_at.isoformat()}\n"
-            f"approve: csb approve {short}\ndeny: csb deny {short}", ev.approval_id, "high"))
-
-    async def on_approval_decided(self, ev: ApprovalGranted | ApprovalDenied | ApprovalExpired) -> None:
-        word = type(ev).__name__.removeprefix("Approval").lower()
-        await self._send(Notification(f"csb approval {word}", f"approval {ev.approval_id[:8]} {word}", ev.approval_id, "default"))
-
-    async def on_bridge(self, ev: BridgeEnabled | BridgeDisabled) -> None:
-        word = "enabled" if isinstance(ev, BridgeEnabled) else "disabled"
-        await self._send(Notification(f"csb bridge {word}", f"bridge {word} by {ev.actor}", None, "default"))
-
-    async def on_panic(self, ev: PanicTriggered) -> None:
-        await self._send(Notification("csb PANIC", f"panic triggered by {ev.actor}: bridge off, key revoked", None, "high"))
-
-    async def on_access_denied(self, ev: AccessDenied) -> None:
-        now = self._clock.monotonic()
-        if now - self._last_denied < ACCESS_DENIED_NOTIFY_MIN_INTERVAL_S:
-            return
-        self._last_denied = now
-        await self._send(Notification("csb access denied", f"reason: {ev.reason_code}", None, "default"))
-
-    async def on_rejected(self, ev: CommandRejected) -> None:
-        await self._send(Notification("csb command rejected", f"{ev.alias}: {ev.reason_code}", None, "low"))
-
-    # ---- builtin OAuth (client names are attacker-controlled: single line, truncated, no secrets in events) ----
-    @staticmethod
-    def _name(n: str) -> str:
-        n = "".join(ch for ch in n if ch.isprintable())
-        return n if len(n) <= PREVIEW_CHARS else n[:PREVIEW_CHARS] + "…"
-
-    async def on_oauth_client(self, ev: OAuthClientRegistered) -> None:
-        await self._send(Notification("csb new OAuth client", f"{ev.kind} client registered: {self._name(ev.client_name)}", None, "default"))
-
-    async def on_authorization_granted(self, ev: AuthorizationGranted) -> None:
-        await self._send(Notification("csb session authorized", f"client {ev.client_id[:8]} authorized (consent: {ev.consent}); list: csb sessions",
-                                      ev.grant_id, "default"))
-
-    async def on_login_lockout(self, ev: LoginLockedOut) -> None:
-        await self._send(Notification("csb login LOCKED OUT", f"{ev.scope} lockout level {ev.level} until {ev.locked_until.isoformat()}; unlock: csb auth unlock",
-                                      None, "high"))
-
-    async def on_token_reuse(self, ev: TokenReuseDetected) -> None:
-        await self._send(Notification("csb token reuse detected", f"{ev.token_kind} replayed; session {ev.grant_id[:8]} revoked", ev.grant_id, "high"))
-
-    async def on_session_revoked(self, ev: SessionRevoked) -> None:
-        if ev.reason in ("panic", "reuse"):
-            await self._send(Notification("csb sessions revoked", f"{ev.count} session(s) revoked ({ev.reason})", ev.grant_id, "high"))
-
-    async def on_consent_requested(self, ev: ConsentRequested) -> None:
-        await self._send(Notification("csb consent requested", f"client: {self._name(ev.client_name)}\nexpires: {ev.expires_at.isoformat()}\n"
-                                      "approve on the host: csb consent <code shown on the login page>", ev.consent_request_id, "high"))
-
-
-def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: StatusCache, idle: IdleMonitor) -> None:
+def wire(bus: AuditedBus, *, metrics: Metrics, cache: StatusCache, idle: IdleMonitor) -> None:
     """Single place where every event gets its consumers (matrix in docs/STUDY.md §6)."""
     bus.subscribe(CommandRequested, bus.on_audit)
     bus.subscribe(CommandClassified, bus.on_audit)
@@ -175,15 +91,6 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(AccessDenied, bus.on_audit)
     bus.subscribe(ConfigDriftDetected, bus.on_audit)
     bus.subscribe(RateLimitHit, bus.on_audit)
-    bus.subscribe(ApprovalRequested, notify.on_approval_requested)  # type: ignore[arg-type]
-    bus.subscribe(ApprovalGranted, notify.on_approval_decided)  # type: ignore[arg-type]
-    bus.subscribe(ApprovalDenied, notify.on_approval_decided)  # type: ignore[arg-type]
-    bus.subscribe(ApprovalExpired, notify.on_approval_decided)  # type: ignore[arg-type]
-    bus.subscribe(BridgeEnabled, notify.on_bridge)  # type: ignore[arg-type]
-    bus.subscribe(BridgeDisabled, notify.on_bridge)  # type: ignore[arg-type]
-    bus.subscribe(PanicTriggered, notify.on_panic)  # type: ignore[arg-type]
-    bus.subscribe(AccessDenied, notify.on_access_denied)  # type: ignore[arg-type]
-    bus.subscribe(CommandRejected, notify.on_rejected)  # type: ignore[arg-type]
     bus.subscribe(CommandRequested, metrics.on_event)
     bus.subscribe(AccessDenied, metrics.on_event)
     bus.subscribe(RateLimitHit, metrics.on_event)
@@ -206,19 +113,7 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(LoginFailed, bus.on_audit)
     bus.subscribe(LoginLockedOut, bus.on_audit)
     bus.subscribe(SessionRevoked, bus.on_audit)
-    bus.subscribe(ConsentRequested, bus.on_audit)
-    bus.subscribe(ConsentDenied, bus.on_audit)
-    bus.subscribe(TicketIssued, bus.on_audit)
-    bus.subscribe(TicketKeyRotated, bus.on_audit)
-    bus.subscribe(InlineApprovalIgnored, bus.on_audit)
-    bus.subscribe(BridgeUnlocked, bus.on_audit)
-    bus.subscribe(BridgeLocked, bus.on_audit)
-    bus.subscribe(UnlockFailed, bus.on_audit)
+    bus.subscribe(GrantsRevoked, bus.on_audit)
+    bus.subscribe(LegacyCleaned, bus.on_audit)
     bus.subscribe(SetupStepCompleted, bus.on_audit)
     bus.subscribe(SetupStepFailed, bus.on_audit)
-    bus.subscribe(OAuthClientRegistered, notify.on_oauth_client)  # type: ignore[arg-type]
-    bus.subscribe(AuthorizationGranted, notify.on_authorization_granted)  # type: ignore[arg-type]
-    bus.subscribe(LoginLockedOut, notify.on_login_lockout)  # type: ignore[arg-type]
-    bus.subscribe(TokenReuseDetected, notify.on_token_reuse)  # type: ignore[arg-type]
-    bus.subscribe(SessionRevoked, notify.on_session_revoked)  # type: ignore[arg-type]
-    bus.subscribe(ConsentRequested, notify.on_consent_requested)  # type: ignore[arg-type]

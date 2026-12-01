@@ -111,7 +111,7 @@ class FakeFacade:
         return {"status": "pending", "approval_id": approval_id}
 
     async def list_aliases(self, *, caller: AccessClaims) -> list[dict[str, Any]]:
-        return [{"alias": "web-1", "host": "web.example.com", "read_patterns": []}]
+        return [{"alias": "web-1", "read_patterns": [], "approval": "none"}]
 
     async def status(self, *, caller: AccessClaims) -> dict[str, Any]:
         return {"enabled": True, "pending": 0}
