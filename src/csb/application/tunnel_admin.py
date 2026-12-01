@@ -11,14 +11,13 @@ from pathlib import Path
 from typing import Protocol
 
 from csb.config.schema import Config
-from csb.errors import BridgeLockedError, ConfigError, CsbError, TunnelError, UserAbortError
+from csb.errors import ConfigError, CsbError, TunnelError, UserAbortError
 from csb.ports import (
     AuditSink,
     Clock,
     ConfigStore,
     ProcessStatus,
     ProcessSupervisor,
-    SecretVault,
     TunnelController,
     TunnelStatus,
 )
@@ -95,14 +94,14 @@ class RotationReport:
 class TunnelRotator:
     """`csb tunnel rotate-credential`: new connector secret via API (preferred) or cert.pem; clears the panic flag.
 
-    The new credential goes to the vault (H14) when one is wired, else to `credentials_file` (0600, atomic).
+    The new credential goes to `credentials_file` (state-relative, 0600, service-user-owned, atomic).
     Secrets are never logged/audited/returned."""
 
     def __init__(self, *, cfg: Config, store: ConfigStore, audit: AuditSink, clock: Clock,
-                 tunnel: TunnelController, cert_ops: CertOps | None = None, vault: SecretVault | None = None,
+                 tunnel: TunnelController, cert_ops: CertOps | None = None,
                  credentials_file: Path | None = None) -> None:
         self._cfg, self._store, self._audit, self._clock = cfg, store, audit, clock
-        self._tunnel, self._cert_ops, self._vault, self._path = tunnel, cert_ops, vault, credentials_file
+        self._tunnel, self._cert_ops, self._path = tunnel, cert_ops, credentials_file
 
     def choose(self, method: str, *, api: TunnelApi | None, cert: Path | None) -> str:
         if method not in ("api", "cert", "auto"):
@@ -120,10 +119,7 @@ class TunnelRotator:
         raise TunnelError(MANUAL_STEPS)
 
     def _preflight(self) -> None:
-        if self._vault is not None:
-            if not self._vault.unlocked:
-                raise BridgeLockedError("unlock first (`csb on`), the new credential is stored in the vault")
-        elif self._path is None:
+        if self._path is None:
             raise ConfigError("tunnel.credentials_file not set")
         else:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,9 +127,6 @@ class TunnelRotator:
                 raise ConfigError(f"cannot write {self._path}")
 
     def _store_credential(self, data: bytes) -> None:
-        if self._vault is not None:
-            self._vault.put("tunnel_credential", data)
-            return
         assert self._path is not None
         tmp = self._path.with_name(self._path.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

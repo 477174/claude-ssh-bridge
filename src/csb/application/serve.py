@@ -1,4 +1,4 @@
-"""Serve lifecycle: drift refusal, start state, per-alias egress warnings, idle loop, tunnel, server."""
+"""Serve lifecycle: drift refusal, start state, idle loop, tunnel, server."""
 from __future__ import annotations
 
 import asyncio
@@ -7,11 +7,10 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from csb.config.schema import Config
-from csb.errors import BridgeLockedError, CsbError
+from csb.errors import CsbError
 
 from .bridge_state import BridgeStateService, SetBridgeState
 from .config_admin import CheckDrift
-from .execute_command import ExecuteCommand
 from .idle import IdleMonitor
 
 log = logging.getLogger("csb.serve")
@@ -20,22 +19,12 @@ OAUTH_GC_INTERVAL_S = 300
 
 class Serve:
     def __init__(self, *, cfg: Config, state: BridgeStateService, set_state: SetBridgeState, drift: CheckDrift,
-                 execute: ExecuteCommand, idle: IdleMonitor, start_tunnel: Callable[[], Awaitable[None]],
+                 idle: IdleMonitor, start_tunnel: Callable[[], Awaitable[None]],
                  stop_tunnel: Callable[[], Awaitable[None]], disable_ingress: Callable[[], Awaitable[None]],
                  oauth_gc: Callable[[], Awaitable[object]] | None = None) -> None:
-        self._cfg, self._state, self._set, self._drift, self._exec, self._idle = cfg, state, set_state, drift, execute, idle
+        self._cfg, self._state, self._set, self._drift, self._idle = cfg, state, set_state, drift, idle
         self._start_tunnel, self._stop_tunnel, self._off_ingress = start_tunnel, stop_tunnel, disable_ingress
         self._oauth_gc = oauth_gc
-
-    async def egress_warnings(self) -> list[str]:
-        """Global startup warning only; the refusal itself is per alias at call time."""
-        out = []
-        for name, a in self._cfg.aliases.items():
-            try:
-                await self._exec.check_egress(name, a)
-            except CsbError as e:
-                out.append(f"{name}: {e}")
-        return out
 
     async def _gc_loop(self) -> None:
         assert self._oauth_gc is not None
@@ -49,21 +38,16 @@ class Serve:
     async def run(self, run_server: Callable[[], Awaitable[None]], stop_server: Callable[[], None],
                   *, start_enabled: bool = False) -> None:
         await self._drift.run(raise_on_drift=True)  # refuse to serve on drift
-        for w in await self.egress_warnings():
-            log.warning("egress mismatch (alias refused at call time): %s", w)
-        locked = False
-        try:
-            await self._start_tunnel()
-        except BridgeLockedError:  # H14: boot is LOCKED; `csb on` unlocks and starts the tunnel
-            locked = True
-            log.warning("vault locked: tunnel not started until `csb on`")
+        await self._start_tunnel()
         v = self._state.view()
-        if start_enabled and not v.panic_locked and not v.key_revoked and not locked:
+        enabled = False
+        if start_enabled and not v.panic_locked:
             try:
                 await self._set.enable(actor="serve")
-            except BridgeLockedError:
-                log.warning("vault locked: bridge stays off until `csb on`")
-        elif not v.enabled:
+                enabled = True
+            except CsbError as e:  # executor OFF/unreachable: the owner must run `csb on`
+                log.warning("bridge stays off: %s", e)
+        if not enabled and not v.enabled:
             try:
                 await self._off_ingress()  # fail safe: a disabled bridge must not be routed
             except CsbError:

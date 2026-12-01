@@ -4,12 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Literal
 
 from csb.domain.approval import BUDGET_LOCKOUT_S, BUDGET_MAX, ApprovalBudget, new_approval
 from csb.errors import CsbError, RateLimitedError
-from csb.events import ApprovalRequested, InlineApprovalIgnored, RateLimitHit
+from csb.events import ApprovalRequested, RateLimitHit
 from csb.ports import ApprovalChannel, ApprovalDecision, ApprovalRequest, Clock, EventBus
 
 from .decide_approval import ApprovalBook, DecideApproval, Entry
@@ -21,25 +21,16 @@ GRACE_S = 1.0  # channel contract says it resolves at expires_at; this guards a 
 
 class RequestApproval:
     def __init__(self, *, ttl_s: int, channels: Sequence[ApprovalChannel], clock: Clock, bus: EventBus,
-                 book: ApprovalBook, decide: DecideApproval, grant_channels: Sequence[str] = ("cli",),
-                 allow_inline: Callable[[str], bool] = lambda alias: False,
+                 book: ApprovalBook, decide: DecideApproval,
                  max_failures: int = BUDGET_MAX, failure_lockout_s: int = BUDGET_LOCKOUT_S) -> None:
-        """H2: `channels` = where the request is shown; only `grant_channels` can resolve it, and "elicitation" only
-        when `allow_inline(alias)` (AliasCfg.allow_inline_approval) is true as well. Deny is accepted from any channel."""
+        """Amendment 13: `channels` = the CLI channel only (out-of-band `csb approve|deny`); only built when approval.mode != "none"."""
         self._ttl, self._channels, self._clock, self._bus = ttl_s, tuple(channels), clock, bus
         self._book, self._decide = book, decide
-        self._grant, self._inline = frozenset(grant_channels), allow_inline
         self._budget = ApprovalBudget(max_failures, failure_lockout_s)
-
-    def _may_grant(self, ch: ApprovalChannel, alias: str) -> bool:
-        if ch.name not in self._grant:
-            return False
-        return ch.name != "elicitation" or self._inline(alias)
 
     async def open(self, *, request_id: str, alias: str, argv: tuple[str, ...],
                    tool: Literal["ssh_read", "ssh_exec"], caller_email: str, reason: str | None) -> Entry:
-        """MUST be awaited inside the tool-call task: the resolver task is a child of it, so the elicitation
-        channel finds the MCP session via its ContextVar. Channels are tried in config order; `unavailable` falls through."""
+        """MUST be awaited inside the tool-call task. `unavailable` channels fall through (=> nobody can grant => fail closed)."""
         if self._book.pending_count() >= MAX_PENDING_APPROVALS:
             await self._bus.publish(RateLimitHit(at=self._clock.now(), request_id=request_id, caller_email=caller_email))
             raise RateLimitedError("too many pending approvals")
@@ -78,19 +69,12 @@ class RequestApproval:
         try:
             tasks = {asyncio.create_task(self._ask(ch, req)): ch for ch in self._channels}
             waiting = set(tasks)
-            while waiting and decision is None:  # first_wins among grant channels; informational ones can only deny
+            while waiting and decision is None:
                 done, waiting = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
                 for t in done:
-                    ch, d = tasks[t], (None if t.cancelled() else t.result())
-                    if d is None or d.verdict == "unavailable":
-                        continue
-                    if d.verdict == "denied" or (d.verdict in ("granted", "expired") and self._may_grant(ch, a.alias)):
-                        if decision is None:
-                            decision, used = d, ch
-                    elif d.verdict == "granted":
-                        await self._bus.publish(InlineApprovalIgnored(
-                            at=self._clock.now(), request_id=a.request_id, approval_id=a.approval_id,
-                            alias=a.alias, channel=ch.name))
+                    d = None if t.cancelled() else t.result()
+                    if d is not None and d.verdict != "unavailable" and decision is None:
+                        decision, used = d, tasks[t]
             for t in tasks:
                 t.cancel()
             for ch in self._channels:

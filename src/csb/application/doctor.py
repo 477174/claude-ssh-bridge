@@ -9,13 +9,17 @@ from functools import partial
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from csb.config.schema import AliasCfg, Config
-from csb.domain.egress import egress_allowed
-from csb.errors import CsbError
-from csb.ports import AuditSink, ProcessStatus, SshExecutor, TunnelController
+from csb.config.schema import Config
+from csb.errors import (
+    BridgeDisabledError,
+    CsbError,
+    ExecutorUnavailableError,
+    HostKeyMismatchError,
+    SshError,
+)
+from csb.ports import AuditSink, ExecutorControl, ProcessStatus, SshExecutor, TunnelController
 
 Status = Literal["PASS", "WARN", "FAIL"]
-GATE_OK = "csb-gate ok"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,17 +48,18 @@ class DoctorEnv:
     cfg: Config
     state: Mapping[str, Any]
     executor: SshExecutor
+    executor_control: ExecutorControl
     tunnel: TunnelController
     audit: AuditSink
     service_status: Callable[[], Awaitable[ProcessStatus]]
     which: Callable[[str], str | None]  # executable lookup (PATH)
     jwks_status: Callable[[], Awaitable[str]]  # "ok" or failure text
     jwt_selftest: Callable[[], Awaitable[str]]  # raises on failure
-    egress_ip: Callable[[str], Awaitable[str | None]]  # per alias
     http_status: Callable[[str], Awaitable[int]]
     perm_problems: Callable[[], list[str]]
     drift: Callable[[], list[str]]
-    hostkey_problems: Callable[[], list[str]]
+    secret_problems: Callable[[], list[str]]  # TOTP seed / oauth.db / tunnel credential: 0600, owned by the service user, in the state dir
+    executor_env_problems: Callable[[], list[str]]  # owner account exists + has ~/.ssh; ssh_auth_sock (if configured) is a socket
     path_exists: Callable[[str], bool]
     socket_present: Callable[[], bool]
     public_url: str
@@ -63,7 +68,6 @@ class DoctorEnv:
     oauth: OAuthProbe | None = None  # set for auth.provider=builtin
     extra: Sequence[Callable[[], Awaitable[Sequence[tuple[str, str, str]]]]] = ()  # DoctorCheck=(name, "ok"|"warn"|"fail", detail); WPs A/D/E/K (gate, tunnel, service, vault probes)
     now: Callable[[], datetime] | None = None  # security_events window anchor (clock.now)
-    pending_consents: Callable[[], int] | None = None
 
 
 async def _safe(name: str, fn: Callable[[], Awaitable[Check]]) -> Check:
@@ -79,17 +83,48 @@ def _lines(name: str, bad: Sequence[str], ok: str, level: Status = "FAIL") -> Ch
     return Check(name, level, "; ".join(bad)) if bad else Check(name, "PASS", ok)
 
 
-async def _egress(env: DoctorEnv, name: str, a: AliasCfg) -> Check:
-    if a.allow_any_source:
-        return Check(f"egress.{name}", "WARN", "allow_any_source: key has no from=")
-    if not a.egress_cidrs:
-        return Check(f"egress.{name}", "FAIL", "no egress_cidrs and allow_any_source false")
-    ip = await env.egress_ip(name)
-    if ip is None:
-        return Check(f"egress.{name}", "WARN", "cannot determine current egress IP")
-    if egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
-        return Check(f"egress.{name}", "PASS", f"{ip} within from=")
-    return Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}; run `csb target refresh-source {name}`")
+async def _executor_checks(env: DoctorEnv) -> list[Check]:
+    """Amendment 13: executor reachable / ON-OFF coherent with the bridge / allowlist == config aliases / owner environment."""
+    cfg, out = env.cfg, []
+    if not cfg.executor.owner:
+        out.append(Check("executor.owner", "FAIL", "executor.owner is empty; run `sudo csb setup`"))
+    else:
+        out.append(Check("executor.owner", "PASS", f"executor runs as {cfg.executor.owner}"))
+    out.append(_lines("executor.environment", env.executor_env_problems(), "owner ssh environment ok"))
+    try:
+        st = await env.executor_control.status()
+    except CsbError as e:
+        out.append(Check("executor.socket", "FAIL", f"{e.code}: {e}; check `systemctl status csb-executor.socket`"))
+        return out
+    out.append(Check("executor.socket", "PASS", f"{cfg.executor.socket_path} reachable"))
+    enabled = bool(env.state.get("enabled"))
+    if enabled and not st.on:
+        out.append(Check("executor.state", "FAIL", "bridge enabled but executor OFF: every command is refused; run `sudo csb on`"))
+    elif st.on and not enabled:
+        out.append(Check("executor.state", "WARN", "executor ON while the bridge is disabled; run `sudo csb off`"))
+    else:
+        out.append(Check("executor.state", "PASS", "ON" if st.on else "OFF"))
+    want, have = set(cfg.aliases), set(st.aliases)
+    if want - have:
+        out.append(Check("executor.aliases", "FAIL", f"not in the executor allowlist: {', '.join(sorted(want - have))}"))
+    elif have - want:
+        out.append(Check("executor.aliases", "WARN", f"executor allows aliases not in config: {', '.join(sorted(have - want))}"))
+    else:
+        out.append(Check("executor.aliases", "PASS", f"{len(want)} alias(es)"))
+    return out
+
+
+def _ssh_hint(name: str, e: CsbError, cfg: Config) -> str:
+    if isinstance(e, HostKeyMismatchError):
+        return f"host key unknown or changed: run `ssh {name}` once as {cfg.executor.owner or 'the owner'} and verify the fingerprint"
+    if isinstance(e, BridgeDisabledError):
+        return "executor is OFF: probe skipped (`sudo csb on` first)"
+    if isinstance(e, ExecutorUnavailableError):
+        return f"{e.code}: {e}"
+    if isinstance(e, SshError) and not cfg.executor.ssh_auth_sock:
+        return (f"{e.code}: {str(e)[:160]}; if the owner key needs a passphrase set executor.ssh_auth_sock "
+                f"(the owner's agent) or test with `ssh {name}` as {cfg.executor.owner or 'the owner'}")
+    return f"{e.code}: {str(e)[:200]}"
 
 
 _PLACEHOLDER = re.compile(r"todo|placeholder|changeme|<|>|xxx", re.IGNORECASE)
@@ -138,24 +173,23 @@ async def _builtin_checks(env: DoctorEnv) -> list[Check]:
 
 
 _EXTRA_STATUS: dict[str, Status] = {"ok": "PASS", "warn": "WARN", "fail": "FAIL"}
-SECURITY_WARN = ("LoginLockedOut", "InlineApprovalIgnored", "OAuthClientRegistered", "UnlockFailed")
+SECURITY_WARN = ("LoginLockedOut", "OAuthClientRegistered")
 
 
 async def _security_events(env: DoctorEnv) -> Check:
-    """H6: WARN on lockout/ignored-inline/unknown client/failed unlock/pending consent in window; FAIL on token reuse or audit chain break."""
+    """H6: WARN on lockout/unknown client in window; FAIL on token reuse or audit chain break."""
     rep = await env.audit.verify()
     since = (env.now() if env.now else datetime.now().astimezone()) - timedelta(hours=env.cfg.audit.security_window_h)
     recs = env.audit.recent(("TokenReuseDetected", *SECURITY_WARN), since)
     n: dict[str, int] = {}
     for r in recs:
         n[r.event_type] = n.get(r.event_type, 0) + 1
-    pc = env.pending_consents() if env.pending_consents else 0
-    txt = ", ".join(f"{k}={v}" for k, v in sorted(n.items())) + (f", pending_consents={pc}" if pc else "")
+    txt = ", ".join(f"{k}={v}" for k, v in sorted(n.items()))
     if not rep.ok:
         return Check("security_events", "FAIL", f"audit chain broken at seq {rep.first_bad_seq}" + (f"; {txt}" if txt else ""))
     if n.get("TokenReuseDetected"):
         return Check("security_events", "FAIL", txt)
-    if n or pc:
+    if n:
         return Check("security_events", "WARN", txt)
     return Check("security_events", "PASS", f"none in last {env.cfg.audit.security_window_h}h")
 
@@ -179,7 +213,7 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
 
     add(_lines("config.perms", env.perm_problems(), "permissions ok"))
     add(_lines("config.drift", env.drift(), "generated artefacts match config", "WARN"))
-    add(_lines("config.host_keys", env.hostkey_problems(), "pinned host keys match fingerprints"))
+    add(_lines("config.secrets", env.secret_problems(), "state-dir secrets 0600 and service-user owned"))
     add(Check("server.bind", "PASS" if cfg.server.bind_host == "127.0.0.1" else "FAIL", f"bind {cfg.server.bind_host}"))
     if env.running_as_root or cfg.server.service_user == "root":
         add(Check("service.user", "FAIL", "csb must not run as root"))
@@ -204,9 +238,7 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
             return Check("tunnel.credentials", "WARN", "tunnel.credentials_file not set")
         if env.path_exists(p):
             return Check("tunnel.credentials", "PASS", p)
-        if env.path_exists(f"{cfg.vault.dir}/tunnel_credential.enc"):  # `secrets encrypt` / first `csb on` moved it into the vault and shredded the file
-            return Check("tunnel.credentials", "PASS", "in the vault")
-        return Check("tunnel.credentials", "FAIL", p)
+        return Check("tunnel.credentials", "FAIL", f"{p} missing (state-relative); run `sudo csb setup`")
 
     async def ingress() -> Check:
         s = await env.tunnel.status()
@@ -221,6 +253,9 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
         add(await _safe("tunnel.cloudflared", cloudflared))
         add(await _safe("tunnel.credentials", creds))
     add(await _safe("tunnel.ingress", ingress))
+
+    for c in await _executor_checks(env):
+        add(c)
 
     async def jwks() -> Check:
         r = await env.jwks_status()
@@ -257,14 +292,17 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
     add(Check("control.socket", "PASS" if env.socket_present() else "WARN",
               "present" if env.socket_present() else "absent (server not running?)"))
 
-    for name, a in sorted(cfg.aliases.items()):
+    for name in sorted(cfg.aliases):
         async def probe(name: str = name) -> Check:
-            r = await env.executor.probe(name)
-            ok = r.exit_status == 0 and GATE_OK in r.stdout
-            return Check(f"ssh.{name}", "PASS" if ok else "FAIL",
-                         r.stdout.strip() if ok else f"probe failed: {(r.stderr or r.stdout).strip()[:200]}")
+            try:
+                r = await env.executor.probe(name)
+            except BridgeDisabledError as e:
+                return Check(f"ssh.{name}", "WARN", _ssh_hint(name, e, cfg))
+            except CsbError as e:
+                return Check(f"ssh.{name}", "FAIL", _ssh_hint(name, e, cfg))
+            return Check(f"ssh.{name}", "PASS" if r.exit_status == 0 else "FAIL",
+                         "ssh true ok" if r.exit_status == 0 else f"probe exit {r.exit_status}: {(r.stderr or r.stdout).strip()[:200]}")
         add(await _safe(f"ssh.{name}", probe))
-        add(await _safe(f"egress.{name}", partial(_egress, env, name, a)))
 
     if env.prod and cfg.tunnel.provider != "none":
         async def public() -> Check:
