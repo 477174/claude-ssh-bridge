@@ -44,6 +44,7 @@ from csb.adapters.control_socket import (
     unlock_ops,
     unlock_request,
 )
+from csb.adapters.daemon_control import run_sync
 from csb.adapters.egress_ip import EgressIp
 from csb.adapters.event_bus import InProcessEventBus
 from csb.adapters.mcp_server import McpServer, build_app
@@ -980,12 +981,28 @@ def oauth_doctor_probe(app: App) -> OAuthProbe | None:
             out.append(f"{what} owner uid {st.st_uid} is not the service user")
         return out
 
+    def totp_state() -> tuple[bool, bool]:
+        """(enrolled, confirmed). The doctor CLI's own vault is locked (the passphrase lives with the daemon): ask the unlocked daemon."""
+        assert app.totp is not None
+        try:
+            return app.totp.enrolled(), app.totp.confirmed()
+        except BridgeLockedError:
+            reply = run_sync(control_request(control_socket_path(app.store.state_dir()), "status", timeout_s=5))  # OSError => stays "locked"
+            au = dict((reply.get("data") or {}).get("auth") or {}) if reply.get("ok") else {}
+            if "totp_confirmed" not in au:
+                raise
+            return bool(au.get("totp_enrolled")), bool(au["totp_confirmed"])
+
     def totp_problems() -> list[str]:
         p = _under(b.totp_secret_file, app.store.state_dir())
-        if app.totp is None or not app.totp.enrolled():
+        if app.totp is None:
             return [f"TOTP not enrolled (run `csb auth totp enroll`): {p}"]
-        out = mode_owner(p, "totp secret")
-        if not app.totp.confirmed():
+        enrolled, confirmed = totp_state()
+        if not enrolled:
+            return [f"TOTP not enrolled (run `csb auth totp enroll`): {p}"]
+        in_vault = app.vault is not None and app.vault.exists()
+        out = [] if in_vault else mode_owner(p, "totp secret")  # in the vault there is no file to check
+        if not confirmed:
             out.append("TOTP enrolled but not confirmed (run `csb auth totp enroll` to confirm)")
         return out
 

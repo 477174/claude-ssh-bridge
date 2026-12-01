@@ -49,7 +49,7 @@ def prepare_owner() -> None:
     tmp.write_text(pub)
     tmp.chmod(0o644)
     tmp.replace(SHARED / "admin_key.pub")
-    (ssh / "config").write_text("Host web\n  HostName sshd-admin\n  User deploy\n  IdentityFile ~/.ssh/id_ed25519\n")
+    (ssh / "config").write_text("Host web\n  HostName sshd-admin\n  User root\n  IdentityFile ~/.ssh/id_ed25519\n")
     hk = " ".join((SHARED / "host_key.admin.pub").read_text().split()[:2])
     (ssh / "known_hosts").write_text(f"sshd-admin {hk}\n")
     cf = pathlib.Path("/root/.cloudflared")
@@ -159,14 +159,17 @@ def main() -> int:
         for f in pathlib.Path("/home/csb/.cache/fake-systemd").glob("*.log"):
             print(f"--- {f}\n{f.read_text()[-3000:]}", flush=True)
         return 1
-    p = sh("csb", "setup", "--check", "--service-user", "csb", check=False)
-    good &= report("second_run_check", p.returncode == 0, (p.stdout + p.stderr)[-400:])
     try:
         asyncio.run(asyncio.wait_for(exec_via_bridge(), 300))
         good &= report("exec_via_bridge", True)
     except BaseException as e:  # noqa: BLE001
         traceback.print_exc(file=sys.stdout)
         good &= report("exec_via_bridge", False, f"{type(e).__name__}: {e}")
+    # a client is authorized now: --check is green and a second full run changes nothing (and asks nothing)
+    p = sh("csb", "setup", "--check", "--service-user", "csb", check=False)
+    good &= report("second_run_check", p.returncode == 0, (p.stdout + p.stderr)[-600:])
+    rc2, out2 = pty_run(WIZARD, {})
+    good &= report("second_run_noop", rc2 == 0 and "(changed)" not in out2 and "passphrase" not in out2, f"rc={rc2} {out2[-600:]}")
     print(f"DONE ok={good}", flush=True)
     return 0 if good else 1
 
