@@ -11,7 +11,6 @@ from tests.integration.test_oauth_support import (
     form_value,
     oauth_stack,
     pkce,
-    wait_url,
 )
 
 pytestmark = pytest.mark.integration
@@ -88,37 +87,23 @@ async def test_cimd_client_flow():
         assert st.fetcher.calls == [CIMD]
 
 
-async def test_login_page_content_and_wait_flow():
+async def test_login_page_content_and_totp_goes_straight_to_redirect():
+    from urllib.parse import parse_qs, urlparse
     async with oauth_stack() as st:
         cid = (await st.register(name="My Client")).json()["client_id"]
         _, challenge = pkce()
         txn, csrf, html = await st.open_login(cid, challenge)
-        assert "csb.example.com" in html and "My Client" in html and "csb consent " in html
+        assert "csb.example.com" in html and "My Client" in html and "consent" not in html.lower()
         assert form_value(html, "txn") == txn
         r = await st.login(txn, csrf, st.code())
-        assert r.status_code == 200 and 'http-equiv="refresh"' in r.text
-        assert csrf not in wait_url(r.text) and txn not in wait_url(r.text) and "csrf" not in wait_url(r.text)
-        # not approved yet => still waiting
-        w = await st.http.get(wait_url(r.text))
-        assert w.status_code == 200
+        assert r.status_code == 302  # no wait page
+        q = parse_qs(urlparse(r.headers["location"]).query)
+        assert "code" in q and q["state"] == ["st1"]
+        assert (await st.http.get(f"{BASE}/login/wait")).status_code in (401, 404)  # route gone
 
 
-async def test_consent_denied_ends_with_access_denied_redirect():
-    import re
-    from urllib.parse import parse_qs, urlparse
-
-    from csb.events import ConsentDenied
+async def test_no_consent_state_or_events_in_flow():
     async with oauth_stack() as st:
-        cid = (await st.register()).json()["client_id"]
-        _, challenge = pkce()
-        txn, csrf, _ = await st.open_login(cid, challenge)
-        r = await st.login(txn, csrf, st.code())
-        assert r.status_code == 200
-        code = re.search(r"csb consent ([A-Z0-9]{4}-[A-Z0-9]{4})", r.text).group(1)
-        await st.svc.deny_consent(code, actor="test")
-        w = await st.http.get(wait_url(r.text))
-        assert w.status_code == 302
-        q = parse_qs(urlparse(w.headers["location"]).query)
-        assert q["error"] == ["access_denied"] and q["state"] == ["st1"] and "code" not in q
-        assert (await st.http.get(f"{BASE}/login", params={"txn": txn})).status_code == 403
-        assert any(isinstance(e, ConsentDenied) for e in st.bus.published)
+        await st.issue()
+        assert not any(type(e).__name__.startswith("Consent") for e in st.bus.published)
+        assert [e.__class__ for e in st.bus.published if isinstance(e, AuthorizationGranted)] == [AuthorizationGranted]

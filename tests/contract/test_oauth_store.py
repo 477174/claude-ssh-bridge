@@ -192,3 +192,34 @@ async def test_rotate_rolls_back_on_bad_successor(tmp_path):
         await s.rotate_refresh(h("r-g1"), tok("a2", gid="other"), tok("r2", "refresh", "other"), T0, 0)
     assert (await rotate(s, "r-g1", "3")).outcome == "ok"  # presented token was NOT consumed by the failed attempt
 
+
+
+# ---------------- schema v2 migration (consent removed) ----------------
+async def test_migrate_v1_to_v2_drops_consent_keeps_grants_and_clients(tmp_path):
+    import json
+
+    from csb.adapters.oauth_store_sqlite import _migrate_1
+
+    path = _db(tmp_path)
+    path.parent.mkdir(parents=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    os.close(fd)
+    c = sqlite3.connect(path)
+    _migrate_1(c)
+    c.execute("PRAGMA user_version=1")
+    old_client = {"client_id": "c1", "client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "kind": "dcr",
+                  "registered_at": "2026-01-01T00:00:00.000000Z", "last_used_at": None, "consented": True}
+    c.execute("INSERT INTO clients VALUES('c1','dcr','2026-01-01T00:00:00.000000Z',NULL,?)", (json.dumps(old_client),))
+    c.execute("INSERT INTO txns VALUES('t1','2999-01-01T00:00:00.000000Z','pending','{}')")
+    c.commit()
+    c.close()
+    s = SqliteOAuthStore(path)
+    got = await s.get_client("c1")
+    assert got is not None and got.client_name == "Claude" and not hasattr(got, "consented")
+    assert await s.get_txn("t1", T0) is None  # pending (consent-era) txns are discarded
+    c = sqlite3.connect(path)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+    assert "consent" not in [r[1] for r in c.execute("PRAGMA table_info(txns)")]
+    c.close()
+    await seed_session(s, "g9", "c1")
+    assert (await s.revoke_all("idle", T0)) == 1  # revoke-all with the new reasons works on a migrated db

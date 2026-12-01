@@ -8,7 +8,6 @@ import re
 import secrets
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from html import unescape
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -43,10 +42,6 @@ MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": 
 def pkce() -> tuple[str, str]:
     v = secrets.token_urlsafe(48)
     return v, base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).decode().rstrip("=")
-
-
-def wait_url(page_html: str) -> str:
-    return unescape(re.search(r'href="(/login/wait\?[^"]+)"', page_html).group(1))  # type: ignore[union-attr]
 
 
 @dataclass
@@ -98,14 +93,9 @@ class Stack:
         return await self.http.post(f"{BASE}/login", data={"txn": txn, "csrf": csrf, "code": code})
 
     async def full_login(self, client_id: str, challenge: str, **kw: Any) -> str:
-        """authorize -> TOTP -> (CLI consent) -> returns the authorization code."""
+        """authorize -> TOTP -> returns the authorization code (TOTP alone authorizes)."""
         txn, csrf, _html = await self.open_login(client_id, challenge, **kw)
         r = await self.login(txn, csrf, self.code())
-        if r.status_code == 200:  # consent pending
-            m = re.search(r"csb consent ([A-Z0-9]{4}-[A-Z0-9]{4})", r.text)
-            assert m, r.text
-            await self.svc.approve_consent(m.group(1), actor="test")
-            r = await self.http.get(wait_url(r.text))
         assert r.status_code == 302, r.text
         q = parse_qs(urlparse(r.headers["location"]).query)
         assert q["state"] == [kw.get("state", "st1")] and q["iss"] == [BASE]
@@ -139,7 +129,6 @@ def form_value(html: str, name: str) -> str:
 
 
 def builtin_config(**over: Any) -> Config:
-    over.setdefault("require_cli_consent_for_new_client", True)
     return sample_config(auth=AuthCfg(provider="builtin", builtin=BuiltinAuthCfg(**over)))
 
 
