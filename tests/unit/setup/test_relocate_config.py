@@ -28,7 +28,7 @@ def _rig(tmp_path, *, home_mode):
 @_root
 def test_relocates_untrusted_config_with_backup_and_pointer(tmp_path):
     old, new, ptr = _rig(tmp_path, home_mode=0o777)  # a dir the service user can write
-    assert SystemLegacyFiles(pointer=ptr, service_home=lambda: None).relocate_config(new) == old
+    assert SystemLegacyFiles(pointer=None, service_home=lambda: None, pointer_file=ptr).relocate_config(new) == old
     assert Config.model_validate(tomllib.loads(new.read_text())).aliases.keys() == {"web"}
     assert oct(new.stat().st_mode & 0o777) == "0o640" and new.stat().st_uid == 0
     assert (new.parent / "config.toml.relocated.bak").read_text() == CFG and not old.exists()
@@ -38,7 +38,7 @@ def test_relocates_untrusted_config_with_backup_and_pointer(tmp_path):
 @_root
 def test_trusted_config_left_alone_and_rerun_idempotent(tmp_path):
     old, new, ptr = _rig(tmp_path, home_mode=0o755)
-    f = SystemLegacyFiles(pointer=ptr, service_home=lambda: None)
+    f = SystemLegacyFiles(pointer=None, service_home=lambda: None, pointer_file=ptr)
     assert f.relocate_config(new) is None and old.exists() and not new.exists()
     old.parent.chmod(0o777)
     assert f.relocate_config(new) == old and f.relocate_config(new) is None
@@ -56,3 +56,11 @@ async def test_legacy_step_pending_when_only_relocation_needed():
     m.needs_relocation = lambda ctx: True
     st = Legacy(Deps(FakeSetupPrompter(), probe, prov, daemon, host, migrate=m))
     assert (await st.detect(SetupContext(SetupOptions(), Path("/etc/csb/config.toml"), {}))).status == "pending"
+
+
+@_root
+def test_v1_config_is_left_to_the_conversion(tmp_path):
+    old, new, ptr = _rig(tmp_path, home_mode=0o777)
+    old.write_text("schema_version = 1\n[vault]\n")
+    f = SystemLegacyFiles(pointer=None, service_home=lambda: None, pointer_file=ptr)
+    assert not f.needs_relocation(new) and f.relocate_config(new) is None and old.exists()
