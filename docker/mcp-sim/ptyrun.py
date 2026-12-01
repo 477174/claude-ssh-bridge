@@ -2,6 +2,7 @@
 Test-only helper. The passphrase is never printed: output is scrubbed of every answer before it is returned/printed.
 CLI: ptyrun.py [--file F | --wrong] [--timeout S] -- cmd...   (answers read from file F, one per prompt, last repeats)."""
 import os
+import pathlib
 import pty
 import re
 import select
@@ -49,7 +50,7 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     f = a[a.index("--file") + 1] if "--file" in a else None
     sep = a.index("--")
-    ans = [open(f).read().strip()] if f else []
+    ans = [pathlib.Path(f).read_text().strip()] if f else []
     code, txt = run_pty(a[sep + 1:], ans, float(a[a.index("--timeout") + 1]) if "--timeout" in a else 120.0)
     sys.stdout.write(txt)
     sys.exit(code)

@@ -37,6 +37,10 @@ uv run pytest -m integration tests -q
 uv run pytest -m e2e tests/e2e -q
 #   profiles: CSB_E2E_PROFILE=oidc|builtin (unset = both, sequentially; CI matrix runs one each)
 #   builtin = built-in OAuth AS: mcp-sim does the real dance (DCR, /authorize, TOTP from a per-run test secret, `csb consent`, PKCE token, refresh rotation/reuse, lockout, revoke, panic)
+#   H1/H2/H14 (hardening): 3 sshd targets (web-1/web-strict/web-inline; gate v2 `mode=enforce`, per-alias ticket key via /shared), vault provisioned at first start
+#   (`csb secrets encrypt` + `csb on`, passphrase fed on a pty by docker/mcp-sim/ptyrun.py; test passphrase generated per run in /shared/passphrase).
+#   "Reboot" = mcp-sim writes /data/ctl/reboot; the bridge entrypoint kills the service user's processes (serve, ssh-agent), wipes /data/run/csb and restarts serve LOCKED.
+#   A real `docker compose restart csb` also stays locked (marker /data/.provisioned: only the first start unlocks) but would detach mcp-sim's shared netns.
 #   or by hand (same stack, exit code = mcp-sim; add CSB_E2E_PROFILE=builtin for the OAuth profile):
 docker compose -f docker/compose.e2e.yml up --build --abort-on-container-exit --exit-code-from mcp-sim
 docker compose -f docker/compose.e2e.yml logs --no-color | tail -n 400      # after a failure

@@ -28,10 +28,15 @@ def profile_names(profile: str) -> list[str]:
 
 REQUIRED = {"read_allowed", "exec_approved_via_elicitation", "exec_denied", "approval_timeout",
             "replayed_approval_rejected", "alias_outside_allowlist", "forged_or_expired_jwt", "kill_switch_off",
-            "panic", "idle_auto_off", "egress_mismatch_refused"}
+            "panic", "idle_auto_off", "egress_mismatch_refused",
+            "h1_valid_ticket_runs", "h1_replay_refused", "h1_expired_refused", "h1_forged_refused", "h1_tampered_argv",
+            "h1_key_only_attack_refused", "h1_v1_refused", "h2_inline_approval_not_granting", "h2_inline_deny_works",
+            "h2_cli_approve_runs", "h2_inline_both_flags_grants", "h14_off_kills_agent", "h14_wrong_passphrase_lockout",
+            "h14_reboot_locked_until_on"}
 REQUIRED_BUILTIN = {"builtin_oauth_dance", "builtin_refresh_reuse", "builtin_lockout", "builtin_revoke",
                     "builtin_panic_revokes", "builtin_dcr_open_redirect", "builtin_pkce_plain_rejected",
-                    "builtin_code_reuse", "builtin_totp_replay"}
+                    "builtin_code_reuse", "builtin_totp_replay", "builtin_h9_pending_cap_429",
+                    "builtin_h8_login_refused_unconfirmed"}
 
 
 def test_scenario_list_covers_required():

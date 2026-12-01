@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import pathlib
 import re
 import secrets
 import struct
@@ -18,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 import httpx
+import ptyrun
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamablehttp_client
 
@@ -30,9 +32,15 @@ PROFILE = os.environ.get("CSB_E2E_PROFILE", "oidc")  # oidc | builtin
 SCENARIO_NAMES = [
     "read_allowed", "read_needs_approval_by_default", "exec_approved_via_elicitation", "exec_denied",
     "approval_timeout", "replayed_approval_rejected", "alias_outside_allowlist", "forged_or_expired_jwt",
-    "egress_mismatch_refused", "kill_switch_off", "idle_auto_off", "panic",  # panic last: destroys the key
+    "egress_mismatch_refused",
+    "h1_valid_ticket_runs", "h1_replay_refused", "h1_expired_refused", "h1_forged_refused", "h1_tampered_argv",
+    "h1_key_only_attack_refused", "h1_v1_refused",
+    "h2_inline_approval_not_granting", "h2_inline_deny_works", "h2_cli_approve_runs", "h2_inline_both_flags_grants",
+    "h14_off_kills_agent", "h14_wrong_passphrase_lockout", "h14_reboot_locked_until_on",
+    "kill_switch_off", "idle_auto_off", "panic",  # panic last: destroys the key
     "builtin_oauth_dance", "builtin_dcr_open_redirect", "builtin_pkce_plain_rejected", "builtin_code_reuse",
     "builtin_totp_replay", "builtin_refresh_reuse", "builtin_lockout", "builtin_revoke",
+    "builtin_h9_pending_cap_429", "builtin_h8_login_refused_unconfirmed",
     "builtin_panic_revokes",  # builtin: last, destroys the key (replaces `panic`)
 ]
 OIDC_ONLY = ["forged_or_expired_jwt", "idle_auto_off", "panic"]  # need the fake IdP / are JWT-specific
@@ -50,12 +58,133 @@ def token(**q) -> str:
     if PROFILE == "builtin":
         return BUILTIN_TOK
     qs = "&".join(f"{k}={v}" for k, v in q.items())
-    return urllib.request.urlopen(f"{IDP}/token?{qs}", timeout=10).read().decode()
+    return urllib.request.urlpathlib.Path(f"{IDP}/token?{qs}", timeout=10).read_text().decode()
 
 
 def csb(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["setpriv", "--reuid=csb", "--regid=csb", "--init-groups", "csb", "--config", CFG, *args], capture_output=True, text=True, timeout=60, check=False)
+
+
+PASS = pathlib.Path("/shared/passphrase").read_text().strip()  # test-only vault passphrase (root-only file); never printed (ptyrun scrubs output)
+AGENT = "/data/run/csb/agent.sock"   # vault.runtime_dir in config; exists only while ON
+CTL = "/data/ctl"
+GATE_HOST = "sshd-target"
+
+
+def as_csb(*cmd: str) -> list[str]:
+    return ["setpriv", "--reuid=csb", "--regid=csb", "--init-groups", *cmd]
+
+
+def csb_pty(*args: str, answers: list[str] | None = None, timeout: float = 120) -> tuple[int, str]:
+    """`csb <args>` on a pty (the CLI reads the passphrase from /dev/tty only)."""
+    return ptyrun.run_pty(as_csb("csb", "--config", CFG, *args), [PASS] if answers is None else answers, timeout)
+
+
+def csb_on(*extra: str) -> tuple[int, str]:
+    return csb_pty("on", *extra)
+
+
+async def unlock() -> None:
+    rc, out = csb_on()
+    assert rc == 0, f"csb on failed rc={rc}: {out[-300:]}"
+    await wait_ok()
+
+
+def agent_up() -> bool:
+    return os.path.exists(AGENT)
+
+
+def agent_count() -> int:
+    """ssh-agent processes of the service user, counted inside the bridge container (control request, no shared pid namespace)."""
+    if os.path.exists(f"{CTL}/agents.out"):
+        os.remove(f"{CTL}/agents.out")
+    pathlib.Path(f"{CTL}/agents").touch()
+    for _ in range(30):
+        if os.path.exists(f"{CTL}/agents.out"):
+            return int(pathlib.Path(f"{CTL}/agents.out").read_text().strip() or 0)
+        time.sleep(1)
+    raise AssertionError("bridge container did not answer the agents probe")
+
+
+def agent_lists_key() -> bool:
+    p = subprocess.run(as_csb("ssh-add", "-l"), capture_output=True, text=True, timeout=20, check=False, env={**os.environ, "SSH_AUTH_SOCK": AGENT})
+    return p.returncode == 0 and "SHA256:" in p.stdout
+
+
+def plaintext_key_on_disk() -> list[str]:
+    hits = []
+    for root, _, files in os.walk("/data/state"):
+        for f in files:
+            try:
+                if b"PRIVATE KEY" in pathlib.Path(root, f).read_bytes()[:65536]:
+                    hits.append(os.path.join(root, f))
+            except OSError:
+                pass
+    return hits
+
+
+# ---- gate v2 wire (docs/CONTRACT-AMENDMENT-7.md §1); the sim holds the test copy of the ticket key (/shared) and the bridge key via the agent
+def _hostkey_fp(alias: str) -> str:
+    t, b = pathlib.Path(f"/shared/host_key.{alias}.pub").read_text().split()[:2]
+    return hashlib.sha256(f"{t} {b}".encode()).hexdigest()
+
+
+def mint(alias: str, argv: list[str], *, iat: int | None = None, ttl: int = 30, key_hex: str | None = None) -> tuple[str, str]:
+    """(ticket, argvhex) exactly as the bridge would mint it."""
+    iat = int(time.time()) if iat is None else iat
+    exp = iat + ttl
+    key = key_hex or pathlib.Path(f"/shared/ticket.{alias}.key").read_text().strip()
+    argvhex = " ".join(a.encode().hex() for a in argv)
+    nonce, reqhash = secrets.token_hex(16), hashlib.sha256(secrets.token_bytes(16)).hexdigest()
+    msg = "\n".join(["csb-ticket", "v2", alias, _hostkey_fp(alias), argvhex, reqhash, nonce, str(iat), str(exp)])
+    mac = hmac.new(bytes.fromhex(key), msg.encode(), hashlib.sha256).hexdigest()
+    return f"{iat}-{exp}-{nonce}-{reqhash}-{mac}", argvhex
+
+
+def gate_ssh(remote_cmd: str | None, host: str = GATE_HOST, alias: str = "web-1") -> subprocess.CompletedProcess:
+    """ssh as the attacker who has the bridge key (through the unlocked agent). Exit 126 = gate refusal; 255 (conn failure) fails the asserts."""
+    assert agent_up(), "bridge must be ON (agent socket)"
+    kh = "/tmp/kh_e2e"
+    with open(kh, "w") as f:
+        f.write(f"{host} " + " ".join(pathlib.Path(f"/shared/host_key.{alias}.pub").read_text().split()[:2]) + "\n")
+    os.chmod(kh, 0o644)
+    cmd = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", f"UserKnownHostsFile={kh}", "-o", "StrictHostKeyChecking=yes",
+           "-o", "ConnectTimeout=10", f"deploy@{host}"]
+    return subprocess.run(as_csb(*cmd, *([remote_cmd] if remote_cmd is not None else [])), capture_output=True, text=True, timeout=40,
+                          check=False, env={**os.environ, "SSH_AUTH_SOCK": AGENT})
+
+
+def wire(ticket: str, argvhex: str) -> str:
+    return f"csb-gate v2 {ticket} {argvhex}"
+
+
+async def reboot_sim() -> None:
+    """Simulated host reboot of the bridge: all service-user processes killed (serve, ssh-agent), runtime dir wiped, serve restarted, NO unlock."""
+    pathlib.Path(f"{CTL}/reboot").touch()
+    for _ in range(30):
+        if not os.path.exists(f"{CTL}/reboot"):
+            return
+        await asyncio.sleep(1)
+    raise AssertionError("bridge container did not acknowledge the reboot request")
+
+
+async def with_cli_approval(c: "Client", tool: str, **args) -> "Result":
+    """Start the call, read the approval id from the (informational) elicitation text, grant it ONLY via `csb approve <id>` on the host."""
+    task = asyncio.create_task(c.call(tool, **args))
+    aid = None
+    for _ in range(30):
+        for m in c.decider.prompts:
+            mm = re.search(r"csb approve (\S+)", m)
+            if mm:
+                aid = mm.group(1)
+        if aid or task.done():
+            break
+        await asyncio.sleep(0.3)
+    assert aid, f"no approval id with `csb approve <id>` hint in the elicitation text: {c.decider.prompts}"
+    p = csb("approve", aid)
+    assert p.returncode == 0, p.stderr
+    return await asyncio.wait_for(task, 60)
 
 
 class Decider:
@@ -139,15 +268,15 @@ async def read_allowed():
 
 
 async def read_needs_approval_by_default():
-    async with Client(Decider("approve")) as c:
-        r = await c.call("ssh_read", alias="web-strict", argv=["echo", "strict"])
+    async with Client(Decider("approve")) as c:  # inline "approve" is informational only (H2): the CLI grants
+        r = await with_cli_approval(c, "ssh_read", alias="web-strict", argv=["echo", "strict"])
         assert not r.is_error and "strict" in r.text, r.text
         assert len(c.decider.prompts) == 1 and "web-strict" in c.decider.prompts[0]
 
 
 async def exec_approved_via_elicitation():
-    async with Client(Decider("approve")) as c:
-        r = await c.call("ssh_exec", alias="web-1", argv=["echo", "approved-run"], reason="e2e")
+    async with Client(Decider("approve")) as c:  # elicitation shows the request; only `csb approve` grants (H2)
+        r = await with_cli_approval(c, "ssh_exec", alias="web-1", argv=["echo", "approved-run"], reason="e2e")
         assert not r.is_error and "approved-run" in r.text, r.text
         p = c.decider.prompts
         assert len(p) == 1 and "web-1" in p[0] and "approved-run" in p[0], p
@@ -168,7 +297,7 @@ async def approval_timeout():
 
 async def replayed_approval_rejected():
     async with Client(Decider("approve")) as c:
-        r = await c.call("ssh_exec", alias="web-1", argv=["echo", "once"])
+        r = await with_cli_approval(c, "ssh_exec", alias="web-1", argv=["echo", "once"])
         assert not r.is_error, r.text
         aid = r.data.get("approval_id")
         assert aid, f"ssh_exec result must carry approval_id: {r.text}"
@@ -220,9 +349,8 @@ async def kill_switch_off():
     assert p.returncode == 0, p.stderr
     st, detail = await try_read()
     assert st == "refused", f"{st}: {detail}"
-    p = csb("on")
-    assert p.returncode == 0, p.stderr
-    await wait_ok()
+    assert not agent_up(), "off must lock: agent socket still present"
+    await unlock()
 
 
 async def idle_auto_off():
@@ -230,9 +358,8 @@ async def idle_auto_off():
     await asyncio.sleep(100)  # bridge.idle_auto_off_minutes = 1 (+ checker granularity)
     st, detail = await try_read()
     assert st == "refused", f"still enabled after idle: {st}: {detail}"
-    p = csb("on")
-    assert p.returncode == 0, p.stderr
-    await wait_ok()
+    assert not agent_up() and agent_count() == 0, "idle auto-off must lock (agent killed, socket removed)"
+    await unlock()
 
 
 async def panic():
@@ -242,12 +369,142 @@ async def panic():
     await asyncio.sleep(5)  # entrypoint loop restarts `csb serve`: it must stay locked
     st, detail = await try_read()
     assert st == "refused", f"{st}: {detail}"
-    p = csb("on")  # without --clear-panic must fail
-    assert p.returncode != 0, "csb on must refuse while panic-locked"
+    rc, _ = csb_on()  # without --clear-panic must fail
+    assert rc != 0, "csb on must refuse while panic-locked"
     st, _ = await try_read()
     assert st == "refused"
     key = "/data/state/csb/ssh/id_ed25519"
     assert not os.access(key, os.R_OK) or not os.path.exists(key) or oct(os.stat(key).st_mode & 0o777) == "0o0", "key not revoked"
+
+
+# ------------------------------------------------------------------ H1 gate v2 / H2 approval / H14 vault
+async def h1_valid_ticket_runs():
+    t, ah = mint("web-1", ["/bin/echo", "gate-ok"])
+    p = gate_ssh(wire(t, ah))
+    assert p.returncode == 0 and "gate-ok" in p.stdout, (p.returncode, p.stderr[-200:])
+
+
+async def h1_replay_refused():
+    t, ah = mint("web-1", ["/bin/echo", "once-only"])
+    assert gate_ssh(wire(t, ah)).returncode == 0
+    p = gate_ssh(wire(t, ah))
+    assert p.returncode == 126 and "once-only" not in p.stdout, (p.returncode, p.stderr[-200:])
+
+
+async def h1_expired_refused():
+    t, ah = mint("web-1", ["/bin/echo", "too-late"], iat=int(time.time()) - 200, ttl=30)
+    p = gate_ssh(wire(t, ah))
+    assert p.returncode == 126 and "too-late" not in p.stdout, (p.returncode, p.stderr[-200:])
+
+
+async def h1_forged_refused():
+    t, ah = mint("web-1", ["/bin/echo", "forged"])
+    bad = t[:-1] + ("0" if t[-1] != "0" else "1")  # flipped MAC nibble
+    other_key, oh = mint("web-1", ["/bin/echo", "forged"], key_hex=secrets.token_hex(32))  # MAC under a key the attacker invented
+    for tk, h in ((bad, ah), (other_key, oh)):
+        p = gate_ssh(wire(tk, h))
+        assert p.returncode == 126 and "forged" not in p.stdout, (p.returncode, p.stderr[-200:])
+
+
+async def h1_tampered_argv():
+    t, _ = mint("web-1", ["/bin/echo", "allowed"])
+    evil = " ".join(a.encode().hex() for a in ["/bin/echo", "tampered"])  # valid MAC, different argv on the wire
+    p = gate_ssh(wire(t, evil))
+    assert p.returncode == 126 and "tampered" not in p.stdout, (p.returncode, p.stderr[-200:])
+    t2, ah2 = mint("web-1", ["/bin/echo", "other-alias"])  # ticket minted for web-1 is bound to the alias: web-strict refuses it
+    p = gate_ssh(wire(t2, ah2), host="sshd-strict", alias="web-strict")
+    assert p.returncode == 126 and "other-alias" not in p.stdout, (p.returncode, p.stderr[-200:])
+
+
+async def h1_key_only_attack_refused():  # stolen bridge key (agent), no ticket knowledge
+    ah = " ".join(a.encode().hex() for a in ["/bin/echo", "pwned"])
+    for cmd in ("/bin/echo pwned", "csb-gate v2 /bin/echo pwned", f"csb-gate v2 {ah}", f"csb-gate v2 garbage-ticket {ah}",
+                f"csb-gate v2 {'0-0-' + '0' * 32 + '-' + '0' * 64 + '-' + '0' * 64} {ah}", None):  # None = interactive shell attempt
+        p = gate_ssh(cmd)
+        assert p.returncode == 126 and "pwned" not in p.stdout, (cmd, p.returncode, p.stderr[-200:])
+
+
+async def h1_v1_refused():
+    ah = " ".join(a.encode().hex() for a in ["/bin/echo", "legacy"])
+    for cmd in ("csb-gate v1", f"csb-gate v1 {ah}"):
+        p = gate_ssh(cmd)
+        assert p.returncode == 126 and "legacy" not in p.stdout, (cmd, p.returncode, p.stderr[-200:])
+
+
+async def h2_inline_approval_not_granting():
+    async with Client(Decider("approve")) as c:
+        r = await asyncio.wait_for(c.call("ssh_exec", alias="web-1", argv=["echo", "inline-ran"]), 60)  # ttl_s = 10
+        assert r.is_error and (r.has("approval_expired") or r.has("pending")), r.text
+        assert "inline-ran" not in str(r.data.get("stdout", "")), r.text
+        assert any("csb approve" in m for m in c.decider.prompts), c.decider.prompts
+
+
+async def h2_inline_deny_works():
+    async with Client(Decider("deny")) as c:
+        t0 = time.time()
+        r = await asyncio.wait_for(c.call("ssh_exec", alias="web-1", argv=["echo", "denied-inline"]), 60)
+        assert r.is_error and r.has("approval_denied") and time.time() - t0 < 9, r.text
+
+
+async def h2_cli_approve_runs():
+    async with Client(Decider("approve")) as c:
+        r = await with_cli_approval(c, "ssh_exec", alias="web-1", argv=["echo", "cli-granted"], reason="e2e")
+        assert not r.is_error and "cli-granted" in r.text, r.text
+
+
+async def h2_inline_both_flags_grants():  # grant_channels has "elicitation" AND alias.allow_inline_approval=true (web-inline)
+    async with Client(Decider("approve")) as c:
+        r = await asyncio.wait_for(c.call("ssh_exec", alias="web-inline", argv=["echo", "inline-granted"]), 60)
+        assert not r.is_error and "inline-granted" in r.text, r.text
+
+
+async def h14_off_kills_agent():
+    assert agent_up() and agent_lists_key() and agent_count() >= 1, "ON must hold the key in a private agent"
+    assert not plaintext_key_on_disk(), plaintext_key_on_disk()
+    p = csb("off")
+    assert p.returncode == 0, p.stderr
+    assert not agent_up() and agent_count() == 0, "off must kill the agent and remove its socket"
+    assert not os.path.exists("/data/run/csb/tunnel-credentials.json")
+    assert not plaintext_key_on_disk()
+    await unlock()
+    assert agent_up() and agent_lists_key()
+
+
+async def h14_wrong_passphrase_lockout():  # unlock_max_failures = 5, unlock_lockout_s = 10
+    assert csb("off").returncode == 0
+    bad = "wrong-" + secrets.token_hex(8)
+    rc1, o1 = csb_pty("on", answers=[bad])  # 3 tries per run
+    assert rc1 != 0 and not agent_up(), o1[-300:]
+    rc2, _ = csb_pty("on", answers=[bad])  # cumulative >= 5 consecutive failures => lockout
+    assert rc2 != 0 and not agent_up()
+    rc3, o3 = csb_on()  # correct passphrase is refused during the lockout (no oracle)
+    assert rc3 != 0 and not agent_up(), o3[-300:]
+    assert (await try_read())[0] != "ok"
+    await asyncio.sleep(12)
+    await unlock()  # lockout elapsed; correct passphrase works
+    assert agent_up()
+
+
+async def h14_reboot_locked_until_on():
+    assert (await try_read())[0] == "ok"
+    await reboot_sim()
+    end = time.time() + 90
+    while time.time() < end:  # server back up, answering LOCKED
+        st, detail = await try_read()
+        if st == "error" and "bridge_locked" in detail:
+            break
+        assert st != "ok", "bridge came back UNLOCKED after a reboot"
+        await asyncio.sleep(2)
+    else:
+        raise AssertionError(f"no bridge_locked after reboot: {st} {detail}")
+    assert not agent_up() and agent_count() == 0
+    await asyncio.sleep(8)  # nothing resumes by itself
+    st, detail = await try_read()
+    assert st == "error" and "bridge_locked" in detail, (st, detail)
+    assert csb("--json", "status").returncode in (0, 1, 13, 27)  # status must not unlock (output not asserted: format owned by WP-F/U)
+    assert not agent_up()
+    await unlock()  # csb on + passphrase on a pty
+    assert agent_up() and agent_lists_key()
 
 
 # ------------------------------------------------------------------ builtin OAuth helpers (real dance over HTTP)
@@ -269,8 +526,11 @@ def hotp(secret: bytes, counter: int) -> str:
     return f"{(struct.unpack('>I', d[o:o + 4])[0] & 0x7FFFFFFF) % 10**6:06d}"
 
 
+_secret_override: list[str] = []
+
+
 def _secret() -> bytes:
-    return base64.b32decode(open("/shared/totp.b32").read().strip())
+    return base64.b32decode(_secret_override[-1] if _secret_override else pathlib.Path("/shared/totp.b32").read_text().strip())
 
 
 async def good_code() -> str:
@@ -416,7 +676,7 @@ async def builtin_oauth_dance():
     async with Client(Decider("approve"), tok=d["access_token"]) as c:  # tool calls with the issued token
         r = await c.call("ssh_read", alias="web-1", argv=["echo", "dance"])
         assert not r.is_error and "dance" in r.text, r.text
-        r = await c.call("ssh_exec", alias="web-1", argv=["echo", "dance-exec"], reason="e2e")
+        r = await with_cli_approval(c, "ssh_exec", alias="web-1", argv=["echo", "dance-exec"], reason="e2e")
         assert not r.is_error and "dance-exec" in r.text and len(c.decider.prompts) == 1, r.text
     assert await mcp_status("not-a-token") == 401
 
@@ -521,6 +781,34 @@ async def builtin_revoke():
         assert p.returncode == 0, p.stderr
         assert await mcp_status(d["access_token"]) == 401
         assert (await refresh(h, d["meta"], d["client_id"], d["refresh_token"])).status_code == 400
+
+
+async def builtin_h9_pending_cap_429():  # max_pending_txns_per_client = 10
+    async with http() as h:
+        meta = await discover(h)
+        cid = (await register(h, meta)).json()["client_id"]
+        codes = [(await authorize(h, meta, cid, pkce()[1], state=f"cap{i}")).status_code for i in range(13)]
+        assert codes[:10] == [302] * 10 and 429 in codes[10:], codes
+        cid2 = (await register(h, meta)).json()["client_id"]  # the cap is per client: another client is not starved
+        assert (await authorize(h, meta, cid2, pkce()[1])).status_code == 302
+
+
+async def builtin_h8_login_refused_unconfirmed():  # `auth totp reset` leaves an UNCONFIRMED secret: login must refuse until confirmed
+    p = csb("--json", "auth", "totp", "reset", "--yes", "--show-secret")
+    assert p.returncode == 0, p.stderr
+    m = re.search(r"[A-Z2-7]{32}", p.stdout)
+    assert m, "new TOTP secret not shown (needs --show-secret)"
+    _secret_override.append(m.group(0))  # secret never printed
+    async with http() as h:
+        meta = await discover(h)
+        cid = (await register(h, meta)).json()["client_id"]
+        txn, csrf = await start_login(h, meta, cid, pkce()[1])
+        r = await post_login(h, meta, txn, csrf, await good_code())  # correct code for the NEW secret, but unconfirmed
+        assert r.status_code != 302 and "csb consent" not in r.text, (r.status_code, r.text[:200])
+    code = await good_code()
+    p = csb("auth", "totp", "confirm", code)
+    assert p.returncode == 0, p.stderr
+    await dance()  # confirmed: login works again
 
 
 async def builtin_panic_revokes():
