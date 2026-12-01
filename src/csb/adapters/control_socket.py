@@ -17,6 +17,27 @@ from csb.errors import CsbError
 MAX_LINE = 65536
 
 
+def _root_unmapped(uid_map: str | None = None) -> bool:
+    """True when this process lives in a user namespace that does not map uid 0 (systemd user-unit sandbox: ProtectHome=tmpfs,
+    PrivateTmp ... => map `<own> <own> 1`). Root peers are then reported by SO_PEERCRED as the overflow uid."""
+    try:
+        text = uid_map if uid_map is not None else Path("/proc/self/uid_map").read_text()
+        for ln in text.splitlines():
+            inside, _outside, count = (int(x) for x in ln.split()[:3])
+            if inside <= 0 < inside + count:
+                return False
+        return bool(text.strip())
+    except (OSError, ValueError):
+        return False
+
+
+def _overflow_uid() -> int:
+    try:
+        return int(Path("/proc/sys/kernel/overflowuid").read_text())
+    except (OSError, ValueError):
+        return 65534
+
+
 def peer_uid(sock: socket.socket) -> int:
     if sys.platform == "darwin":  # struct xucred { u_int version; uid_t uid; ... }, LOCAL_PEERCRED=1
         raw = sock.getsockopt(0, 1, 76)
@@ -30,6 +51,7 @@ class ControlSocketServer:
         self._path = Path(path)
         self._ops = ops
         self._uids = frozenset(allowed_uids if allowed_uids is not None else {os.getuid()})
+        self._root_is_overflow = _root_unmapped()
         self._server: asyncio.AbstractServer | None = None
 
     async def start(self) -> None:
@@ -58,6 +80,8 @@ class ControlSocketServer:
                 uid = peer_uid(w.get_extra_info("socket"))
             except (OSError, AttributeError):
                 return
+            if self._root_is_overflow and uid == _overflow_uid():
+                uid = 0  # root inside our sandbox namespace: only root (or a csb-owned process) can open the 0600 socket in the 0700 run dir
             if uid not in self._uids:
                 await self._reply(w, {"ok": False, "error": {"code": "access_denied", "message": "peer not allowed"}})
                 return
