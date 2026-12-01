@@ -58,7 +58,7 @@ def token(**q) -> str:
     if PROFILE == "builtin":
         return BUILTIN_TOK
     qs = "&".join(f"{k}={v}" for k, v in q.items())
-    return urllib.request.urlpathlib.Path(f"{IDP}/token?{qs}", timeout=10).read_text().decode()
+    return urllib.request.urlopen(f"{IDP}/token?{qs}", timeout=10).read().decode()
 
 
 def csb(*args: str) -> subprocess.CompletedProcess:
