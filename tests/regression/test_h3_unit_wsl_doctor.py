@@ -65,3 +65,11 @@ def test_h3_unit_text_and_exposure_checks() -> None:
     assert asyncio.run(rc.check_exposure(_runner(0, out.replace("6.1", "2.0"))[0], "csb.service")).status == "ok"
     assert asyncio.run(rc.check_exposure(_runner(1)[0], "csb.service")).status == "skip"
     assert rc.skipped("x").status == "skip"
+
+
+def test_d3_wsl_resolv_conf_symlink_into_mnt_stays_reachable() -> None:
+    t = harden_systemd_unit(UNIT, resolv_target="/mnt/wsl/resolv.conf")
+    assert "InaccessiblePaths=-/media -/usr/lib/wsl" in t and "-/mnt" not in t
+    assert "TemporaryFileSystem=/mnt:ro" in t and "BindReadOnlyPaths=/mnt/wsl/resolv.conf" in t
+    assert harden_systemd_unit(t, resolv_target="/mnt/wsl/resolv.conf") == t
+    assert "TemporaryFileSystem" not in harden_systemd_unit(UNIT, resolv_target=None)

@@ -766,6 +766,7 @@ async def status_dict(app: App) -> dict[str, Any]:
     if app.totp is not None:
         with contextlib.suppress(CsbError):  # locked vault: state unknown
             au["totp_confirmed"] = bool(app.totp.confirmed())
+            au["totp_enrolled"] = bool(app.totp.enrolled())
     if app.oauth_store is not None:
         lo = await app.oauth_store.get_lockout("global")
         if lo.locked_until is not None and lo.locked_until > now:
@@ -775,6 +776,7 @@ async def status_dict(app: App) -> dict[str, Any]:
         d["sessions"] = {"count": len(grants), "newest": _iso(max((g.created_at for g in grants), default=None)),
                          "expiring_soon": sum(1 for g in grants if now - g.created_at > soon)}
     d["auth"] = au
+    d["vault_present"] = app.vault.exists() if app.vault is not None else None
     if app.book is not None:
         d["pending_approvals"] = [{"id": e.approval.approval_id, "alias": e.approval.alias,
                                    "host": app.cfg.aliases[e.approval.alias].host if e.approval.alias in app.cfg.aliases else "?",
@@ -784,7 +786,7 @@ async def status_dict(app: App) -> dict[str, Any]:
         d["security"] = {**sec, "window": f"{sec['window_h']}h", "events": sec["counts"]}
     if app.cfg.bridge.egress_check_url:
         cur = await app.egress("", next(iter(app.cfg.aliases.values()))) if app.cfg.aliases else None
-        d["egress"] = {"current": cur or "unknown",
+        d["egress"] = {"current": cur or "unknown", **({} if cur else {"reason": app.egress.last_error or "unknown"}),
                        "aliases": {n: bool(a.allow_any_source or (cur and _egress_ok(cur, a))) for n, a in app.cfg.aliases.items()}}
     return d
 
