@@ -10,6 +10,7 @@ import os
 import platform
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import sys
@@ -74,9 +75,10 @@ from csb.config.generators import authorized_keys, gate, service, ssh_config
 from csb.config.generators import cloudflared as cloudflared_gen
 from csb.config.loader import config_hash, discover_config_path, expand, validate_semantics
 from csb.config.schema import OAUTH_AS_METADATA_PATH, AliasCfg, Config
-from csb.config.store import TomlConfigStore
+from csb.config.store import TomlConfigStore, forbid_root_state
 from csb.domain import redirects
 from csb.errors import ConfigError, CsbError, UnlockFailedError
+from csb.events import TicketKeyRotated
 from csb.ports import (
     AccessVerifier,
     ApprovalChannel,
@@ -376,10 +378,61 @@ class App:
         """`csb service install|uninstall|status` (supervisor: systemd_user|launchd|foreground; default per platform)."""
         name = supervisor or default_supervisor()
         sup = build_supervisor(name, self.store.state_dir(), self.cfg.service.mdwe)
-        exe = exec_path or shutil.which("csb") or sys.argv[0]
+        # delegated from root: PATH still lists root's csb (unreadable by the service user) => the unit must name THIS exe
+        exe = exec_path or (os.path.abspath(sys.argv[0]) if os.environ.get("CSB_DELEGATED") else shutil.which("csb") or sys.argv[0])
         render = service.launchd_plist if name == "launchd" else service.systemd_unit
         return app_uc.ServiceAdmin(supervisor=sup, name=SERVICE_NAME, unit_text=lambda: render(
             self.cfg, config_hash(self.cfg), exec_path=exe, config_path=self.store.path(), state_dir=self.store.state_dir()))
+
+
+def target_payload(cfg: Config, keys: FileKeyStore) -> Callable[[str], app_uc.TargetPayload]:
+    def payload(alias: str) -> app_uc.TargetPayload:
+        a = cfg.aliases[alias]
+        line = authorized_keys.render(keys.public_key(), a.egress_cidrs, allow_any_source=a.allow_any_source)
+        conf = gate.render_conf("enforce", cfg.policy.deny_patterns, [*cfg.policy.read_allowlist, *a.read_patterns],
+                                alias=alias, skew=cfg.ticket.skew_s)
+        return app_uc.TargetPayload(gate.script(), line, conf)
+    return payload
+
+
+class DaemonTicketKeys:
+    """TicketKeySource over the control socket (root CLI -> unlocked daemon). Locked / not running => "run `csb on` first"."""
+    def __init__(self, sock: Path) -> None:
+        self._sock = sock
+
+    async def _call(self, op: str, alias: str) -> Any:
+        from csb.errors import BridgeLockedError
+        try:
+            reply = await control_request(self._sock, op, {"alias": alias})
+        except (OSError, TimeoutError, ValueError):
+            raise BridgeLockedError("bridge is not running or locked: run `csb on` first") from None
+        if reply.get("ok"):
+            return reply.get("data")
+        err = reply.get("error") or {}
+        if err.get("code") == "bridge_locked":
+            raise BridgeLockedError("bridge is locked: run `csb on` first")
+        raise _ERRORS.get(str(err.get("code")), CsbError)(str(err.get("message", "")))
+
+    async def new(self, alias: str) -> str:
+        return str((await self._call("ticket_key_new", alias))["key"])
+
+    async def commit(self, alias: str) -> None:
+        await self._call("ticket_key_commit", alias)
+
+    async def abort(self, alias: str) -> None:
+        await self._call("ticket_key_abort", alias)
+
+
+def build_root_targets(config_path: Path | None, confirm: Callable[[str], Awaitable[bool]]) -> app_uc.TargetAdmin:
+    """D4: target admin for the ROOT CLI. ssh pushes use root's own ssh config (`--via`); ticket keys come from / go to the
+    running unlocked daemon over the control socket. Builds no App and creates nothing under the csb state (nor /root)."""
+    store = TomlConfigStore(config_path or default_config_path())
+    cfg = store.load()
+    installer = OpenSshTargetInstaller(cfg.aliases, confirm, ssh_bin=cfg.ssh.ssh_bin,
+                                       allow_any_source={n for n, a in cfg.aliases.items() if a.allow_any_source})
+    return app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases),
+                              payload=target_payload(cfg, FileKeyStore(expand(cfg.ssh.key_path))),
+                              key_source=DaemonTicketKeys(control_socket_path(store.state_dir())))
 
 
 def default_config_path() -> Path:
@@ -410,6 +463,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     cfg: Config = store.load()
     validate_providers(cfg)  # fail closed: provider hooks always run (no exemptions)
     sd = store.state_dir()
+    forbid_root_state(sd, cfg.server.service_user)
     clock = SystemClock()
     audit = FileAuditSink(expand(cfg.audit.path), redact_patterns=cfg.policy.redact_patterns,
                           max_arg_chars=cfg.audit.max_arg_chars, fsync=cfg.audit.fsync, rotate_mb=cfg.audit.rotate_mb)
@@ -521,14 +575,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
     installer = OpenSshTargetInstaller(cfg.aliases, confirm or _refuse, ssh_bin=cfg.ssh.ssh_bin,
                                        allow_any_source={n for n, a in cfg.aliases.items() if a.allow_any_source})
 
-    def payload(alias: str) -> app_uc.TargetPayload:
-        a = cfg.aliases[alias]
-        line = authorized_keys.render(keys.public_key(), a.egress_cidrs, allow_any_source=a.allow_any_source)
-        conf = gate.render_conf("enforce", cfg.policy.deny_patterns, [*cfg.policy.read_allowlist, *a.read_patterns],
-                                alias=alias, skew=cfg.ticket.skew_s)
-        return app_uc.TargetPayload(gate.script(), line, conf)
-
-    targets = app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases), payload=payload,
+    targets = app_uc.TargetAdmin(installer=installer, aliases=lambda: set(cfg.aliases), payload=target_payload(cfg, keys),
                                  minter=minter, bus=bus, clock=clock)
     serve_uc = app_uc.Serve(
         cfg=cfg, state=state, set_state=bridge, drift=drift, execute=execute, idle=idle, start_tunnel=tunnel.start,
@@ -612,7 +659,43 @@ def control_ops(app: App) -> Ops:
     async def status(a: dict[str, Any], uid: int) -> Any:
         return await status_dict(app)
 
-    ops: Ops = {"on": on, "off": off, "panic": panic, "status": status, **oauth_ops(app)}
+    pending_keys: dict[str, str] = {}
+
+    def root_only(uid: int, op: str) -> None:
+        if uid != 0:
+            raise ConfigError(f"{op} is only available to root (the owner's `csb target ...`)")
+
+    async def ticket_key_new(a: dict[str, Any], uid: int) -> Any:
+        """D4: fresh key for the root CLI to push to the target; held here (never stored) until `ticket_key_commit`."""
+        from csb.errors import AliasNotAllowedError, BridgeLockedError
+        root_only(uid, "ticket_key_new")
+        alias = str(a.get("alias", ""))
+        if alias not in app.cfg.aliases:
+            raise AliasNotAllowedError(f"alias {alias!r} is not configured", alias=alias)
+        if app.vault is None or not app.vault.unlocked:
+            raise BridgeLockedError("bridge is locked: run `csb on` first")
+        pending_keys[alias] = secrets.token_hex(32)
+        return {"key": pending_keys[alias]}
+
+    async def ticket_key_commit(a: dict[str, Any], uid: int) -> Any:
+        from csb.errors import TicketError
+        root_only(uid, "ticket_key_commit")
+        alias = str(a.get("alias", ""))
+        key = pending_keys.get(alias)
+        if key is None or app.minter is None:
+            raise TicketError("no pending ticket key for this alias", alias=alias)
+        app.minter.rotate(alias, key)  # vault put (BridgeLockedError if it locked meanwhile: pending key kept for a retry)
+        pending_keys.pop(alias, None)
+        await app.bus.publish(TicketKeyRotated(at=app.clock.now(), alias=alias, action="rotated"))
+        return {"committed": True}
+
+    async def ticket_key_abort(a: dict[str, Any], uid: int) -> Any:
+        root_only(uid, "ticket_key_abort")
+        pending_keys.pop(str(a.get("alias", "")), None)
+        return {"aborted": True}
+
+    ops: Ops = {"on": on, "off": off, "panic": panic, "status": status, **oauth_ops(app),
+                "ticket_key_new": ticket_key_new, "ticket_key_commit": ticket_key_commit, "ticket_key_abort": ticket_key_abort}
     if app.unlock_svc is not None:
         vault_ops = unlock_ops(app.unlock_svc)
         oauth_unlock = ops.get("unlock")  # `csb auth unlock` (clear login lockouts) shares the name with the vault unlock

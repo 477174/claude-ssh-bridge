@@ -1,6 +1,7 @@
 """csb secrets encrypt|set-passphrase|reset|status (H14). Prompts come from `app.passphrase` (TTY only), never args/env."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -23,12 +24,16 @@ def encrypt(ctx: typer.Context,
             v.init(app.passphrase.prompt_new())
         elif not v.unlocked:
             v.unlock(app.passphrase.prompt_unlock())
-        done = v.migrate_plaintext(dict(app.plaintext_secret_paths))
+        paths = dict(app.plaintext_secret_paths)
+        totp_old = "totp" in paths and Path(paths["totp"]).exists()
+        done = v.migrate_plaintext(paths, discard=("totp",))
         msg = "migrated: " + (", ".join(done) or "nothing")
+        if totp_old:  # a plaintext TOTP secret was exposed on disk: never carried into the vault
+            msg += "\nTOTP secret DISCARDED (was plaintext): after `csb on` run `csb auth totp enroll` for a NEW one"
         if rotate:
             msg += "\nnext: csb key rotate; csb target install <alias> (rotates ticket keys); old plaintext copies may persist in backups/snapshots"
         v.lock("cli")
-        st.out({"migrated": done, "rotate_advised": rotate}, msg)
+        st.out({"migrated": done, "totp_discarded": totp_old, "rotate_advised": rotate}, msg)
 
 
 @secrets_app.command("set-passphrase")

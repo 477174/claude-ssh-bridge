@@ -17,7 +17,7 @@ Runner = Callable[[list[str]], Awaitable[tuple[int, str, str]]]
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
-async def run_argv(argv: list[str], timeout_s: float = 30.0) -> tuple[int, str, str]:
+async def run_argv(argv: list[str], timeout_s: float = 30.0, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     """Run argv (no shell); return (rc, stdout, stderr). rc=127 if the binary is missing."""
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -25,6 +25,7 @@ async def run_argv(argv: list[str], timeout_s: float = 30.0) -> tuple[int, str, 
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
     except FileNotFoundError:
         return 127, "", f"{argv[0]}: not found"

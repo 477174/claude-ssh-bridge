@@ -28,7 +28,7 @@ CSB_OWNER=<owner> sh install.sh
 
 `install.sh` checks python, uv, ssh (fatal) and cloudflared (warning), then runs `uv tool install git+https://github.com/<owner>/claude-ssh-bridge`.
 
-Option B, direct:
+Option B, direct (as the owner; with a separate service user run `sudo csb service install` afterwards: it installs csb under /opt/csb for that user):
 
 ```sh
 uv tool install git+https://github.com/<owner>/claude-ssh-bridge
@@ -144,6 +144,7 @@ csb alias test prod-db                               # expect: csb-gate ok
 - **Gate v2 (tickets):** each command must carry a ticket minted by the bridge after approval. A ticket is MAC'd, single-use, valid <= 60 s and bound to alias, host key and exact argv. The bridge keeps its copy of the key as `state/tickets/<alias>.key`. The v1 gate is refused as soon as v2 is installed.
 - **Upgrade order:** run `csb target install <alias> --via <alias>` for EVERY alias BEFORE restarting the upgraded bridge. Doctor reports `gate_version != 2` as FAIL until then.
 - Idempotent: marker block; re-running updates in place. `csb target uninstall prod-db` reverses it.
+- **With a separate service user (run as root, `csb target install|uninstall|rotate-ticket-key|status|plan|prune-backups` stay in the root process):** the ssh push uses root's own ssh config for `--via`; the ticket key is created by the running, UNLOCKED daemon (control socket, root peer only: `ticket_key_new`), pushed to the target first, and only then stored in the vault (`ticket_key_commit`; a failed push sends `ticket_key_abort`). Locked or not running: `bridge is locked: run `csb on` first`. Root creates nothing under the csb state.
 - Check: `csb target status prod-db`.
 - Installer backups are named `<file>.csb-bak.<UTC ts>`. Clean them up: `csb target prune-backups prod-db [--keep 1] [--dry-run] [--via]` (lists first, plan + confirm).
 - Rotate the ticket key: `csb target rotate-ticket-key prod-db` (target first, then local; a failed push keeps the old working pair).
@@ -261,7 +262,11 @@ With a separate service user, `csb init` tells you to start the service and then
 
 ### 11.3 Root and harden
 
-`csb` works as root without `--config`. It finds the config through `/etc/csb/config-path` (root-owned, written by `csb service install`). Root commands run as the service user through `setpriv`, so csb never creates root-owned files in its state directories.
+`csb` is the only entry point (there is no `csbu`; remove any hand-written wrapper). As root it works without `--config`: it finds the config through `/etc/csb/config-path` and the service-user-runnable csb through `/etc/csb/install.json` (`{"exe": "/opt/csb/bin/csb"}`); both are root-owned and written by `sudo csb service install`, which also installs csb under `/opt/csb` (root-owned, world-readable, because root's own tool lives under `/root`, mode 0700, which the service user cannot enter). Root commands are re-executed as the service user through `setpriv`, so csb never creates files under `/root`; the root guard refuses to build the app or write state there.
+
+Run in-process as root (they only touch root-owned things): `service install|harden`, `config set|edit`, `doctor` (runs the service-user checks delegated and merges the root-only checks). Everything else, including `secrets encrypt`, is delegated.
+
+Config ownership model: `config.toml` is `root:<service group> 0640`. Root edits it (`csb config set|edit`, ownership and mode preserved); the service user only reads it and refuses a config it owns itself.
 
 ```sh
 sudo csb service harden --check     # read-only report
@@ -269,6 +274,17 @@ sudo csb service harden             # plan, then confirm
 ```
 
 `harden` (root only, idempotent) applies: unit hardening (`InaccessiblePaths` on `/mnt`, `/media` and WSL paths, syscall filter, `MemoryDenyWriteExecute`, memory and task limits); WSL snippet in `/etc/wsl.conf` (`[automount] options="metadata,umask=077,fmask=177"`, `[interop] enabled=false`, `appendWindowsPath=false`; needs `wsl --shutdown`, written only after confirm); append-only flag on audit segments, plus a root-owned unit that seals new segments. Doctor (root) then checks that `/mnt/c` is not writable by the service user.
+
+### 11.4 Owner command list after a fresh install (service user `csb`, as root)
+
+```sh
+csb service install --no-start   # installs csb under /opt/csb, writes /etc/csb/install.json + config-path, unit as the service user
+csb secrets encrypt                   # vault passphrase; plaintext secrets migrated; the old plaintext TOTP secret is DISCARDED (treat as exposed)
+csb on                                # unlock the vault + start
+csb auth totp enroll                  # NEW TOTP secret (QR once), confirm with a code
+csb target install <alias> --via <alias>   # per alias, needs the unlocked bridge (`csb on`)
+csb doctor
+```
 
 ### 11.2 Idle auto-off
 

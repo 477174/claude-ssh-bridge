@@ -36,24 +36,9 @@ sed -e "s|__HOSTKEY_FP__|$(fp host_key.pub)|g" -e "s|__HOSTKEY__|$(hk host_key.p
 chown root:csb "$CFG"; chmod 0640 "$CFG"
 # known_hosts + ssh_config are GENERATED from the pinned host_key (part of drift detection); never hand-written
 as_csb csb --config "$CFG" config apply
-if [ "$PROFILE" = builtin ] && [ ! -f /data/.provisioned ]; then
-  # TEST-ONLY TOTP secret, generated per run; enrolled+confirmed file (migrated into the vault below). Base32 is shared
-  # with mcp-sim via the shared volume (the sim plays the owner's authenticator app).
-  TOTP="$XDG_STATE_HOME/csb/totp.secret"
-  python - "$TOTP" <<'PY'
-import base64, json, os, secrets, sys
-b32 = base64.b32encode(secrets.token_bytes(20)).decode()
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    json.dump({"v": 1, "secret_b32": b32, "confirmed": True, "label": "csb", "account": "csb"}, f)
-with open("/shared/totp.b32", "w") as f:
-    f.write(b32)
-PY
-  chown csb: "$TOTP"; chmod 0600 "$TOTP"; chmod 0644 /shared/totp.b32
-fi
 PTY="python /app/docker/mcp-sim/ptyrun.py --file /shared/passphrase --timeout 120 --"
 if [ ! -f /data/.provisioned ]; then
-  # H14: create the vault + migrate every plaintext secret (ssh key, ticket keys, TOTP); plaintext is verified then shredded
+  # H14: create the vault + migrate every plaintext secret (ssh key, ticket keys); plaintext is verified then shredded
   $PTY setpriv --reuid=csb --regid=csb --init-groups csb --config "$CFG" secrets encrypt > /tmp/prov.out || { cat /tmp/prov.out >&2; echo "vault provisioning failed" >&2; exit 1; }
 fi
 # trust the e2e CA published by fake-access (verifier keeps its https-only rule; httpx honours SSL_CERT_FILE)
@@ -73,6 +58,22 @@ if [ ! -f /data/.provisioned ]; then
   i=0; while [ ! -S "$XDG_STATE_HOME/csb/run/control.sock" ]; do i=$((i+1)); [ "$i" -gt 60 ] && { echo "server did not start" >&2; exit 1; }; sleep 1; done
   # the one and only unlock by the entrypoint (first start); every later start stays LOCKED until `csb on`
   $PTY setpriv --reuid=csb --regid=csb --init-groups csb --config "$CFG" on > /tmp/prov.out || { cat /tmp/prov.out >&2; echo "first unlock failed" >&2; exit 1; }
+  if [ "$PROFILE" = builtin ]; then
+    # TEST-ONLY TOTP secret: a NEW enrolment inside the unlocked vault (as the owner does after `csb secrets encrypt`), confirmed with a
+    # code computed here. Base32 is shared with mcp-sim via the shared volume (the sim plays the owner's authenticator app).
+    as_csb csb --config "$CFG" --json auth totp enroll --show-secret > /tmp/totp.json || { echo "totp enrol failed" >&2; exit 1; }
+    python - /tmp/totp.json > /tmp/totp.code <<'PY'
+import json, sys
+from datetime import UTC, datetime
+from csb.domain import totp
+b32 = json.load(open(sys.argv[1]))["data"]["secret_b32"]
+open("/shared/totp.b32", "w").write(b32)
+print(totp.hotp(totp.from_b32(b32), totp.step_at(datetime.now(UTC)) - 1))  # previous step: the sim logs in later with a newer step (replay guard)
+PY
+    chmod 0644 /shared/totp.b32
+    as_csb csb --config "$CFG" auth totp confirm "$(cat /tmp/totp.code)" || { echo "totp confirm failed" >&2; exit 1; }
+    rm -f /tmp/totp.json /tmp/totp.code
+  fi
   touch /data/.provisioned
 fi
 touch /data/ready

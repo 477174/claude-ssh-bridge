@@ -1,6 +1,7 @@
 """csb target authorized-key|plan|install|uninstall|status|refresh-source|rotate-ticket-key|prune-backups."""
 from __future__ import annotations
 
+import os
 from typing import Annotated, Any
 
 import typer
@@ -21,6 +22,14 @@ def _confirm_cb(st: State, assume_yes: bool):  # type: ignore[no-untyped-def]
     return confirm
 
 
+def _admin(st: State, assume_yes: bool | None = None) -> Any:
+    """TargetAdmin: as root the owner's own ssh context + the unlocked daemon's vault (never an App built as root); else the App's."""
+    confirm = _confirm_cb(st, st.yes if assume_yes is None else assume_yes)
+    if os.geteuid() == 0 and st.rt.root_targets is not None:
+        return st.rt.root_targets(st.config, confirm)
+    return st.app(confirm).targets
+
+
 @target_app.command("authorized-key")
 def authorized_key(ctx: typer.Context, alias: str) -> None:
     st = S(ctx)
@@ -37,7 +46,7 @@ def authorized_key(ctx: typer.Context, alias: str) -> None:
 def plan(ctx: typer.Context, alias: str, via: Via = None) -> None:
     st = S(ctx)
     with st.guard():
-        text = st.app().targets.plan(alias, via=via or alias)
+        text = _admin(st).plan(alias, via=via or alias)
         st.out({"alias": alias, "plan": text}, text)
 
 
@@ -48,8 +57,7 @@ def install(ctx: typer.Context, alias: str, via: Via = None,
             yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
     st = S(ctx)
     with st.guard():
-        app = st.app(_confirm_cb(st, yes or st.yes))
-        text = st.run(app.targets.install(alias, via=via or alias, dry_run=dry_run, new_key=new_key))
+        text = st.run(_admin(st, yes or st.yes).install(alias, via=via or alias, dry_run=dry_run, new_key=new_key))
         if dry_run:
             st.out({"alias": alias, "dry_run": True, "plan": text}, text)
         else:
@@ -61,7 +69,7 @@ def uninstall(ctx: typer.Context, alias: str, via: Via = None,
               yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
     st = S(ctx)
     with st.guard():
-        st.run(st.app(_confirm_cb(st, yes or st.yes)).targets.uninstall(alias, via=via or alias))
+        st.run(_admin(st, yes or st.yes).uninstall(alias, via=via or alias))
         st.out({"alias": alias, "installed": False}, f"uninstalled from {alias}")
 
 
@@ -69,7 +77,7 @@ def uninstall(ctx: typer.Context, alias: str, via: Via = None,
 def status(ctx: typer.Context, alias: str, via: Via = None) -> None:
     st = S(ctx)
     with st.guard():
-        res = dict(st.run(st.app().targets.status(alias, via=via or alias)))
+        res = dict(st.run(_admin(st).status(alias, via=via or alias)))
         st.out({"alias": alias, **res}, "\n".join(f"{k}: {v}" for k, v in res.items()))
 
 
@@ -79,7 +87,7 @@ def rotate_ticket_key(ctx: typer.Context, alias: str, via: Via = None,
     """New ticket key: pushed to the target (root 0600, nonce store cleared), then used for new tickets. Needs your own ssh access (--via)."""
     st = S(ctx)
     with st.guard():
-        st.run(st.app(_confirm_cb(st, yes or st.yes)).targets.rotate_ticket_key(alias, via=via or alias))
+        st.run(_admin(st, yes or st.yes).rotate_ticket_key(alias, via=via or alias))
         st.out({"alias": alias, "rotated": True}, f"ticket key rotated on {alias}; verify: csb doctor")
 
 
@@ -91,7 +99,7 @@ def prune_backups(ctx: typer.Context, alias: str, via: Via = None,
     """Delete old csb-created *.csb-bak.<ts> backups (authorized_keys, gate.conf, csb-gate) on the target; nothing else is touched."""
     st = S(ctx)
     with st.guard():
-        paths = list(st.run(st.app(_confirm_cb(st, yes or st.yes)).targets.prune_backups(alias, via=via or alias, keep=keep, dry_run=dry_run)))
+        paths = list(st.run(_admin(st, yes or st.yes).prune_backups(alias, via=via or alias, keep=keep, dry_run=dry_run)))
         st.out({"alias": alias, "dry_run": dry_run, "paths": paths},
                "\n".join(f"{'would remove' if dry_run else 'removed'} {p}" for p in paths) or "nothing to prune")
 

@@ -97,6 +97,7 @@ class FakeApp:
         self.clock, self.bus = FakeClock(), FakeEventBus()
         self.audit, self.ssh, self.tunnel = rt.audit, rt.exec, rt.tunnel
         self._sup = rt.sup
+        self.doctor_extra: list[Any] = []
         cfg = self.store.load()
         host = cfg.tunnel.hostname
         self.state = uc.BridgeStateService(self.store)

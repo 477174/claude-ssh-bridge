@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 import typer
 
-from csb.application.doctor import Check, DoctorEnv, run_doctor, summarize
+from csb.application.doctor import Check, DoctorEnv, Status, run_doctor, summarize
 from csb.cli import ui
 from csb.cli.helpers import apply_artefacts, drift_list
 from csb.cli.state import S, State
@@ -53,7 +53,8 @@ def build_env(st: State, app: Any, prod: bool) -> DoctorEnv:
         perm_problems=lambda: _perm_problems(st, cfg), drift=lambda: drift_list(st, cfg),
         hostkey_problems=lambda: _hostkey_problems(cfg), path_exists=lambda p: expand(p).exists(),
         socket_present=lambda: st.rt.control_socket_path(st.store.state_dir()).exists(),
-        oauth=st.rt.oauth_doctor(app), public_url=connector.url(cfg), running_as_root=_is_root(), prod=prod)
+        oauth=st.rt.oauth_doctor(app), public_url=connector.url(cfg), running_as_root=_is_root(), prod=prod,
+        extra=tuple(app.doctor_extra))
 
 
 def _render(st: State, checks: list[Check], strict: bool) -> None:
@@ -70,6 +71,31 @@ def _render(st: State, checks: list[Check], strict: bool) -> None:
     raise typer.Exit(err.exit_code)
 
 
+_ROOT_STATUS: dict[str, Status] = {"ok": "PASS", "warn": "WARN", "fail": "FAIL"}
+
+
+def _root_doctor(st: State, prod: bool, fix: bool) -> list[Check] | None:
+    """Root: run the service-user checks DELEGATED (as the service user, state under ITS home) and merge the root-only checks
+    (mnt_writable, unit hardening, exposure). Nothing is built or created as root. None => no delegation applies (degraded)."""
+    from csb.cli.runtime import delegation_plan
+    cfg = st.cfg()
+    argv = [*(["--config", str(st.config)] if st.config else []), "--json", "doctor", *(["--prod"] if prod else []), *(["--fix"] if fix else [])]
+    plan = delegation_plan(argv, cfg.server.service_user)
+    ops = st.rt.root_ops()
+    if plan is None or ops is None:
+        return None
+    cmd, env, cwd = plan
+    os.chdir(cwd)  # root's cwd may be unreadable by the service user
+    _rc, out, err = st.run(ops.run_argv(cmd, 180.0, env))
+    try:
+        data = json.loads(next(ln for ln in reversed(out.splitlines()) if ln.startswith("{")))["data"]
+        checks = [Check(c["name"], c["status"] if c["status"] in ("PASS", "WARN") else "FAIL", c["detail"]) for c in data["checks"]]
+    except (StopIteration, ValueError, KeyError, TypeError):
+        return [Check("doctor.delegated", "FAIL", f"service-user doctor gave no result: {(err or out).strip()[-300:]}")]
+    mine = {n: Check(n, _ROOT_STATUS.get(s, "FAIL"), d) for n, s, d in st.run(st.rt.root_doctor(cfg)())}
+    return [mine.pop(c.name, c) for c in checks] + list(mine.values())
+
+
 def register(app: typer.Typer) -> None:
     @app.command("doctor")
     def doctor(ctx: typer.Context, prod: Annotated[bool, typer.Option("--prod", help="read-only production smoke")] = False,
@@ -81,6 +107,11 @@ def register(app: typer.Typer) -> None:
             raise typer.BadParameter("--fix is not allowed with --prod (prod checks are read-only)")
         with st.guard():
             try:
+                if _is_root() and st.injected is None:
+                    merged = _root_doctor(st, prod, fix)
+                    if merged is not None:
+                        _render(st, merged, strict)
+                        return
                 cfg = st.cfg()
                 if fix:
                     apply_artefacts(st, cfg)

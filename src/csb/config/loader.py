@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
 from csb.errors import ConfigError, InsecurePermissionsError
 
+SYSTEM_INSTALL_META = "/etc/csb/install.json"  # written by `csb service install` (root:root 0644): {"exe": service-user-runnable csb}
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _BAD_VALUE_RE = re.compile(r"[\s\"'\\\x00-\x1f]")
 
@@ -139,6 +140,28 @@ def read_config_pointer(pointer: Path = Path(SYSTEM_CONFIG_POINTER), *, owner_ui
     if target.is_symlink() or not target.is_file():
         raise ConfigError(f"{pointer} points to a missing/non-regular/symlink file: {target}", path=str(pointer))
     return target
+
+
+def read_install_exe(meta: Path = Path(SYSTEM_INSTALL_META), *, owner_uid: int = 0) -> str | None:
+    """Validated install metadata (D1): regular non-symlink file owned by `owner_uid`, not group/world-writable, JSON
+    {"exe": absolute path}. Absent => None. The exe is what root re-execs as the service user (never root's own interpreter):
+    it must be absolute, a regular executable, and itself not group/world-writable (root-controlled code runs as csb)."""
+    try:
+        st = os.lstat(meta)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid or st.st_mode & 0o022:
+        raise InsecurePermissionsError(f"{meta} must be a regular root-owned file, not group/world-writable", path=str(meta))
+    try:
+        exe = json.loads(meta.read_text(encoding="utf-8"))["exe"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ConfigError(f"{meta} is not valid install metadata", path=str(meta)) from e
+    if not isinstance(exe, str) or not exe.startswith("/") or _BAD_VALUE_RE.search(exe):
+        raise ConfigError(f"{meta}: exe must be an absolute path", path=str(meta))
+    p = Path(exe)
+    if not p.is_file() or not os.access(p, os.X_OK) or os.stat(p).st_mode & 0o022:
+        raise ConfigError(f"{meta}: {exe} is missing, not executable or group/world-writable; re-run `csb service install`", path=str(meta))
+    return exe
 
 
 def config_candidates(explicit: Path | None, env: Mapping[str, str], home: Path | None = None) -> list[Path]:
