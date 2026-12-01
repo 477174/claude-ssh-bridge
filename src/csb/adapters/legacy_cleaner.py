@@ -278,4 +278,62 @@ class SystemLegacyCleaner:
         return LegacyReport(tuple(cleaned), tuple(skipped), tuple(removed), seed)
 
 
-__all__ = ["OldConfig", "SshRun", "SystemLegacyCleaner", "find_old_config", "owner_ssh_run", "scan_legacy", "strip_csb_blocks"]
+@dataclass(frozen=True, slots=True)
+class OldConfigText:
+    path: Path
+    text: str
+
+
+class SystemLegacyFiles:
+    """`application.migrate_legacy.LegacyFiles`: the filesystem side of the config conversion (root)."""
+
+    def __init__(self, *, pointer: Path | None, service_home: Callable[[], Path | None]) -> None:
+        self._ptr, self._home = pointer, service_home
+        self._old: OldConfig | None = None
+
+    def old_config(self, ctx_config: Path) -> OldConfigText | None:
+        self._old = find_old_config(ctx_config, pointer=self._ptr, service_home=self._home())
+        return None if self._old is None else OldConfigText(self._old.path, self._old.path.read_text(encoding="utf-8"))
+
+    def old_credentials(self, inv: LegacyInventory) -> Path | None:
+        home = self._home()
+        cands: list[Path] = []
+        raw = dict(dict(self._old.raw if self._old else {}).get("tunnel") or {}).get("credentials_file")  # type: ignore[call-overload]
+        if raw and home:
+            p = _exp(str(raw), home)
+            cands.append(p if p.is_absolute() else home / STATE_REL / p)
+        cands += [p for p in inv.local_paths if p.name == "tunnel-credentials.json"]
+        dest = (home / STATE_REL / "tunnel-credentials.json") if home else None
+        return next((c for c in cands if c.is_file() and not c.is_symlink() and c != dest), None)
+
+    def backup_config(self, old: OldConfigText) -> Path:
+        bak = old.path.with_name(old.path.name + ".v1.bak")
+        if not bak.exists():
+            fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(old.text)
+        return bak
+
+    def install_config(self, path: Path, text: str, service_user: str) -> None:
+        import tempfile
+        gid = pwd.getpwnam(service_user).pw_gid
+        if not path.parent.exists():
+            path.parent.mkdir(parents=True, mode=0o755)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chown(tmp, 0, gid)
+            os.chmod(tmp, 0o640)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def retire_config(self, old: OldConfigText, new_path: Path) -> None:
+        if old.path != new_path:
+            old.path.unlink(missing_ok=True)
+
+
+__all__ = ["OldConfig", "OldConfigText", "SshRun", "SystemLegacyCleaner", "SystemLegacyFiles", "find_old_config", "owner_ssh_run", "scan_legacy",
+           "strip_csb_blocks"]

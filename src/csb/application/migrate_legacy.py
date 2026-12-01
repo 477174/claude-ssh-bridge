@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import tomllib
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -19,10 +18,11 @@ from csb.events import GrantsRevoked, LegacyCleaned
 from csb.ports import Clock, EventBus, HostProvisioner, LegacyCleaner, LegacyInventory, LegacyReport, SetupContext, SetupHost, SetupPrompter
 
 
-@dataclass(frozen=True, slots=True)
-class OldConfigView:
-    path: Path
-    text: str
+class OldConfigView(Protocol):
+    @property
+    def path(self) -> Path: ...
+    @property
+    def text(self) -> str: ...
 
 
 class LegacyFiles(Protocol):
@@ -41,10 +41,10 @@ def _filter(model: type[BaseModel], data: dict[str, Any]) -> dict[str, Any]:
         if f is None:
             continue
         sub = f.annotation
-        if isinstance(v, dict) and isinstance(sub, type) and issubclass(sub, BaseModel):
-            out[k] = _filter(sub, v)
-        elif isinstance(v, dict) and k == "aliases":
+        if isinstance(v, dict) and k == "aliases":
             out[k] = {n: {kk: vv for kk, vv in dict(a).items() if kk in {"read_patterns"}} for n, a in v.items() if isinstance(a, dict)}
+        elif isinstance(v, dict) and isinstance(sub, type) and issubclass(sub, BaseModel):
+            out[k] = _filter(sub, v)
         else:
             out[k] = v
     return out
@@ -82,7 +82,7 @@ def v1_to_v2(text: str, *, owner: str) -> str:
             d = data
             for k in loc[:-1]:
                 d = d.get(k) if isinstance(d, dict) else None
-            if err["type"] == "missing" or not isinstance(d, dict) or loc[-1] not in d:
+            if err["type"] == "missing" or loc[0] == "aliases" or not isinstance(d, dict) or loc[-1] not in d:  # never silently drop aliases
                 raise MigrationError("old config cannot be converted: " + ".".join(str(x) for x in loc) + f" ({err['type']})") from None
             del d[loc[-1]]
     raise MigrationError("old config cannot be converted")
