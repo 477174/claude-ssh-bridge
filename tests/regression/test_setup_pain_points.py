@@ -286,3 +286,14 @@ def test_yes_on_a_tty_asks_secrets_but_not_confirms():
     assert p.secret_twice("Choose the unlock passphrase", "w") == "pw-1"
     assert p.confirm("Install on web?", "plan", True) is True
     assert p.confirm("Approve X from 203.0.113.5?", "w", False) is False
+
+
+# Existing install with its own credentials_file: detection honours it (no second plaintext copy).
+def test_creds_path_follows_existing_config(tmp_path):
+    import types
+    cfg = tmp_path / "c.toml"
+    cfg.write_text('[tunnel]\ncredentials_file = "/srv/csb/cred.json"\n')
+    h = SystemSetupHost(cfg, probe=types.SimpleNamespace(), daemon=types.SimpleNamespace(), meta=tmp_path / "m", pointer=tmp_path / "p")  # type: ignore[arg-type]
+    assert h.creds_path("nobody", "t") == Path("/srv/csb/cred.json")
+    cfg.write_text("")
+    assert h.creds_path("nobody", "t").name == "tunnel-credentials.json"
