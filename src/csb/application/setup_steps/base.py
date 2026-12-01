@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 from csb.config.schema import Config
 from csb.ports import (
@@ -11,8 +12,8 @@ from csb.ports import (
     HostProvisioner,
     SetupContext,
     SetupHost,
+    LegacyReport,
     SetupPrompter,
-    SshConfigResolver,
     StepState,
 )
 
@@ -31,6 +32,11 @@ def blocked(detail: str, fix_hint: str) -> StepState:
     return StepState("blocked", detail, fix_hint)
 
 
+class Migrator(Protocol):
+    """application.migrate_legacy.MigrateLegacy (injected: setup_steps must not import it, it imports setup_steps.render)."""
+    async def run(self, ctx: SetupContext, *, dry_run: bool = False) -> LegacyReport | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class Deps:
     prompter: SetupPrompter
@@ -38,7 +44,7 @@ class Deps:
     prov: HostProvisioner
     daemon: DaemonControl
     host: SetupHost
-    resolver: SshConfigResolver
+    migrate: Migrator | None = None
     rerun_command: str = "sudo csb setup"  # exact command shown to a non-root user
 
 
@@ -65,4 +71,4 @@ def cfg_of(d: Deps, ctx: SetupContext) -> Config | None:
     return st.cfg if st.status == "ok" else None
 
 
-__all__ = ["DONE", "ConfigState", "Deps", "SetupHost", "Step", "blocked", "cfg_of", "done", "pending"]
+__all__ = ["DONE", "ConfigState", "Deps", "Migrator", "SetupHost", "Step", "blocked", "cfg_of", "done", "pending"]

@@ -24,15 +24,15 @@ import httpx
 from csb.adapters import root_checks as rc_mod
 from csb.adapters import wsl
 from csb.adapters.daemon_control import SocketDaemonControl, run_sync
-from csb.adapters.egress_ip import EgressIp
+from csb.adapters.legacy_cleaner import find_old_config, scan_legacy
 from csb.adapters.process_supervisor import run_argv
 from csb.adapters.root_checks import setpriv_argv
-from csb.adapters.ssh_config_resolver import parse_g
-from csb.adapters.ssh_openssh import ALIAS_RE
 from csb.config.loader import SYSTEM_INSTALL_META, read_config_pointer, read_install_exe
-from csb.config.schema import DEFAULT_EGRESS_CHECK_URL, SYSTEM_CONFIG_POINTER, Config
-from csb.errors import CsbError, SetupBlockedError, SshError
-from csb.ports import CloudflaredInfo, ConfigState, HostKeyCheck
+from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
+from csb.errors import CsbError
+from csb.ports import CloudflaredInfo, ConfigState, ExecutorControl, LegacyInventory, SshExecutor
+
+ALIAS_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")
 
 _T = 10
 _VERSION_RE = re.compile(r"(\d{4}\.\d+\.\d+)")
@@ -105,30 +105,13 @@ def ssh_host_names(config: Path, _seen: set[Path] | None = None) -> list[str]:
                     names += ssh_host_names(Path(f), seen)
     return list(dict.fromkeys(names))
 
-def _key_pairs(lines: str) -> set[tuple[str, str]]:
-    """(type, base64 blob) of every public-key line (known_hosts / keyscan format; marker/host fields skipped)."""
-    out = set()
-    for ln in lines.splitlines():
-        if ln.startswith("#"):
-            continue
-        f = ln.split()
-        for i in range(len(f) - 1):
-            if re.fullmatch(r"(ssh|ecdsa|sk)-[a-z0-9@.-]+|ecdsa-sha2-[a-z0-9]+", f[i]):
-                out.add((f[i], f[i + 1]))
-                break
-    return out
-
-def _preferred(pairs: set[tuple[str, str]]) -> tuple[str, str]:
-    return min(pairs, key=lambda p: ("ssh-ed25519", "ecdsa", "ssh-rsa").index(p[0]) if p[0] in ("ssh-ed25519", "ssh-rsa") else 1)
-
-
 class SystemHostProbe:
-    def __init__(self, *, owner_home: Path | None = None, service_user: str = "csb", run: Run = _run,
+    def __init__(self, *, owner_home: Path | None = None, owner: str | None = None, service_user: str = "csb", run: Run = _run,
                  http: httpx.Client | None = None, root_home: Path | None = None, ssh_bin: str = "ssh") -> None:
         if owner_home is None:
-            su = os.environ.get("SUDO_USER")
-            try:
-                owner_home = Path(pwd.getpwnam(su).pw_dir) if os.geteuid() == 0 and su and su != "root" else Path.home()
+            su = owner or os.environ.get("SUDO_USER")
+            try:  # owner = --owner > SUDO_USER > the invoking user (root stays root)
+                owner_home = Path(pwd.getpwnam(su).pw_dir) if su else Path.home()
             except KeyError:
                 owner_home = Path.home()
         self._home, self._user, self._run, self._http = owner_home, service_user, run, http
@@ -195,74 +178,21 @@ class SystemHostProbe:
 
     # ---- network ----
     async def egress_ip(self) -> str | None:
-        ip, _why = await EgressIp._probe(DEFAULT_EGRESS_CHECK_URL)
-        return ip
+        return None  # Amendment 13: egress pinning is gone (targets are never touched); kept for the port only
 
-    # ---- ssh ----
+    # ---- ssh (the OWNER's own config) ----
     def _cfg(self) -> list[str]:
         f = self._home / ".ssh" / "config"
         return ["-F", str(f)] if f.is_file() else ["-F", "none"]
 
-    def _ssh_g(self, alias: str) -> str:
-        if not ALIAS_RE.fullmatch(alias) or alias.startswith("-"):
-            raise SshError(f"invalid alias {alias!r}")
-        rc, out, err = self._run([self._ssh, *self._cfg(), "-G", "--", alias], None)
-        if rc != 0:
-            raise SshError(f"ssh -G {alias} failed: {err.strip()[:200]}", missing_binary=rc == 127)
-        return out
+    def _resolves(self, alias: str) -> bool:
+        if not ALIAS_RE.fullmatch(alias):
+            return False
+        return self._run([self._ssh, *self._cfg(), "-G", "--", alias], None)[0] == 0
 
     async def ssh_aliases(self) -> Sequence[str]:
-        f = self._home / ".ssh" / "config"
-        ok = []
-        for a in ssh_host_names(f):
-            try:
-                parse_g(self._ssh_g(a))
-            except SshError:
-                continue
-            ok.append(a)
-        return ok
-
-    def _known_hosts_files(self, g_text: str) -> list[str]:
-        kh = next((ln.split(None, 1)[1].split() for ln in g_text.splitlines() if ln.startswith("userknownhostsfile ")), [])
-        files = [os.path.expanduser(p.replace("~", str(self._home), 1) if p.startswith("~") else p) for p in kh] or [str(self._home / ".ssh" / "known_hosts")]
-        files.append("/etc/ssh/ssh_known_hosts")
-        return [f for f in dict.fromkeys(files) if Path(f).is_file()]
-
-    async def host_key(self, alias: str) -> HostKeyCheck:
-        g = self._ssh_g(alias)
-        cfg = parse_g(g)
-        host = cfg.hostname or alias
-        needle = host if cfg.port == 22 else f"[{host}]:{cfg.port}"
-        rc, scan, err = self._run(["ssh-keyscan", "-T", "5", "-p", str(cfg.port), "-t", "ed25519,ecdsa,rsa", "--", host], None)
-        pairs = _key_pairs(scan)
-        if rc != 0 or not pairs:
-            raise SetupBlockedError(f"cannot scan the host key of {alias}: {err.strip()[:160] or 'no key returned'}", step="hostkeys",
-                                    fix_hint=f"check that {alias} is reachable directly on {host}:{cfg.port} (ssh-keyscan; a ProxyJump-only host cannot be scanned)")
-        scanned = _preferred(pairs)
-        known: set[tuple[str, str]] = set()
-        for kf in self._known_hosts_files(g):
-            known |= _key_pairs(self._run(["ssh-keygen", "-F", needle, "-f", kf], None)[1])
-        rc, fp_out, _e = self._run(["ssh-keygen", "-lf", "-"], f"{host} {scanned[0]} {scanned[1]}\n".encode())
-        fp = next((t for t in fp_out.split() if t.startswith("SHA256:")), "") if rc == 0 else ""
-        if scanned in known or (known & pairs):
-            status = "match"
-        elif any(t == scanned[0] for t, _b in known):
-            status = "mismatch"
-        else:
-            status = "mismatch" if known else "unknown"
-        return HostKeyCheck(alias=alias, fingerprint=fp, status=status)  # type: ignore[arg-type]
-
-    def key_line(self, alias: str) -> str:
-        """The "<type> <base64>" the host-key check scanned (what config pins as host_key)."""
-        cfg = parse_g(self._ssh_g(alias))
-        host = cfg.hostname or alias
-        rc, scan, err = self._run(["ssh-keyscan", "-T", "5", "-p", str(cfg.port), "-t", "ed25519,ecdsa,rsa", "--", host], None)
-        pairs = _key_pairs(scan)
-        if rc != 0 or not pairs:
-            raise SetupBlockedError(f"cannot scan the host key of {alias}: {err.strip()[:160] or 'no key returned'}", step="hostkeys",
-                                    fix_hint=f"check that {alias} is reachable directly on {host}:{cfg.port}")
-        t, b = _preferred(pairs)
-        return f"{t} {b}"
+        """Concrete `Host` names of the owner's ssh config that `ssh -G` resolves (no wildcards)."""
+        return [a for a in ssh_host_names(self._home / ".ssh" / "config") if self._resolves(a)]
 
     # ---- platform ----
     def is_wsl(self) -> bool:
@@ -288,12 +218,15 @@ def _csb_version() -> str:
 
 
 class SystemSetupHost:
-    """`SetupHost` port (Amendment 11). Read-only detectors + the few acting calls. Heavy flows are delegated to the INSTALLED csb CLI
-    (root => it delegates to the service user itself): `target plan|status|install`, `alias test`, `doctor`. Daemon state via control ops."""
+    """`SetupHost` port (Amendment 13). Read-only detectors + the few acting calls (`alias_test`, `set_bridge`). Heavy flows are delegated to the
+    INSTALLED csb CLI (`doctor`); the executor is reached through its own client (`ExecutorControl` + `SshExecutor`)."""
 
-    def __init__(self, config_path: Path, *, probe: SystemHostProbe, daemon: SocketDaemonControl, meta: Path = Path(SYSTEM_INSTALL_META),
-                 pointer: Path = Path(SYSTEM_CONFIG_POINTER), run: Run = _run, cli_timeout_s: float = 300.0) -> None:
-        self._cfgp, self._probe, self._dc, self._meta, self._ptr, self._run, self._cli_t = Path(config_path), probe, daemon, meta, pointer, run, cli_timeout_s
+    def __init__(self, config_path: Path, *, probe: SystemHostProbe, daemon: SocketDaemonControl, executor: ExecutorControl,
+                 ssh: SshExecutor, owner: str | None = None, meta: Path = Path(SYSTEM_INSTALL_META),
+                 pointer: Path = Path(SYSTEM_CONFIG_POINTER), systemd_dir: Path = Path("/etc/systemd/system"), run: Run = _run,
+                 cli_timeout_s: float = 300.0) -> None:
+        self._cfgp, self._probe, self._dc, self._meta, self._ptr, self._run = Path(config_path), probe, daemon, meta, pointer, run
+        self._cli_t, self._ex, self._ssh, self._owner, self._sysd = cli_timeout_s, executor, ssh, owner, systemd_dir
 
     # ---- helpers
     def _cfg_dict(self) -> dict[str, object]:
@@ -311,24 +244,19 @@ class SystemSetupHost:
         except KeyError:
             return None
 
+    def _state_dir(self, user: str) -> Path:
+        return (self._home(user) or Path("/home") / user) / ".local" / "state" / "csb"
+
     def _cli(self, *args: str, timeout_s: float | None = None) -> tuple[int, str, str]:
         exe = read_install_exe(self._meta) or shutil.which("csb")
         if exe is None:
-            raise SetupBlockedError("csb executable not found", step="install", fix_hint="run the install step first")
+            return 127, "", "csb executable not found"
         try:
             p = subprocess.run([exe, "--config", str(self._cfgp), "--json", *args], capture_output=True, timeout=timeout_s or self._cli_t,
                                check=False)
         except subprocess.TimeoutExpired:
             return 124, "", "timeout"
         return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
-
-    @staticmethod
-    def _data(out: str) -> object:
-        try:
-            d = json.loads(out.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            return None
-        return d.get("data") if isinstance(d, dict) else None
 
     # ---- host
     def is_root(self) -> bool:
@@ -342,8 +270,9 @@ class SystemSetupHost:
         return out
 
     def owner_name(self) -> str:
-        su = os.environ.get("SUDO_USER")
-        return su if su and su != "root" else pwd.getpwuid(os.geteuid()).pw_name
+        """--owner > SUDO_USER > the invoking user (root on a root-only machine)."""
+        su = self._owner or os.environ.get("SUDO_USER")
+        return su if su else pwd.getpwuid(os.geteuid()).pw_name
 
     def service_user_exists(self, name: str) -> bool:
         try:
@@ -373,6 +302,7 @@ class SystemSetupHost:
         return rc == 0 and (not v or v in out)
 
     def config_state(self, path: Path) -> ConfigState:
+        """ok = valid schema 2, no placeholders, ROOT-owned file in a root-owned dir, root:<service group> 0640 (the executor refuses anything else)."""
         try:
             text = Path(path).read_text()
         except FileNotFoundError:
@@ -380,28 +310,29 @@ class SystemSetupHost:
         except OSError as e:
             return ConfigState("invalid", None, f"unreadable: {e.strerror}")
         try:
-            cfg = Config.model_validate(tomllib.loads(text))
+            raw = tomllib.loads(text)
+            if raw.get("schema_version") == 1 or "vault" in raw or "ticket" in raw:
+                return ConfigState("invalid", None, "schema v1: run `sudo csb migrate`")
+            cfg = Config.model_validate(raw)
         except Exception as e:  # noqa: BLE001 - pydantic / toml errors: report the type only
             return ConfigState("invalid", None, type(e).__name__)
         if "example.com" in cfg.tunnel.hostname or "<" in text:
             return ConfigState("invalid", None, "placeholder values present")
-        st = os.stat(path)
+        st, dst = os.stat(path), os.stat(Path(path).parent)
         gid = pwd.getpwnam(cfg.server.service_user).pw_gid if self.service_user_exists(cfg.server.service_user) else None
         if st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o640 or (gid is not None and st.st_gid != gid):
             return ConfigState("bad_perms", None, f"owner/mode {st.st_uid}:{st.st_gid} {oct(stat.S_IMODE(st.st_mode))}, want root:{cfg.server.service_user} 0640")
+        if dst.st_uid != 0 or dst.st_mode & 0o022:
+            return ConfigState("bad_perms", None, f"{Path(path).parent} must be root-owned and not group/other-writable")
         return ConfigState("ok", cfg)
 
     def creds_path(self, user: str, tunnel_name: str) -> Path:
-        home = self._home(user) or Path("/home") / user
-        raw = str(dict(self._cfg_dict().get("tunnel") or {}).get("credentials_file") or "")  # type: ignore[call-overload]
-        if raw:  # an existing install keeps its own location
-            return home / raw[2:] if raw.startswith("~/") else Path(raw)
-        return home / ".local/state/csb/tunnel-credentials.json"
+        """<service user state dir>/tunnel-credentials.json (config `tunnel.credentials_file` is state-relative)."""
+        raw = str(dict(self._cfg_dict().get("tunnel") or {}).get("credentials_file") or "tunnel-credentials.json")  # type: ignore[call-overload]
+        p = Path(raw)
+        return p if p.is_absolute() else self._state_dir(user) / p
 
     def creds_present(self, user: str, tunnel_name: str) -> bool:
-        vd = self._vault_dir()
-        if vd is not None and (vd / "tunnel_credential.enc").is_file():  # migrated into the vault (plaintext shredded): done
-            return True
         p = self.creds_path(user, tunnel_name)
         try:
             st = p.stat()
@@ -416,13 +347,17 @@ class SystemSetupHost:
             return False
 
     def unit_ready(self) -> bool:
+        """Daemon user unit (+ enable, linger) AND the executor socket+service units installed and the socket enabled."""
         user = self._user()
         home = self._home(user)
         if home is None:
             return False
         unit = home / ".config/systemd/user"
-        return ((unit / "csb.service").is_file() and (unit / "default.target.wants/csb.service").exists()
-                and Path(f"/var/lib/systemd/linger/{user}").exists())
+        daemon = ((unit / "csb.service").is_file() and (unit / "default.target.wants/csb.service").exists()
+                  and Path(f"/var/lib/systemd/linger/{user}").exists())
+        executor = ((self._sysd / "csb-executor.socket").is_file() and (self._sysd / "csb-executor.service").is_file()
+                    and (self._sysd / "sockets.target.wants/csb-executor.socket").exists())
+        return daemon and executor
 
     def harden_clean(self, *, allow_wsl_automount: bool) -> bool:
         exe, ptr = read_install_exe(self._meta), read_config_pointer(self._ptr)
@@ -430,32 +365,14 @@ class SystemSetupHost:
         if exe is None or ptr is None or home is None:
             return False
         raw = str(dict(self._cfg_dict().get("audit") or {}).get("path") or Config.model_fields["audit"].default.path)  # type: ignore[call-overload]
-        audit = home / raw[2:] if raw.startswith("~/") else Path(raw)
+        audit = home / raw[2:] if raw.startswith("~/") else Path(raw) if raw.startswith("/") else self._state_dir(self._user()) / raw
         rep = run_sync(rc_mod.harden(audit, ptr, exe, check=True, run=run_argv, confirm=lambda _p: False, wsl=None if allow_wsl_automount else False))
         segs = dict(rep.get("segments") or {})  # type: ignore[call-overload]
         return bool(rep.get("seal_units") and rep.get("pointer") and not rep.get("wsl_pending") and "unsealed" not in segs.values())
 
-    # ---- vault / daemon
-    def _vault_dir(self) -> Path | None:
-        raw = str(dict(self._cfg_dict().get("vault") or {}).get("dir") or Config.model_fields["vault"].default.dir)  # type: ignore[call-overload]
-        home = self._home(self._user())
-        return None if home is None else (home / raw[2:] if raw.startswith("~/") else Path(raw))
-
-    def vault_exists(self) -> bool:
-        d = self._vault_dir()
-        return d is not None and (d / "vault.json").is_file()
-
+    # ---- daemon / executor
     def _daemon(self, op: str, args: dict[str, object] | None = None) -> object:
         return run_sync(self._dc.op(op, args))
-
-    def keys_present(self) -> bool:
-        try:
-            return bool(dict(self._daemon("keys_ensure", {"check": True}) or {}).get("complete"))  # type: ignore[call-overload]
-        except Exception:  # noqa: BLE001 - daemon down/locked: keys not verifiable => not present
-            return False
-
-    async def ensure_keys(self) -> None:
-        await self._dc.op("keys_ensure", {})
 
     def totp_confirmed(self) -> bool:
         try:
@@ -464,31 +381,32 @@ class SystemSetupHost:
             return False
         return bool(dict(st.get("auth") or {}).get("totp_confirmed"))
 
-    async def host_key_line(self, alias: str) -> str:
-        return await asyncio.to_thread(self._probe.key_line, alias)
-
-    async def target_installed(self, alias: str) -> bool:
-        rc, out, _e = await asyncio.to_thread(self._cli, "target", "status", alias, timeout_s=60)
-        return rc == 0 and bool(dict(self._data(out) or {}).get("installed"))  # type: ignore[call-overload]
-
-    async def target_plan(self, alias: str) -> str:
-        rc, out, err = await asyncio.to_thread(self._cli, "target", "plan", alias, timeout_s=60)
-        if rc != 0:
-            raise SetupBlockedError(f"target plan for {alias} failed: {(err or out).strip()[-300:]}", step="targets", fix_hint=f"csb target plan {alias}")
-        return str(dict(self._data(out) or {}).get("plan", ""))  # type: ignore[call-overload]
-
-    async def install_target(self, alias: str) -> None:
-        rc, _o, err = await asyncio.to_thread(self._cli, "target", "install", alias, "--yes")
-        if rc != 0:
-            raise SetupBlockedError(f"target install on {alias} failed: {(err or _o).strip()[-300:]}", step="targets",
-                                    fix_hint=f"csb target install {alias}")
-
     async def alias_test(self, alias: str) -> bool:
-        rc, _o, _e = await asyncio.to_thread(self._cli, "alias", "test", alias, timeout_s=120)
-        return rc == 0
+        """Probe `true` on the alias through the executor. Turns the executor ON temporarily and ALWAYS restores its previous state."""
+        try:
+            was_on = (await self._ex.status()).on
+        except CsbError:
+            return False
+        try:
+            if not was_on:
+                await self._ex.set_on(True, reason="setup alias test")
+            return (await self._ssh.probe(alias)).exit_status == 0
+        except CsbError:
+            return False
+        finally:
+            if not was_on:
+                await self._ex.set_on(False, reason="setup alias test done")
 
-    async def bridge_on(self) -> None:
-        await self._dc.op("on", {})
+    async def executor_on(self) -> bool:
+        try:
+            return (await self._ex.status()).on
+        except CsbError:
+            return False
+
+    async def set_bridge(self, on: bool) -> None:
+        """Wizard extension (not in the frozen port): executor + daemon (tunnel) ON/OFF together while the connector is added."""
+        await self._ex.set_on(on, reason="setup connector")
+        await self._dc.op("on" if on else "off")
 
     async def has_grants(self) -> bool:
         try:
@@ -499,10 +417,18 @@ class SystemSetupHost:
 
     async def doctor_failures(self) -> Sequence[str]:
         rc, out, _e = await asyncio.to_thread(self._cli, "doctor", timeout_s=120)
-        d = dict(self._data(out) or {})  # type: ignore[call-overload]
-        if not d:  # failed doctor prints {"ok": false, "data": {...}} as well
-            try:
-                d = dict(json.loads(out.strip().splitlines()[-1]).get("data") or {})
-            except (ValueError, IndexError, AttributeError):
-                return [] if rc == 0 else ["doctor did not run"]
+        try:
+            d = dict(json.loads(out.strip().splitlines()[-1]).get("data") or {})
+        except (ValueError, IndexError, AttributeError):
+            return [] if rc == 0 else ["doctor did not run"]
         return [f'{c["name"]}: {c.get("detail", "")}' for c in d.get("checks", []) if c.get("status") == "FAIL"]
+
+    # ---- legacy
+    def legacy_found(self) -> LegacyInventory:
+        return scan_legacy(self._cfgp, pointer=self._ptr, service_home=self._home(self._user_for_scan()))
+
+    def _user_for_scan(self) -> str:
+        """The service user of the (possibly old) config; falls back to the default name."""
+        old = find_old_config(self._cfgp, pointer=self._ptr, service_home=None)
+        src = old.raw if old else self._cfg_dict()
+        return str(dict(src.get("server") or {}).get("service_user", "csb"))  # type: ignore[call-overload]

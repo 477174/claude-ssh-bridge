@@ -5,7 +5,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from csb.config.generators import header
-from csb.config.loader import expand, safe_token
+from csb.config.loader import safe_token
 from csb.config.schema import Config
 
 LAUNCHD_LABEL = "csb.server"
@@ -15,15 +15,12 @@ def systemd_unit(cfg: Config, cfg_hash: str, *, exec_path: str, config_path: Pat
                  state_dir: Path) -> str:
     for v, n in ((exec_path, "exec_path"), (str(config_path), "config_path"), (str(state_dir), "state_dir")):
         safe_token(v, n)
-    creds = str(expand(cfg.tunnel.credentials_file)) if cfg.tunnel.credentials_file else None
-    if creds:  # ProtectHome=tmpfs hides it otherwise: cloudflared would fail with "credentials file missing"
-        safe_token(creds, "tunnel.credentials_file")
-    ro = f"{config_path} {creds}" if creds else f"{config_path}"
+    # The tunnel credential lives in the (read-write bound) state dir: no separate bind needed. /run/csb carries the executor socket.
     return "\n".join([
         header(cfg_hash), "[Unit]", "Description=csb MCP SSH bridge", "After=network-online.target", "",
         "[Service]", f"ExecStart={exec_path} serve --config {config_path}",
         "Restart=on-failure", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=tmpfs",
-        f"BindReadOnlyPaths={ro}", f"BindPaths={state_dir}", f"ReadWritePaths={state_dir}",
+        f"BindReadOnlyPaths={config_path}", f"BindPaths={state_dir}", "BindPaths=/run/csb", f"ReadWritePaths={state_dir}",
         "PrivateTmp=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "CapabilityBoundingSet=",
         "", "[Install]", "WantedBy=default.target", ""])
 
