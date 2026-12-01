@@ -1,52 +1,39 @@
-"""e2e scenarios (docker compose, one stack run per profile). Scenario lists are read from docker/mcp-sim/sim.py."""
-import ast
+"""e2e scenarios of the simple model (docker compose; pristine sshd target, real wizard/executor/daemon). One stack run per compose file."""
+import re
 
 import pytest
 
 from tests.conftest import ROOT
-from tests.e2e.conftest import PROFILES, scenario_results
+from tests.e2e.conftest import scenario_results
 
 pytestmark = pytest.mark.e2e
 
-OIDC_ONLY = {"forged_or_expired_jwt", "idle_auto_off", "panic"}  # mirrors sim.OIDC_ONLY (guarded below)
+RUNTIME = ["wizard_done", "unauthenticated_401", "executor_refuses_when_off", "on_and_oauth_totp_dance_no_consent",
+           "setup_check_green_once_a_client_is_authorized", "read_and_exec_run_without_approval_in_mode_none",
+           "alias_outside_allowlist_refused", "approval_mode_writes_needs_cli_approve", "approval_mode_all_gates_reads_too",
+           "approval_deny_runs_nothing", "off_revokes_grants_and_takes_the_tunnel_down", "idle_auto_off_revokes",
+           "daemon_user_cannot_read_the_owner_key_or_switch_the_executor_on", "panic_revokes_stops_executor_and_locks",
+           "target_untouched_by_everything"]
+MIGRATE = ["dry_run_changes_nothing", "migrate_cleans_everything", "target_non_csb_lines_identical", "local_artefacts_gone",
+           "config_is_v2_and_valid", "second_run_is_a_noop"]
 
 
-def _literal(name: str) -> list[str]:
-    for n in ast.parse((ROOT / "docker/mcp-sim/sim.py").read_text()).body:
-        if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == name:
-            return list(ast.literal_eval(n.value))
-    raise AssertionError(f"{name} missing")
+def test_scenario_lists_match_the_sims():
+    rt = (ROOT / "docker/host/e2e.py").read_text()
+    assert set(re.findall(r"^async def s_(\w+)\(", rt, re.MULTILINE)) | {"wizard_done"} == set(RUNTIME)
+    mg = (ROOT / "docker/host/migrate.py").read_text()
+    assert set(re.findall(r'run\("(\w+)"', mg)) == set(MIGRATE)
 
 
-def names() -> list[str]:
-    return _literal("SCENARIO_NAMES")
-
-
-def profile_names(profile: str) -> list[str]:
-    return [n for n in names() if (not n.startswith("builtin_") if profile == "oidc" else n not in OIDC_ONLY)]
-
-
-REQUIRED = {"read_allowed", "exec_approved_via_elicitation", "exec_denied", "approval_timeout",
-            "replayed_approval_rejected", "alias_outside_allowlist", "forged_or_expired_jwt", "kill_switch_off",
-            "panic", "idle_auto_off", "egress_mismatch_refused",
-            "h1_valid_ticket_runs", "h1_replay_refused", "h1_expired_refused", "h1_forged_refused", "h1_tampered_argv",
-            "h1_key_only_attack_refused", "h1_v1_refused", "h2_inline_approval_not_granting", "h2_inline_deny_works",
-            "h2_cli_approve_runs", "h2_inline_both_flags_grants", "h14_off_kills_agent", "h14_wrong_passphrase_lockout",
-            "h14_reboot_locked_until_on"}
-REQUIRED_BUILTIN = {"builtin_oauth_dance", "builtin_refresh_reuse", "builtin_lockout", "builtin_revoke",
-                    "builtin_panic_revokes", "builtin_dcr_open_redirect", "builtin_pkce_plain_rejected",
-                    "builtin_code_reuse", "builtin_totp_replay", "builtin_h9_pending_cap_429",
-                    "builtin_h8_login_refused_unconfirmed"}
-
-
-def test_scenario_list_covers_required():
-    assert REQUIRED | REQUIRED_BUILTIN <= set(names())
-    assert OIDC_ONLY == set(_literal("OIDC_ONLY"))
-
-
-@pytest.mark.parametrize("profile,name", [(p, n) for p in PROFILES for n in profile_names(p)])
-def test_scenario(profile, name, request):
-    res = scenario_results(request.getfixturevalue(f"e2e_log_{profile}"))
+@pytest.mark.parametrize("name", RUNTIME)
+def test_runtime(name, e2e_log_runtime):
+    res = scenario_results(e2e_log_runtime)
     assert name in res, f"scenario {name} did not report"
-    status, detail = res[name]
-    assert status == "PASS", detail
+    assert res[name][0] == "PASS", res[name][1]
+
+
+@pytest.mark.parametrize("name", MIGRATE)
+def test_migrate(name, e2e_log_migrate):
+    res = scenario_results(e2e_log_migrate)
+    assert name in res, f"scenario {name} did not report"
+    assert res[name][0] == "PASS", res[name][1]

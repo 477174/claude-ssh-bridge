@@ -17,7 +17,7 @@ from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
 from csb.errors import ConfigError, InsecurePermissionsError
 
 SYSTEM_INSTALL_META = "/etc/csb/install.json"  # written by `csb service install` (root:root 0644): {"exe": service-user-runnable csb}
-ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+ALIAS_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}\Z")
 _BAD_VALUE_RE = re.compile(r"[\s\"'\\\x00-\x1f]")
 
 
@@ -38,25 +38,30 @@ def safe_token(value: str, what: str) -> str:
     return value
 
 
+def state_path(raw: str, state_dir: Path) -> Path:
+    """Secret/state paths: `~` expands, absolute stays, relative is under the SERVICE USER's state dir (never the root-owned config dir)."""
+    p = expand(raw)
+    return p if p.is_absolute() else state_dir / p
+
+
 def validate_semantics(cfg: Config) -> None:
-    for name, a in cfg.aliases.items():
+    for name in cfg.aliases:
         if not ALIAS_RE.match(name):
             raise ConfigError(f"invalid alias name {name!r}", alias=name)
-        safe_token(a.host, f"aliases.{name}.host")
-        safe_token(a.user, f"aliases.{name}.user")
-        if a.proxy_jump is not None and (a.proxy_jump not in cfg.aliases or a.proxy_jump == name):
-            raise ConfigError(f"proxy_jump of {name!r} must be another configured alias", alias=name)
 
 
 def _mode(path: Path) -> int:
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
-def check_config_perms(path: Path, service_uid: int | None = None) -> None:
-    """Refuse world-accessible, group-writable, or service-user-owned config (S16)."""
+def check_config_perms(path: Path, service_uid: int | None = None, *, owner_uid: int | None = 0) -> None:
+    """Refuse world-accessible, group-writable, non-root-owned (`owner_uid`; None = skip) or service-user-owned config (S16, Amendment 13:
+    the executor allowlist lives here, so only root may write it)."""
     st = os.stat(path)
     if not stat.S_ISREG(st.st_mode):
         raise InsecurePermissionsError(f"{path} is not a regular file", path=str(path))
+    if owner_uid is not None and st.st_uid != owner_uid:
+        raise InsecurePermissionsError(f"{path} must be owned by uid {owner_uid} (root-owned config)", path=str(path))
     if st.st_mode & 0o027:
         raise InsecurePermissionsError(
             f"{path} mode {oct(stat.S_IMODE(st.st_mode))} too open (max 0640)", path=str(path))
@@ -65,24 +70,11 @@ def check_config_perms(path: Path, service_uid: int | None = None) -> None:
 
 
 def _secret_paths(cfg: Config) -> list[str]:
-    ap = cfg.approval
-    cand = [cfg.tunnel.api_token_file, cfg.tunnel.credentials_file,
-            ap.ntfy and ap.ntfy.topic_file, ap.ntfy and ap.ntfy.token_file,
-            ap.telegram and ap.telegram.bot_token_file, ap.webhook and ap.webhook.secret_file]
-    return [c for c in cand if c]
+    """Absolute/`~` secret paths only; state-relative ones are checked where the state dir is known (doctor)."""
+    return [c for c in (cfg.tunnel.api_token_file, cfg.tunnel.credentials_file) if c and (c.startswith(("~", "/")))]
 
 
 def check_secret_perms(cfg: Config) -> None:
-    key = expand(cfg.ssh.key_path)
-    if key.exists():
-        if _mode(key) & 0o177:
-            raise InsecurePermissionsError(f"key {key} must be 0600/0400", path=str(key))
-        ok = {os.geteuid()}
-        if os.geteuid() == 0:  # root administers a service-user-owned key; ownership is enforced where it is used (ssh)
-            sid = _service_uid(cfg.server.service_user)
-            ok |= {sid} if sid is not None else set()
-        if os.stat(key).st_uid not in ok:
-            raise InsecurePermissionsError(f"key {key} not owned by current user", path=str(key))
     for s in _secret_paths(cfg):
         p = expand(s)
         if p.exists() and _mode(p) & 0o077:
@@ -98,27 +90,33 @@ def _service_uid(name: str | None) -> int | None:
         return None
 
 
+V1_HINT = "config schema v1 (gate/vault model) is no longer supported: run: sudo csb migrate"
+
+
 def parse_config(text: str) -> Config:
     try:
-        cfg = Config.model_validate(tomllib.loads(text))
+        raw = tomllib.loads(text)
+        if raw.get("schema_version") == 1 or "vault" in raw or "ticket" in raw:
+            raise ConfigError(V1_HINT, fix_hint="sudo csb migrate")
+        cfg = Config.model_validate(raw)
     except (tomllib.TOMLDecodeError, ValidationError) as e:
         raise ConfigError(f"invalid config: {e}") from e
     validate_semantics(cfg)
     return cfg
 
 
-def load_config(path: Path, *, check_perms: bool = True, service_uid: int | None = None) -> Config:
+def load_config(path: Path, *, check_perms: bool = True, service_uid: int | None = None, owner_uid: int | None = 0) -> Config:
     if not path.is_file():
         raise ConfigError(f"config not found: {path}", path=str(path))
     if check_perms:
-        check_config_perms(path, service_uid)
+        check_config_perms(path, service_uid, owner_uid=owner_uid)
     cfg = parse_config(path.read_text(encoding="utf-8"))
     if check_perms:
         check_secret_perms(cfg)
         if service_uid is None and os.geteuid() != 0:
             sid = _service_uid(cfg.server.service_user)
             if sid is not None:
-                check_config_perms(path, sid)
+                check_config_perms(path, sid, owner_uid=owner_uid)
     return cfg
 
 

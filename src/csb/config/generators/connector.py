@@ -1,8 +1,7 @@
-"""Client connector instructions + Claude settings snippet."""
+"""Client connector instructions: the exact Claude steps printed by the wizard and `csb connector instructions`."""
 from __future__ import annotations
 
 import json
-from typing import Literal
 
 from csb.config.schema import CLAUDE_REDIRECT_URI, Config
 
@@ -19,13 +18,24 @@ def settings_snippet() -> str:
         "allow": ["mcp__csb__ssh_read", "mcp__csb__ssh_list_aliases"]}}, indent=2)
 
 
-def render(cfg: Config, client: Literal["claude", "generic"] = "generic") -> str:
-    lines = [f"MCP URL: {url(cfg)}", f"Auth provider: {cfg.auth.provider} (audience {cfg.auth.audience})",
-             "Tools: " + ", ".join(TOOLS)]
+def claude_steps(mcp_url: str) -> tuple[str, ...]:
+    """Verbatim instructions (docs/STUDY-SIMPLE.md §5)."""
+    return (
+        "Individual plans: claude.ai/customize/connectors (Claude Desktop: Customize > Connectors) > + Add > Add custom connector.",
+        "  Name: any",
+        f"  URL: {mcp_url}",
+        "  Authentication: Sign in now",
+        "  OAuth client: Use Claude's published identity (Recommended)",
+        "  Click Connect, then enter the 6-digit code from your authenticator.",
+        "Team/Enterprise: the Owner adds it at claude.ai/admin-settings/connectors > Add > Custom > Web; members then click Connect.",
+        "Cloud sessions: enable the connector for the session.",
+    )
+
+
+def render(cfg: Config, client: str = "generic") -> str:
+    lines = [f"MCP URL: {url(cfg)}", f"Auth provider: {cfg.auth.provider}", "Tools: " + ", ".join(TOOLS)]
     if client == "claude":
-        lines += ["1. Add a custom connector with the URL above in the client connectors page.",
-                  f"2. OAuth redirect URI to allow: {CLAUDE_REDIRECT_URI}",
-                  "3. Add to .claude/settings.json:", settings_snippet()]
+        lines += [*claude_steps(url(cfg)), f"OAuth redirect URI to allow: {CLAUDE_REDIRECT_URI}"]
     else:
-        lines.append(f"Send a valid token in header {cfg.auth.jwt_header} or Authorization: Bearer.")
+        lines.append("Send a valid OAuth access token as Authorization: Bearer.")
     return "\n".join(lines) + "\n"

@@ -12,7 +12,7 @@ from csb.ports import StepState
 
 _LEVEL = {"done": "ok", "pending": "info", "blocked": "fail"}
 _MARK = {"done": "done", "pending": "pending", "blocked": "blocked"}
-NEXT_STEPS = ("csb on", "csb off", "csb status", "csb pending --watch", "csb approve <id>")
+NEXT_STEPS = ("sudo csb on", "sudo csb off", "csb status", "csb sessions", "sudo csb panic")
 
 
 def _row_sym(ui: Ui, status: str) -> str:
@@ -59,4 +59,9 @@ def render_setup_failure(ui: Ui, step: str, code: str, message: str, fix_hint: s
 
 
 def render_not_root(ui: Ui, cmd: str) -> None:
-    draw_error(ui, "csb setup must run as root (it creates the service user, /opt/csb and the unit)", f"run: {cmd}")
+    draw_error(ui, "csb setup must run as root (it creates the service user, /opt/csb, the daemon and the executor units)", f"run: {cmd}")
+
+
+def render_migration(ui: Ui, lines: Sequence[str], *, dry_run: bool = False) -> None:
+    draw_section(ui, Section("Old installation (dry run: nothing changed)" if dry_run else "Old installation cleaned", [Row(ln, "", "info") for ln in lines],
+                             empty="nothing found"))

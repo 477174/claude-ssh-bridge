@@ -1,31 +1,28 @@
 import os
-import stat
 
 import pytest
 import tomli_w
 
 from csb import composition as c
 from csb.adapters.clock import SystemClock
-from csb.adapters.egress_ip import EGRESS_CACHE_S
 from csb.adapters.event_bus import InProcessEventBus
-from csb.config.schema import ApprovalCfg, AuditCfg, SshCfg
+from csb.adapters.executor_client import ExecutorClient
+from csb.config.schema import ApprovalCfg, AuditCfg, ExecutorCfg
 from csb.errors import (
     BridgeDisabledError,
-    BridgeLockedError,
     ConfigError,
     CsbError,
+    ExecutorUnavailableError,
     PanicLockedError,
 )
 from csb.events import BridgeEnabled, CommandStarted
+from tests.fakes.executor import FakeExecutorServer
 from tests.fakes.samples import T0, sample_config
-
-PW = "correct horse battery 42!"
 
 
 def write_cfg(tmp_path, **over):
-    cfg = sample_config(audit=AuditCfg(path=str(tmp_path / "audit.jsonl")),
-                        ssh=SshCfg(key_path=str(tmp_path / "ssh" / "id_ed25519"), known_hosts_path=str(tmp_path / "ssh" / "kh")),
-                        approval=ApprovalCfg(channels=("cli",)), **over)
+    over.setdefault("executor", ExecutorCfg(owner="alice", socket_path=str(tmp_path / "ex.sock")))
+    cfg = sample_config(audit=AuditCfg(path=str(tmp_path / "audit.jsonl")), **over)
     p = tmp_path / "config.toml"
     p.write_text(tomli_w.dumps(cfg.model_dump(mode="json", exclude_none=True)))
     os.chmod(p, 0o600)
@@ -35,21 +32,9 @@ def write_cfg(tmp_path, **over):
 def test_registries_use_documented_keys():
     assert set(c.TUNNEL_PROVIDERS) == {"cloudflare", "none"}
     assert set(c.AUTH_PROVIDERS) == {"cloudflare_access", "oidc_jwt", "builtin"}
-    assert set(c.APPROVAL_CHANNELS) == {"elicitation", "cli"}
-    assert set(c.NOTIFIERS) == {"ntfy", "telegram", "webhook"}
+    assert set(c.APPROVAL_CHANNELS) == {"cli"}
     assert set(c.SUPERVISORS) == {"systemd_user", "launchd", "foreground"}
-
-
-def test_split_channels_order_and_requirements():
-    cfg = sample_config(approval=ApprovalCfg(channels=("elicitation", "cli")))
-    assert c.split_channels(cfg) == (["elicitation", "cli"], [])
-    with pytest.raises(ConfigError):
-        c.split_channels(sample_config(approval=ApprovalCfg(channels=())))
-
-
-def test_notifier_without_subconfig_is_config_error():
-    with pytest.raises(ConfigError):
-        c.NOTIFIERS["ntfy"](sample_config(approval=ApprovalCfg(channels=("cli", "ntfy"))))
+    assert not hasattr(c, "NOTIFIERS") and not hasattr(c, "FileKeyStore") and not hasattr(c, "unlock_cli")
 
 
 def test_unknown_supervisor(tmp_path):
@@ -75,135 +60,112 @@ async def test_clock_and_bus_adapters():
     assert len(seen) == 1
 
 
-async def test_build_and_run_op_fallback_without_server(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+def test_build_executor_is_the_unix_socket_client(tmp_path):
+    cfg = sample_config(executor=ExecutorCfg(owner="alice", socket_path=str(tmp_path / "x.sock")))
+    ex = c.build_executor(cfg)
+    assert isinstance(ex, ExecutorClient) and ex._path == str(tmp_path / "x.sock")
+
+
+def test_no_approval_code_path_when_mode_none(tmp_path):
     app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
-    with pytest.raises(BridgeDisabledError):
-        app.state.ensure_serving()
-    with pytest.raises(BridgeLockedError):  # D1: no vault -> never enabled
-        await c.run_op(app, "on")
-    assert app.state.view().enabled is False
-    app.vault.init(PW)  # type: ignore[union-attr]
-    app.vault.lock("cli")  # type: ignore[union-attr]
-    with pytest.raises(BridgeLockedError):  # vault locked -> never enabled
-        await c.run_op(app, "on")
-    app.vault.unlock(PW)  # type: ignore[union-attr]
-    assert (await c.run_op(app, "on"))["enabled"] is True
-    assert (await c.run_op(app, "status"))["enabled"] is True
-    assert (await c.run_op(app, "off"))["enabled"] is False
-    with pytest.raises(CsbError):
-        await c.run_op(app, "pending")
-    p = await c.run_op(app, "panic")
-    assert p["key_revoked"] is True
-    with pytest.raises(PanicLockedError):
-        await c.run_op(app, "on")
-    app.vault.unlock(PW)  # type: ignore[union-attr]  # panic locked the vault
-    assert (await c.run_op(app, "on", {"clear_panic": True}))["panic_locked"] is False
+    assert app.cli_channel is None and app.channels == [] and app.facade._exec._mode == "none"
+    assert app.panic._executor is app.executor and app.bridge._executor is app.executor and app.ssh is app.executor
+    assert app.bridge._revoke_on_off is True
 
 
-async def test_control_socket_roundtrip(tmp_path, monkeypatch):
-    from csb.adapters.control_socket import ControlSocketServer
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
-    ctl = ControlSocketServer(c.control_socket_path(app.store.state_dir()), c.control_ops(app))
-    await ctl.start()
-    try:
-        with pytest.raises(BridgeLockedError):  # daemon refuses `on` while locked / no vault
-            await c.run_op(app, "on")
-        app.vault.init(PW)  # type: ignore[union-attr]
-        app.vault.lock("cli")  # type: ignore[union-attr]
-        app.vault.unlock(PW)  # type: ignore[union-attr]
-        assert (await c.run_op(app, "on"))["enabled"] is True
-        assert (await c.run_op(app, "status"))["server"] == "running"
-        assert await c.run_op(app, "pending") == []
-        with pytest.raises(CsbError) as e:
-            await c.run_op(app, "approve", {"id": "abc"})
-        assert e.value.code == "approval_not_found"
-    finally:
-        await ctl.stop()
+def test_cli_channel_only_when_mode_not_none(tmp_path):
+    app = c.build(write_cfg(tmp_path, approval=ApprovalCfg(mode="writes")), check_perms=False, state_dir=tmp_path / "state")
+    assert app.cli_channel is not None and app.facade._exec._mode == "writes"
 
 
-def test_key_store_generate_rotate_revoke(tmp_path):
-    ks = c.FileKeyStore(tmp_path / "k" / "id_ed25519")
-    assert ks.generate(force=False).startswith("ssh-ed25519 ")
-    assert stat.S_IMODE(os.stat(tmp_path / "k" / "id_ed25519").st_mode) == 0o600
-    with pytest.raises(ConfigError):
-        ks.generate(force=False)
-    old = ks.public_key()
-    assert ks.rotate_stage() != old
-    ks.rotate_commit()
-    assert ks.public_key() != old
-    ks.revoke()
-    assert not (tmp_path / "k" / "id_ed25519").exists() and (tmp_path / "k" / "id_ed25519.revoked").exists()
-
-
-async def test_egress_resolver_url_cache_and_fail_closed(monkeypatch):
-    from tests.fakes.ports import FakeClock
-    from tests.unit.application.world import alias
-    calls = []
-
-    async def fake_resolve(url):
-        calls.append(url)
-        return "198.51.100.7", None
-
-    monkeypatch.setattr(c.EgressIp, "_probe", staticmethod(fake_resolve))
-    clk = FakeClock()
-    r = c.EgressIp(clk, "https://echo.example.com/")
-    assert await r("web-1", alias()) == "198.51.100.7" and await r("web-2", alias()) == "198.51.100.7"
-    assert calls == ["https://echo.example.com/"]
-    clk.advance(EGRESS_CACHE_S + 1)
-    await r("web-1", alias())
-    assert len(calls) == 2
-
-
-async def test_egress_resolve_unknown_on_empty_url_bad_body_and_error():
-    import httpx
-    assert (await c.EgressIp._probe(""))[0] is None
-    for handler in (lambda req: httpx.Response(200, text="<html>nope</html>"), lambda req: httpx.Response(500, text="198.51.100.4"),
-                    lambda req: (_ for _ in ()).throw(httpx.ConnectError("x"))):
-        real = httpx.AsyncClient
-        monkey = lambda *a, _h=handler, _real=real, **k: _real(*a, transport=httpx.MockTransport(_h), **k)
-        orig = c.httpx.AsyncClient
-        c.httpx.AsyncClient = monkey
-        try:
-            assert (await c.EgressIp._probe("https://echo.example.com/"))[0] is None
-        finally:
-            c.httpx.AsyncClient = orig
-
-
-def test_no_env_or_local_address_fallback():
-    assert not hasattr(c, "ENV_EGRESS_ECHO_URL") and not hasattr(c, "_local_route_address")
-
-
-def test_validate_providers_calls_auth_hook(monkeypatch):
-    from tests.fakes.samples import sample_config
+def test_validate_providers_rejects_unknown_channel_and_calls_auth_hook(monkeypatch):
     seen = []
     monkeypatch.setitem(c.AUTH_VALIDATORS, "oidc_jwt", lambda cfg: seen.append(cfg.auth.provider))
-    cfg = sample_config()
-    c.validate_providers(cfg)
-    assert seen == [cfg.auth.provider]
-
-
-def test_validate_providers_rejects_http_jwks():
-    import pytest
-
-    from csb.config.schema import AuthCfg
-    from tests.fakes.samples import sample_config
-    cfg = sample_config()
-    bad = cfg.model_copy(update={"auth": AuthCfg(**{**cfg.auth.model_dump(), "provider": "oidc_jwt", "issuer": "https://i.example.com/",
-                                                     "jwks_url": "http://fake-access:8080/jwks.json"})})
+    c.validate_providers(sample_config())
+    assert seen == ["oidc_jwt"]
     with pytest.raises(ConfigError):
-        c.validate_providers(bad)
+        c.validate_providers(sample_config(approval=ApprovalCfg.model_construct(channels=("ntfy",))))
 
 
-def test_build_helpers_return_adapters():
-    assert c.build_cf_api("t", None, dry_run=True).dry_run is True
-    assert hasattr(c.build_ssh_resolver(), "resolve") and hasattr(c.build_service_user_manager(lambda p: None), "create")
+def test_service_state_dir_of_daemon_when_caller_is_not_the_service_user(tmp_path, monkeypatch):
+    import pwd
+    cfg = sample_config()
+    store = type("S", (), {"state_dir": lambda self: tmp_path / "mine"})()
+    me = pwd.getpwuid(os.geteuid())
+    def _missing(n):
+        raise KeyError(n)
+    monkeypatch.setattr(c.pwd, "getpwnam", _missing)
+    assert c.service_state_dir(cfg, store) == tmp_path / "mine"  # service user does not exist => caller's own
+    monkeypatch.setattr(c.pwd, "getpwnam", lambda n: type("P", (), {"pw_uid": os.geteuid() + 1, "pw_dir": "/home/csb"})())
+    assert str(c.service_state_dir(cfg, store)) == "/home/csb/.local/state/csb"
+    monkeypatch.setattr(c.pwd, "getpwnam", lambda n: me)
+    assert c.service_state_dir(cfg, store) == tmp_path / "mine"
 
 
-def test_target_payload_gate_conf_is_enforce_with_deny(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    c.FileKeyStore(tmp_path / "ssh" / "id_ed25519").generate(force=False)
+async def test_daemon_ops_against_the_executor_socket(tmp_path, monkeypatch):
+    """Real composition + control ops + ExecutorClient over a unix socket: `on` refuses while the executor is OFF; off turns it off."""
+    from csb.adapters.control_socket import ControlSocketServer
+    st = {"on": False}
+    calls, stops = [], []
+
+    async def fake_stop():
+        stops.append(1)
+    monkeypatch.setattr(c, "stop_executor_units", fake_stop)  # never run the real systemctl
+
+    def handler(req):
+        calls.append(req)
+        if req["op"] == "status":
+            return {"ok": True, "on": st["on"], "since": None, "aliases": ["web-1", "prod-db"], "inflight": 0}
+        if req["op"] == "set_on":
+            st["on"] = req["on"]
+        return {"ok": True}
     app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
-    conf = app.targets._payload("web-1").gate_conf
-    assert "mode=enforce\n" in conf and "deny=rm -rf /*" in conf and "mode=open" not in conf
+    sock = c.control_socket_path(app.cfg)
+    async with FakeExecutorServer(tmp_path / "ex.sock", handler):
+        ctl = ControlSocketServer(sock, c.control_ops(app))
+        await ctl.start()
+        try:
+            with pytest.raises(BridgeDisabledError):  # the daemon cannot turn the executor ON
+                await c.run_op(app, "on")
+            st["on"] = True  # what the owner/root CLI does first
+            assert (await c.run_op(app, "on"))["enabled"] is True
+            assert (await c.run_op(app, "status"))["server"] == "running" and (await c.run_op(app, "status"))["executor"]["on"] is True
+            assert await c.run_op(app, "pending") == []
+            with pytest.raises(CsbError) as e:
+                await c.run_op(app, "approve", {"id": "abc"})
+            assert e.value.code == "approval_not_found"
+            assert (await c.run_op(app, "off"))["enabled"] is False and st["on"] is False
+            assert any(r["op"] == "set_on" and r["on"] is False and r["reason"] == "off" for r in calls)
+            st["on"] = True
+            assert (await c.run_op(app, "panic"))["executor_off"] is True and st["on"] is False and stops == [1]
+            with pytest.raises(PanicLockedError):
+                await c.run_op(app, "on")
+        finally:
+            await ctl.stop()
+
+
+async def test_daemon_request_hints_when_daemon_is_down(tmp_path, monkeypatch):
+    def _missing(n):  # never reach a real daemon of a service user that exists on the dev host
+        raise KeyError(n)
+    monkeypatch.setattr(c.pwd, "getpwnam", _missing)
+    app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
+    with pytest.raises(CsbError, match="daemon not reachable"):
+        await c.daemon_request(app.cfg, app.store, "status")
+
+
+async def test_executor_down_fails_closed_on_enable(tmp_path):
+    app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
+    with pytest.raises(ExecutorUnavailableError):
+        await app.bridge.enable()
+    assert app.state.view().enabled is False
+
+
+def test_cloudflared_ingress_written_by_the_controller_matches_drift_detection(tmp_path):
+    """The daemon rewrites cloudflared.yml on on/off: it must use the state-relative credential path like `config apply` (else config_drift at restart)."""
+    from csb.config import drift
+    from csb.config.loader import config_hash
+    cfg = sample_config()
+    cfg = cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t", "credentials_file": "tunnel-credentials.json"})})
+    ctl = c._tunnel_cloudflare(cfg, tmp_path)
+    assert ctl._render(False) == drift.expected_artefacts(cfg, tmp_path, ingress_enabled=False)[tmp_path / "cloudflared.yml"]
+    assert config_hash(cfg) in ctl._render(True)

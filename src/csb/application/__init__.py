@@ -4,34 +4,30 @@ Wired to adapters by `csb.composition` (the only module that imports adapters). 
 
 Public use cases (constructor args are keyword-only and injected by composition):
 
-  SetBridgeState.enable(*, actor="cli", clear_panic=False) -> BridgeStatus   # raises PanicLockedError while locked
+  SetBridgeState.enable(*, actor="cli", clear_panic=False) -> BridgeStatus   # raises PanicLockedError while locked; needs the executor ON (owner/root `csb on`)
   SetBridgeState.disable(*, actor="cli") -> BridgeStatus                      # same use case the idle loop calls
-  Panic.trigger(*, actor="cli") -> PanicReport                               # disable + ingress off + key revoked + steps
+  Panic.trigger(*, actor="cli") -> PanicReport                               # executor off + units stopped + grants revoked + ingress off
   Status.get() -> StatusReport (.as_dict()) ; Status.brief() -> dict
   BridgeStateService.view() -> BridgeStatus ; .ensure_serving() (BridgeDisabledError/PanicLockedError)
   ExecuteCommand.execute(*, tool, alias, argv, reason, caller) / .poll(*, approval_id, caller)   (via BridgeFacade: ToolFacade)
   DecideApproval.apply(approval_id, decision) / .cancel_all(reason)
   CheckDrift.run(*, raise_on_drift=False) -> list[str] ; ConfigApply.run(*, dry_run=False) -> list[str]
-  AliasAdmin.list() / .add(name, draft, *, confirm, expected_fingerprint=None) / .remove(name) / .test(name)
-  TargetAdmin.plan(alias, *, via) / .install(alias, *, via, dry_run=False) / .uninstall(alias, *, via) / .status(alias, *, via)
+  AliasAdmin.list() / .add(name, read_patterns=()) / .remove(name) / .test(name)
   TunnelAdmin.setup() / .status() ; ServiceAdmin.install(*, start=True) / .uninstall() / .status() / .start() / .stop()
-  KeyAdmin.generate(*, force=False) / .show_pub() / .rotate(*, commit=False)
   Serve.run(run_server, stop_server, *, start_enabled=False)
 """
 from .alias_admin import AliasAdmin
 from .bridge_state import BridgeStateService, BridgeStatus, SetBridgeState
 from .config_admin import CheckDrift, ConfigApply
 from .decide_approval import ApprovalBook, DecideApproval
-from .execute_command import MCP_WAIT_S, EgressResolver, ExecuteCommand
+from .execute_command import MCP_WAIT_S, ExecuteCommand
 from .facade import BridgeFacade
 from .idle import IdleMonitor
-from .key_admin import KeyAdmin, KeyStore
 from .panic import Panic, PanicReport
 from .request_approval import MAX_PENDING_APPROVALS, RequestApproval
 from .serve import Serve
 from .status import Metrics, Status, StatusCache, StatusReport
-from .subscribers import AuditedBus, NotifySubscriber, wire
-from .target_admin import TargetAdmin, TargetPayload
+from .subscribers import AuditedBus, wire
 from .tunnel_admin import ServiceAdmin, TunnelAdmin
 
 __all__ = [
@@ -46,13 +42,9 @@ __all__ = [
     "CheckDrift",
     "ConfigApply",
     "DecideApproval",
-    "EgressResolver",
     "ExecuteCommand",
     "IdleMonitor",
-    "KeyAdmin",
-    "KeyStore",
     "Metrics",
-    "NotifySubscriber",
     "Panic",
     "PanicReport",
     "RequestApproval",
@@ -62,8 +54,6 @@ __all__ = [
     "Status",
     "StatusCache",
     "StatusReport",
-    "TargetAdmin",
-    "TargetPayload",
     "TunnelAdmin",
     "wire",
 ]

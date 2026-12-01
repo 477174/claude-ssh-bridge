@@ -11,7 +11,6 @@
 - `reuse` => store revokes whole grant (reason "reuse"); caller publishes `TokenReuseDetected` + `SessionRevoked`, returns `invalid_grant`.
 - `reuse_in_grace` => caller returns 400 `invalid_grant`; NOTHING revoked, no tokens issued, successor stays valid. Default `refresh_reuse_grace_s` = 10.
 - `take_code(code_hash, now) -> CodeTake(code, reused)`: single-use atomic. First call: `code` set, `reused=False`. Replay: `reused=True` and `code` still returned (to learn grant_id for revocation => revoke grant, `TokenReuseDetected`, invalid_grant). Replay is reported even past ttl. Unknown, or fresh but expired: `code=None, reused=False`.
-- Consent code (Amendment 5): `domain.consent.new_code()` -> `XXXX-XXXX` (alphabet without 0/O/1/I/L). Stored PLAINTEXT in `AuthTxn.consent_code` ONLY because it is a short-lived display code: TTL = authorization txn TTL (`login_ttl_s`); set to `None` in the same `update_txn` that sets `consent="approved"` (expired txns are invisible to `get_txn`/`pending_consents` and removed by `gc`); never logged, audited or notified (`ConsentRequested` has no code). Lookup compares sha256 of `consent.normalize(code)`; `approve_consent` is case-insensitive and ignores `-`. Shown only on the login page while `consent == "pending"`.
 - Refresh token format (Amendment 5): `"<grant_id>.<secret>"`. Only the `<secret>` part is hashed/stored; the `grant_id` prefix is not secret (used to locate the grant).
 - `load_code` = `OAuthStore.peek_code(code_hash, now)` (read-only: None if unknown/used/expired; no in-process cache, multi-process safe). Only `exchange_code` calls `take_code`.
 - `LoginResult(status="locked", retry_after_s)` => oauth_login maps to HTTP 429 + `Retry-After`; `LoginLockedError` is not used by the login adapter.
@@ -26,7 +25,6 @@
 | TokenReuseDetected | exchange_code / refresh on `reuse` (WP3) | audit, notifier |
 | LoginFailed / LoginLockedOut | login (WP3) | audit (+notifier for lockout) |
 | SessionRevoked | revoke/panic/off/totp reset (WP3/WP6) | audit |
-| ConsentRequested | begin_authorization when consent pending (WP3) | audit, notifier (message: client name, expiry, "csb consent <code>" hint WITHOUT code) |
 
 Wire all in `application/subscribers.py::wire`; `test_events` requires a producer and a consumer for each.
 
@@ -48,6 +46,5 @@ Composition (WP5, composition.py, only when `auth.mode == builtin`):
 
 Doctor (WP5): builtin checks: totp secret exists/confirmed/0600/owned by service user; oauth.db 0600 + schema version; issuer/canonical resource https + hostname; `auth.builtin` allowlists non-empty; tunnel path routes `/.well-known/*`, `/authorize`, `/token`, `/register`, `/login*` publicly (no Access policy blocking them).
 
-CLI (WP6): `csb auth totp enroll [--reset]` / `confirm` / `unlock`, `csb consent <code>`, `csb sessions [--json]`, `csb revoke <all|client_id|grant_id|prefix>`; `csb init` builtin default. `--json` envelope, exit codes per errors.py (ConsentNotFoundError, SessionNotFoundError, TotpNotEnrolledError).
 
 Docker e2e (WP7): config.builtin.toml; flow DCR -> /authorize -> login page (TOTP from enrolled secret) -> `csb consent` -> code -> /token (PKCE) -> /mcp with bearer -> refresh rotation + reuse => grant revoked; unauth /mcp => 401 + `WWW-Authenticate` resource_metadata; lockout => 429 + Retry-After; panic => tokens rejected.

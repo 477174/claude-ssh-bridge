@@ -1,41 +1,35 @@
-"""Test harness: the application layer wired with the shared fakes (no adapters)."""
+"""Test harness: the application layer wired with the shared fakes (no adapters). Amendment 13: SshExecutor/ExecutorControl = FakeExecutor."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from csb import application as app
-from csb.config.schema import AliasCfg, ApprovalCfg, BridgeCfg, Config, ServerCfg
+from csb.config.schema import ApprovalCfg, BridgeCfg, Config, ServerCfg
 from csb.ports import AccessClaims, ApprovalChannel, ApprovalDecision, ApprovalRequest, SshResult
+from tests.fakes.executor import FakeExecutor
 from tests.fakes.ports import (
     FakeApprovalChannel,
     FakeAuditSink,
     FakeClock,
     FakeConfigStore,
     FakeEventBus,
-    FakeNotifier,
-    FakeSshExecutor,
     FakeTunnelController,
 )
-from tests.fakes.samples import EMAIL, HOST_FP, HOST_KEY, ISSUER, T0, sample_config
-
-GOOD_IP = "198.51.100.7"
+from tests.fakes.samples import EMAIL, ISSUER, T0, sample_config
 
 
-def alias(cidr: str = "198.51.100.7/32", **kw: Any) -> AliasCfg:
-    return AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY,
-                    egress_cidrs=(cidr,), **kw)
-
-
-def make_cfg(*, rate: int = 20, concurrent: int = 2, ttl: int = 10, idle_min: int = 1) -> Config:
+def make_cfg(*, rate: int = 20, concurrent: int = 2, ttl: int = 10, idle_min: int = 1, mode: str = "none",
+             revoke_on_off: bool = True) -> Config:
+    from csb.config.schema import AliasCfg
     return sample_config(
         server=ServerCfg(rate_limit_per_min=rate, max_concurrent=concurrent),
-        approval=ApprovalCfg(channels=("cli",), ttl_s=ttl),
-        bridge=BridgeCfg(idle_auto_off_minutes=idle_min),
-        aliases={"web-1": alias(), "open-1": alias(read_without_approval=True), "bad-egress": alias("203.0.113.9/32")},
+        approval=ApprovalCfg(channels=("cli",), ttl_s=ttl, mode=mode),
+        bridge=BridgeCfg(idle_auto_off_minutes=idle_min, revoke_on_off=revoke_on_off),
+        aliases={"web-1": AliasCfg(), "prod-db": AliasCfg(read_patterns=("hostname",))},
     )
 
 
@@ -60,11 +54,11 @@ class ScriptedChannel:
         self.cancelled.append(approval_id)
 
 
-class GatedSsh(FakeSshExecutor):
+class GatedExecutor(FakeExecutor):
     """run() blocks until `gate` is set (concurrency tests)."""
 
     def __init__(self) -> None:
-        super().__init__(known=("web-1", "open-1", "bad-egress"))
+        super().__init__(("web-1", "prod-db"), on=True)
         self.gate = asyncio.Event()
 
     async def run(self, req: Any) -> SshResult:
@@ -72,10 +66,23 @@ class GatedSsh(FakeSshExecutor):
         return await super().run(req)
 
 
-class FailingSsh(FakeSshExecutor):
+class FailingExecutor(FakeExecutor):
     async def run(self, req: Any) -> SshResult:
         from csb.errors import SshTimeoutError
         raise SshTimeoutError("boom")
+
+
+class FakeOAuth:
+    """Only the revoke surface the use cases touch (OAuthService.revoke_all)."""
+
+    def __init__(self, count: int = 3, fail: bool = False) -> None:
+        self.count, self.fail, self.calls = count, fail, []
+
+    async def revoke_all(self, reason: str, *, actor: str) -> int:
+        self.calls.append((reason, actor))
+        if self.fail:
+            raise OSError("store down")
+        return self.count
 
 
 @dataclass
@@ -85,7 +92,7 @@ class World:
     inner: FakeEventBus
     bus: app.AuditedBus
     audit: FakeAuditSink
-    ssh: FakeSshExecutor
+    ssh: FakeExecutor
     channel: Any
     channels: list[Any]
     tunnel: FakeTunnelController
@@ -99,10 +106,10 @@ class World:
     execute: app.ExecuteCommand
     facade: app.BridgeFacade
     status: app.Status
-    notifier: FakeNotifier
     metrics: app.Metrics
     cache: app.StatusCache
-    revoked: list[int] = field(default_factory=list)
+    oauth: FakeOAuth
+    unit_stops: list[int] = field(default_factory=list)
 
     def events(self, cls: type) -> list[Any]:
         return [e for e in self.inner.published if isinstance(e, cls)]
@@ -120,15 +127,15 @@ class World:
 
 
 def make_world(tmp_path: Path, *, cfg: Config | None = None, enabled: bool = True, channels: Sequence[ApprovalChannel] | None = None,
-               ssh: FakeSshExecutor | None = None, audit_fail: bool = False, wait_s: float = 5.0,
-               egress_ip: str | None = GOOD_IP, grant_channels: Sequence[str] = ("cli",),
-               allow_inline: Callable[[str], bool] = lambda alias: False) -> World:
+               ssh: FakeExecutor | None = None, audit_fail: bool = False, wait_s: float = 5.0, executor_on: bool = True,
+               oauth: FakeOAuth | None = None) -> World:
     cfg = cfg or make_cfg()
     clock = FakeClock()
     inner = FakeEventBus()
     audit = FakeAuditSink(clock, fail=audit_fail)
     bus = app.AuditedBus(inner, audit)
-    ssh = ssh or FakeSshExecutor(known=("web-1", "open-1", "bad-egress"))
+    ssh = ssh or FakeExecutor(tuple(cfg.aliases), on=executor_on and enabled)
+    oauth = oauth or FakeOAuth()
     chans = list(channels) if channels is not None else [FakeApprovalChannel("cli", clock)]
     tunnel = FakeTunnelController()
     store = FakeConfigStore(cfg, tmp_path)
@@ -137,24 +144,23 @@ def make_world(tmp_path: Path, *, cfg: Config | None = None, enabled: bool = Tru
     book = app.ApprovalBook(clock)
     decide = app.DecideApproval(book=book, clock=clock, bus=bus)
     bridge = app.SetBridgeState(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=cfg.tunnel.hostname,
-                                cancel_pending=decide.cancel_all)
-    revoked: list[int] = []
+                                cancel_pending=decide.cancel_all, executor=ssh, oauth=oauth,  # type: ignore[arg-type]
+                                revoke_on_off=cfg.bridge.revoke_on_off)
+    unit_stops: list[int] = []
+
+    async def stop_units() -> None:
+        unit_stops.append(1)
     panic = app.Panic(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=cfg.tunnel.hostname,
-                      cancel_pending=decide.cancel_all, revoke_key=lambda: revoked.append(1), aliases=sorted(cfg.aliases))
+                      cancel_pending=decide.cancel_all, executor=ssh, stop_executor_units=stop_units, oauth=oauth)  # type: ignore[arg-type]
     idle = app.IdleMonitor(idle_minutes=cfg.bridge.idle_auto_off_minutes, clock=clock, state=state,
-                           pending_count=book.pending_count, disable=lambda a: bridge.disable(actor=a))
-    approvals = app.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=chans, clock=clock, bus=bus, book=book, decide=decide,
-                                   grant_channels=grant_channels, allow_inline=allow_inline)
-
-    async def ip(_: str, __: AliasCfg) -> str | None:
-        return egress_ip
-
-    execute = app.ExecuteCommand(cfg=cfg, clock=clock, bus=bus, ssh=ssh, state=state, book=book, approvals=approvals,
-                                 decide=decide, idle=idle, egress_ip=ip, wait_s=wait_s)
-    metrics, cache, notifier = app.Metrics(), app.StatusCache(), FakeNotifier()
-    app.wire(bus, notify=app.NotifySubscriber([notifier], clock, cfg.policy.redact_patterns, cfg.audit.max_arg_chars),
-             metrics=metrics, cache=cache, idle=idle)
-    status = app.Status(state=state, cache=cache, metrics=metrics, pending=book.pending_count, tunnel=tunnel, audit=audit)
+                           pending_count=book.pending_count, disable=lambda a: bridge.disable(actor=a, reason="idle"))
+    use_approval = cfg.approval.mode != "none"
+    approvals = app.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=chans, clock=clock, bus=bus, book=book, decide=decide)
+    execute = app.ExecuteCommand(cfg=cfg, clock=clock, bus=bus, ssh=ssh, state=state, idle=idle, wait_s=wait_s,
+                                 **({"book": book, "approvals": approvals, "decide": decide} if use_approval else {}))
+    metrics, cache = app.Metrics(), app.StatusCache()
+    app.wire(bus, metrics=metrics, cache=cache, idle=idle)
+    status = app.Status(state=state, cache=cache, metrics=metrics, pending=book.pending_count, tunnel=tunnel, audit=audit, executor=ssh)  # type: ignore[arg-type]
     facade = app.BridgeFacade(cfg=cfg, execute=execute, state=state, status=status, idle=idle)
     return World(cfg, clock, inner, bus, audit, ssh, chans[0] if chans else None, chans, tunnel, store, state, book,
-                 decide, bridge, panic, idle, execute, facade, status, notifier, metrics, cache, revoked)
+                 decide, bridge, panic, idle, execute, facade, status, metrics, cache, oauth, unit_stops)

@@ -1,4 +1,4 @@
-"""H5: idle auto-off survives host suspend (monotonic frozen), status/list never count as activity, loop fires, locks vault."""
+"""H5: idle auto-off survives host suspend (monotonic frozen), status/list never count as activity, loop fires, revokes grants + executor off."""
 from __future__ import annotations
 
 import asyncio
@@ -40,13 +40,11 @@ async def test_h5_status_does_not_touch(tmp_path):
     assert await w.idle.check() is True
 
 
-async def test_h5_idle_calls_lock_idle(tmp_path):
+async def test_h5_idle_turns_executor_off_and_revokes(tmp_path):
     w = make_world(tmp_path)
-    locked: list[str] = []
-    w.idle._lock = locked.append
     w.clock.advance(61)
     assert await w.idle.check() is True
-    assert locked == ["idle"]
+    assert w.ssh.on is False and w.oauth.calls == [("idle", "idle")] and w.events(ev.GrantsRevoked)[0].reason == "idle"
 
 
 async def test_h5_idle_loop_fires(tmp_path):

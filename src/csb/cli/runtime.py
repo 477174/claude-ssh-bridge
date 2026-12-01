@@ -16,14 +16,10 @@ from typing import Any
 import httpx
 
 from csb.config.schema import Config
-from csb.ports import CloudflareApi, ConfigStore, ServiceUserManager, SshConfigResolver
+from csb.ports import CloudflareApi, ConfigStore, ExecutorControl, ServiceUserManager
 
 Confirm = Callable[[str], Awaitable[bool]]
 HTTP_TIMEOUT_S = 5.0
-
-
-async def _no_unlock(app: Any, announce: Callable[[str], None], passphrase: str | None = None) -> bool:
-    return False
 
 
 @dataclass
@@ -31,16 +27,16 @@ class Runtime:
     store: Callable[[Path | None], ConfigStore]  # config store for --config (no config required to exist)
     build: Callable[..., Any]  # (config_path, confirm=None) -> composition.App
     run_op: Callable[[Any, str, dict[str, Any] | None], Awaitable[Any]]  # control socket, local fallback for on/off/panic/status
-    control_socket_path: Callable[[Path], Path]  # state_dir -> socket path
+    control_socket_path: Callable[[Config], Path]  # cfg -> daemon control socket path (beside the executor socket)
     serve: Callable[[Path | None, bool, Collection[int] | None], Awaitable[None]]  # (config_path, start_enabled, allowed_uids; None = default {euid, 0})
-    egress_ip: Callable[[Any, str], Awaitable[str | None]]  # (app, alias) -> current egress IP
-    keygen: Callable[[Path], str]  # create bridge key, returns public line (init)
+    executor: Callable[[Config], ExecutorControl]  # (cfg) -> executor admin client (owner/root `csb on|off|panic|status`; no App is built)
+    daemon_op: Callable[[Config, ConfigStore, str, dict[str, Any] | None], Awaitable[Any]]  # control socket of the daemon (service user's state dir), no fallback
+    stop_executor_units: Callable[[], Awaitable[None]]  # panic: systemctl stop csb-executor.socket/.service (root)
     validate_providers: Callable[[Config], None]  # provider-specific config hooks
     cf_api: Callable[[str, str | None, bool], CloudflareApi]  # (token, account_id, dry_run)
     http_status: Callable[[str], Awaitable[int]]
     jwks_status: Callable[[Config], Awaitable[str]]  # "ok" | failure text
     jwt_selftest: Callable[[Config], Awaitable[str]]  # raises on failure
-    ssh_resolver: Callable[[str], SshConfigResolver]  # (ssh_bin) -> `ssh -G` resolver
     service_users: Callable[[Confirm], ServiceUserManager]  # (confirm(plan)) -> manager
     edit: Callable[[Path], None]
     # builtin OAuth seam (docs/OAUTH-RUNTIME-API.md); defaults keep non-builtin callers/fakes valid
@@ -49,9 +45,7 @@ class Runtime:
     root_ops: Callable[[], Any] = field(default=lambda: None)  # () -> root_checks-like module (composition-provided; WP-E harden/doctor)
     service_home: Callable[[str], str] = field(default=lambda user: str(Path("~" + user).expanduser()))  # home dir of the service user
     root_doctor: Callable[[Config], Callable[[], Awaitable[Any]]] = field(default=lambda cfg: _no_root_checks)  # (cfg) -> async probe of the root-only doctor checks
-    root_targets: Callable[[Path | None, Callable[[str], Awaitable[bool]]], Any] | None = None  # (config_path, confirm) -> TargetAdmin for the root CLI (D4)
     service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
-    unlock: Callable[..., Awaitable[bool]] = _no_unlock  # (app, announce(text)) -> prompted+unlocked (H14; adapters stay in composition)
 
 
 async def _no_root_checks() -> list[tuple[str, str, str]]:
@@ -123,34 +117,32 @@ def _edit(path: Path) -> None:
 def real_runtime() -> Runtime:
     from csb import composition as c
     from csb.cli.selftest import jwt_selftest
-    from csb.config.loader import discover_config_path, expand
+    from csb.config.loader import discover_config_path
     from csb.config.store import TomlConfigStore
 
     def store(p: Path | None) -> ConfigStore:
         return TomlConfigStore(p or discover_config_path())
-
-    async def egress(app: Any, alias: str) -> str | None:
-        res: str | None = await app.egress(alias, app.cfg.aliases[alias])
-        return res
 
     async def serve(path: Path | None, start_enabled: bool, allowed_uids: Collection[int] | None) -> None:
         await c.serve(path, start_enabled=start_enabled, allowed_uids=allowed_uids)
 
     return Runtime(
         store=store, build=c.build, run_op=c.run_op, control_socket_path=c.control_socket_path, serve=serve,
-        egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
-        validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
+        executor=c.build_executor, daemon_op=c.daemon_request, stop_executor_units=c.stop_executor_units,
+        validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run),
+        http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
         jwt_selftest=_selftest(jwt_selftest), oauth_service=lambda app: c.oauth_of(app), oauth_doctor=c.oauth_doctor_probe,
-        service_owner=c.service_owner, root_ops=c.root_ops, root_targets=c.build_root_targets, root_doctor=lambda cfg: c.root_doctor_probe(cfg, Path()), unlock=c.unlock_cli, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+        service_owner=c.service_owner, root_ops=c.root_ops, root_doctor=lambda cfg: c.root_doctor_probe(cfg, Path()),
+        service_users=c.build_service_user_manager, edit=_edit)
 
 
 # ---- H11: root runs as the service user ----
 DELEGATED_ENV = "CSB_DELEGATED"
-# in-process as root (target ...: the owner's own ssh via root + ticket keys from the unlocked daemon, D4): they touch root-owned things only (config, /etc, units) or merge root checks (doctor); every other command is
+# in-process as root: owner/root authority over the executor (on/off/panic/status talk to the executor socket and the daemon's control
+# socket, no App is built), root-owned things (config, /etc, units) or merged root checks (doctor); every other command is
 # delegated to the service user. `service install` does its root steps, then re-execs itself as the service user (force=True).
-ROOT_ONLY = {("setup", None), ("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"), ("config", "edit"),
-             ("target", "plan"), ("target", "install"), ("target", "uninstall"), ("target", "status"), ("target", "rotate-ticket-key"),
-             ("target", "prune-backups")}
+ROOT_ONLY = {("setup", None), ("migrate", None), ("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"),
+             ("config", "edit"), ("on", None), ("off", None), ("panic", None), ("status", None), ("alias", "add"), ("alias", "remove")}
 _VALUE_OPTS = {"--config"}
 
 

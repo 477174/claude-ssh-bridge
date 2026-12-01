@@ -18,7 +18,6 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from csb.adapters.approval_elicitation import CURRENT_REQUEST_ID, CURRENT_SESSION
 from csb.config.schema import OAUTH_SCOPE, AuthCfg, ServerCfg
 from csb.errors import AccessDeniedError, ConfigError, CsbError
 from csb.events import AccessDenied
@@ -162,15 +161,10 @@ def _caller(ctx: Context) -> AccessClaims:  # type: ignore[type-arg]
 
 async def _run(ctx: Context, call: Callable[[AccessClaims], Awaitable[Any]]) -> Any:  # type: ignore[type-arg]
     caller = _caller(ctx)
-    tok = CURRENT_SESSION.set(ctx.session)
-    rtok = CURRENT_REQUEST_ID.set(ctx.request_id)
     try:
         return await call(caller)
     except CsbError as exc:
         raise ToolError(f"{exc.code}: {exc}") from exc
-    finally:
-        CURRENT_REQUEST_ID.reset(rtok)
-        CURRENT_SESSION.reset(tok)
 
 
 def build_mcp(facade: ToolFacade, server: ServerCfg, public_hostname: str) -> FastMCP:
@@ -178,7 +172,7 @@ def build_mcp(facade: ToolFacade, server: ServerCfg, public_hostname: str) -> Fa
         raise ConfigError("server must bind 127.0.0.1")
     mcp = FastMCP(
         "csb", host=server.bind_host, port=server.port, streamable_http_path=server.path,
-        stateless_http=False,  # elicitation needs a stateful session (docs/contract-requests/WP4.md)
+        stateless_http=False,  # stateful sessions (unchanged wire behaviour for connected clients)
         # Host check is done by AuthMiddleware (public hostname + loopback)
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )

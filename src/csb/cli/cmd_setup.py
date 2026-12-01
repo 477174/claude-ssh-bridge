@@ -29,26 +29,37 @@ def _sudo_cmd(argv: list[str]) -> str:
     return " ".join(["sudo", "csb", "setup", *argv[argv.index("setup") + 1:]]) if "setup" in argv else SUDO_CMD
 
 
+def _root_dir(p: Path) -> bool:
+    try:
+        st = os.stat(p.parent)
+    except OSError:
+        return False
+    return st.st_uid == 0 and not st.st_mode & 0o022
+
+
 def _default_config() -> Path:
-    """--config > $CSB_CONFIG > the root-owned pointer /etc/csb/config-path (an existing install) > /etc/csb/config.toml (fresh host)."""
+    """--config > $CSB_CONFIG > the root-owned pointer /etc/csb/config-path (an existing install) > /etc/csb/config.toml (fresh host).
+    A pointer target whose directory is not root-owned (old install under the service user's home) is replaced by /etc/csb/config.toml:
+    the executor refuses a config the service user could rewrite."""
     if os.environ.get("CSB_CONFIG"):
         return Path(os.environ["CSB_CONFIG"])
     try:
-        return read_config_pointer() or Path(DEFAULT_CONFIG)
+        ptr = read_config_pointer()
     except CsbError:
-        return Path(DEFAULT_CONFIG)
+        ptr = None
+    return ptr if ptr is not None and _root_dir(ptr) else Path(DEFAULT_CONFIG)
 
 
 def build_options(**kw: Any) -> SetupOptions:
     return SetupOptions(assume_yes=kw["yes"], check_only=kw["check"], reconfigure=tuple(kw["reconfigure"] or ()),
                         aliases=_csv(kw["aliases"]), hostname=kw["hostname"], tunnel_name=kw["tunnel_name"],
                         service_user=kw["service_user"], allow_wsl_automount=kw["allow_wsl_automount"],
-                        consent_timeout_s=kw["consent_timeout"], skip_consent=kw["skip_consent"])
+                        first_grant_timeout_s=kw["first_grant_timeout"], owner=kw.get("owner"), migrate_only=kw.get("migrate_only", False))
 
 
-async def _drive(st: Any, opts: SetupOptions, prompter: Any, config_path: Path, u: ui.Ui, runner: Any) -> int:
+async def _drive(st: Any, opts: SetupOptions, prompter: Any, config_path: Path, u: ui.Ui, runner: Any, answers: dict[str, Any] | None = None) -> int:
     """Uses the SetupRunner (WP-A): `plan(ctx)` -> [(step, StepState)], `run(ctx)` -> [(step, changed)] (stops at the first failure)."""
-    ctx = SetupContext(opts, config_path, {})
+    ctx = SetupContext(opts, config_path, dict(answers or {}))
     plan = await runner.plan(ctx)
     rows = [(s.id, s.title, state) for s, state in plan]
     rs.render_checklist(u, rows)
@@ -56,14 +67,17 @@ async def _drive(st: Any, opts: SetupOptions, prompter: Any, config_path: Path, 
         return 0 if all(r[2].status == "done" for r in rows) else 1
     results = await runner.run(ctx)
     titles = {s.id: s.title for s, _ in plan}
-    rs.render_summary(u, [(titles.get(getattr(r, "step", r[0] if isinstance(r, tuple) else ""), "step"),
-                           bool(getattr(r, "changed", r[1] if isinstance(r, tuple) else False))) for r in results],
+    def _id(r: Any) -> str:
+        s = getattr(r, "step", r[0] if isinstance(r, tuple) else "")
+        return str(getattr(s, "id", s))
+
+    rs.render_summary(u, [(titles.get(_id(r), _id(r)), bool(getattr(r, "changed", r[1] if isinstance(r, tuple) else False))) for r in results],
                       ctx.answers.get("connector_url"))
     return 0
 
 
 def run_setup(st: Any, opts: SetupOptions, *, euid: int | None = None, interactive: bool | None = None, prompter: Any = None,
-              runner: Any = None) -> int:
+              runner: Any = None, dry_run: bool = False) -> int:
     u = st.view(err=True)
     if (os.geteuid() if euid is None else euid) != 0:
         rs.render_not_root(u, _sudo_cmd(sys.argv))
@@ -75,7 +89,7 @@ def run_setup(st: Any, opts: SetupOptions, *, euid: int | None = None, interacti
         from csb.composition import build_setup
         runner = build_setup(opts, prompter, cfg_path, on_event=lambda ev: rs.event_line(u, ev))
     try:
-        return asyncio.run(_drive(st, opts, prompter, cfg_path, u, runner))
+        return asyncio.run(_drive(st, opts, prompter, cfg_path, u, runner, {"dry_run": True} if dry_run else None))
     except CsbError as e:
         step = str(getattr(e, "details", {}).get("step", "?")) if isinstance(getattr(e, "details", None), dict) else "?"
         hint = getattr(e, "details", {}).get("fix_hint") if isinstance(getattr(e, "details", None), dict) else None
@@ -91,20 +105,33 @@ def register(app: typer.Typer) -> None:
     def setup(ctx: typer.Context,
               check: Annotated[bool, typer.Option("--check", help="detect only; exit 0 if all done else 1")] = False,
               reconfigure: Annotated[list[str] | None, typer.Option("--reconfigure", help="STEP to force re-run (repeat)")] = None,
-              yes: Annotated[bool, typer.Option("--yes", help="accept install plans (never consent/host-key/WSL automount)")] = False,
-              aliases: Annotated[str | None, typer.Option("--aliases", help="a,b: aliases to expose")] = None,
+              yes: Annotated[bool, typer.Option("--yes", help="accept plans (never the WSL automount change)")] = False,
+              aliases: Annotated[str | None, typer.Option("--aliases", help="a,b: ssh aliases to expose")] = None,
               hostname: Annotated[str | None, typer.Option("--hostname")] = None,
               tunnel_name: Annotated[str | None, typer.Option("--tunnel-name")] = None,
               service_user: Annotated[str, typer.Option("--service-user")] = "csb",
+              owner: Annotated[str | None, typer.Option("--owner", help="account whose ~/.ssh the executor uses (default: SUDO_USER, else root)")] = None,
+              migrate_only: Annotated[bool, typer.Option("--migrate-only", help="only clean up an old (gate/vault) install")] = False,
               allow_wsl_automount: Annotated[bool, typer.Option("--allow-wsl-automount")] = False,
-              skip_consent: Annotated[bool, typer.Option("--skip-consent")] = False,
-              consent_timeout: Annotated[int, typer.Option("--consent-timeout", min=1, help="seconds")] = 300) -> None:
-        """Guided setup (run with sudo; re-runnable; --check to inspect)."""
+              first_grant_timeout: Annotated[int, typer.Option("--first-grant-timeout", min=0, help="seconds to wait for the first Claude connection (0 = do not wait)")] = 600) -> None:
+        """Guided setup (run with sudo; re-runnable; --check to inspect). Asks only: which aliases + the TOTP code."""
         st = S(ctx)
         opts = build_options(yes=yes or st.yes, check=check, reconfigure=reconfigure, aliases=aliases, hostname=hostname,
                              tunnel_name=tunnel_name, service_user=service_user, allow_wsl_automount=allow_wsl_automount,
-                             skip_consent=skip_consent, consent_timeout=consent_timeout)
+                             first_grant_timeout=first_grant_timeout, owner=owner, migrate_only=migrate_only)
         raise typer.Exit(run_setup(st, opts))
+
+    @app.command("migrate")
+    def migrate(ctx: typer.Context,
+                dry_run: Annotated[bool, typer.Option("--dry-run", help="print what would be done; change nothing")] = False,
+                yes: Annotated[bool, typer.Option("--yes")] = False,
+                owner: Annotated[str | None, typer.Option("--owner")] = None,
+                service_user: Annotated[str, typer.Option("--service-user")] = "csb") -> None:
+        """Clean up an old (gate/vault) install: targets keep every non-csb line (= `setup --migrate-only`)."""
+        st = S(ctx)
+        opts = build_options(yes=yes or st.yes, check=False, reconfigure=None, aliases=None, hostname=None, tunnel_name=None,
+                             service_user=service_user, allow_wsl_automount=False, first_grant_timeout=0, owner=owner, migrate_only=True)
+        raise typer.Exit(run_setup(st, opts, dry_run=dry_run))
 
 
 __all__ = ["build_options", "register", "run_setup"]

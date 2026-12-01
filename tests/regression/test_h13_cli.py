@@ -5,7 +5,7 @@ import pytest
 import typer
 
 from csb.cli.state import State
-from csb.errors import BridgeLockedError, HostKeyMismatchError, UnlockFailedError
+from csb.errors import BridgeDisabledError, ExecutorUnavailableError, HostKeyMismatchError
 
 
 def test_h13_json_unchanged(capsys):
@@ -13,19 +13,19 @@ def test_h13_json_unchanged(capsys):
     st.out({"b": 1, "a": [2]}, "text", kind="status")
     assert capsys.readouterr().out.strip() == '{"data": {"a": [2], "b": 1}, "ok": true}'
     with pytest.raises(typer.Exit):
-        raise st.fail(BridgeLockedError("locked"))
-    assert json.loads(capsys.readouterr().out) == {"error": {"code": "bridge_locked", "message": "locked"}, "ok": False}
+        raise st.fail(ExecutorUnavailableError("down"))
+    assert json.loads(capsys.readouterr().out) == {"error": {"code": "executor_unavailable", "message": "down"}, "ok": False}
 
 
-@pytest.mark.parametrize("exc,code", [(BridgeLockedError, 27), (UnlockFailedError, 28), (HostKeyMismatchError, 22)])
+@pytest.mark.parametrize("exc,code", [(ExecutorUnavailableError, 32), (BridgeDisabledError, 13), (HostKeyMismatchError, 22)])
 def test_h13_exit_codes_unchanged(exc, code):
     assert State().fail(exc("x")).exit_code == code
 
 
 def test_h13_error_has_next_hint(capsys):
-    State().fail(BridgeLockedError("vault locked"))
+    State().fail(BridgeDisabledError("bridge is disabled"))
     err = capsys.readouterr().err
-    assert "error[bridge_locked]: vault locked" in err and "next: csb on" in err
+    assert "error[bridge_disabled]: bridge is disabled" in err and "next: sudo csb on" in err
 
 
 def test_h13_legacy_text_still_works(capsys):

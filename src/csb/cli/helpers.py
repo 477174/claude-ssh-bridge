@@ -51,7 +51,7 @@ def ensure_service_user(st: State, name: str, *, interactive: bool = True) -> st
             hint = mgr.plan_create(name)
         except CsbError:
             hint = "unsupported on this platform"
-        typer.echo(f"WARNING: service user {name!r} NOT created ({e}). Running in DEGRADED same-user mode: the bridge key "
+        typer.echo(f"WARNING: service user {name!r} NOT created ({e}). Running in DEGRADED same-user mode: the state-dir secrets "
                 "and config are readable by your own account, so a compromised bridge process is not isolated from you. "
                 f"Create it later with `csb service install --create-user` (or: {hint}).", err=True)
         return "degraded"

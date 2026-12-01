@@ -47,8 +47,11 @@ def peer_uid(sock: socket.socket) -> int:
 
 
 class ControlSocketServer:
-    def __init__(self, path: Path, ops: Ops, *, allowed_uids: Collection[int] | None = None) -> None:
+    def __init__(self, path: Path, ops: Ops, *, allowed_uids: Collection[int] | None = None, shared: bool = False) -> None:
+        """`shared`: the socket dir is the barrier (not reachable by "other": systemd-created /run/csb, owner:service group), so the socket is
+        mode 0666 and the owner uid (not in the service group) can connect; SO_PEERCRED stays the authority. Ignored (0600) when the dir is open to others."""
         self._path = Path(path)
+        self._shared = shared
         self._ops = ops
         self._uids = frozenset(allowed_uids if allowed_uids is not None else {os.getuid()})
         self._root_is_overflow = _root_unmapped()
@@ -62,7 +65,8 @@ class ControlSocketServer:
             self._server = await asyncio.start_unix_server(self._handle, path=str(self._path))
         finally:
             os.umask(old)
-        os.chmod(self._path, 0o600)
+        open_dir = bool(self._path.parent.stat().st_mode & 0o007)
+        os.chmod(self._path, 0o666 if self._shared and not open_dir else 0o600)
 
     async def stop(self) -> None:
         if self._server:
@@ -114,38 +118,4 @@ async def control_request(
         out = json.loads(await asyncio.wait_for(r.readline(), timeout_s))
         return dict(out)
     finally:
-        w.close()
-
-
-def unlock_ops(svc: Any) -> Ops:
-    """H14 ops for ControlSocketServer (peer uid already enforced by the server). `svc` = application.unlock.UnlockService.
-    The passphrase travels only in this one JSON line; it is never echoed in replies or errors."""
-    async def unlock(args: dict[str, Any], uid: int) -> dict[str, Any]:
-        pw = args.get("passphrase")
-        if not isinstance(pw, str) or not pw:
-            raise CsbError("passphrase required")
-        sock = await svc.unlock(pw, peer_uid=uid)
-        return {"unlocked": True, "agent": sock is not None}
-
-    async def lock(args: dict[str, Any], uid: int) -> dict[str, Any]:
-        svc.lock("cli")
-        return {"unlocked": False}
-
-    async def vault_status(args: dict[str, Any], uid: int) -> dict[str, Any]:
-        return {"unlocked": bool(svc.unlocked), "retry_after_s": svc.retry_after_s()}
-
-    return {"unlock": unlock, "lock": lock, "vault_status": vault_status}
-
-
-async def unlock_request(path: Path, passphrase: str, *, timeout_s: float = 30.0) -> dict[str, Any]:
-    """CLI side of `unlock`: one JSON line, buffer zeroed best-effort after send."""
-    buf = bytearray(json.dumps({"op": "unlock", "args": {"passphrase": passphrase}}).encode() + b"\n")
-    r, w = await asyncio.wait_for(asyncio.open_unix_connection(str(path)), timeout_s)
-    try:
-        w.write(bytes(buf))
-        await w.drain()
-        return dict(json.loads(await asyncio.wait_for(r.readline(), timeout_s)))
-    finally:
-        for i in range(len(buf)):
-            buf[i] = 0
         w.close()

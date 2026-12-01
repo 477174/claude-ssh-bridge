@@ -30,7 +30,7 @@ def imports(path: Path) -> list[tuple[str, int]]:
 
 # ---- layering ----
 DOMAIN_OK = {"csb.events", "csb.errors"}
-APP_OK_PREFIX = ("csb.domain", "csb.ports", "csb.events", "csb.errors", "csb.config.schema", "csb.application")
+APP_OK_PREFIX = ("csb.domain", "csb.ports", "csb.events", "csb.errors", "csb.config.schema", "csb.config.generators.connector", "csb.application")
 
 
 def _stdlib(mod: str) -> bool:
@@ -173,7 +173,7 @@ def event_usage(src: Path) -> tuple[set[str], set[str]]:
         if f.name == "events.py" and f.parent.name == PKG:
             continue
         for n in ast.walk(ast.parse(f.read_text())):
-            if isinstance(n, ast.Call) and _name(n.func).lstrip("_") in ("publish", "emit") and n.args:  # emit = the vault's sync event hook (BridgeUnlocked/BridgeLocked)
+            if isinstance(n, ast.Call) and _name(n.func).lstrip("_") in ("publish", "emit") and n.args:  # emit = the vault's sync event hook
                 a = n.args[0]
                 if isinstance(a, ast.Call):
                     produced.add(_name(a.func))

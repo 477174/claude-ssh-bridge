@@ -16,20 +16,27 @@ TOP_EVENTS = 5
 
 def _bridge(ui: Ui, d: dict[str, Any], now: datetime) -> Section:
     b = badge_state(d)
-    level = {"ON": "ok", "OFF": "dim", "LOCKED": "warn", "PANIC": "fail"}[b]
+    level = {"ON": "ok", "OFF": "dim", "PANIC": "fail"}[b]
     rows = [Row("state", BADGES[b][0], level, mark=True)]
+    ex = d.get("executor")
+    if isinstance(ex, dict):
+        if "error" in ex:
+            rows.append(Row("executor", f"unreachable ({ex['error']})", "fail", mark=True))
+        else:
+            rows.append(Row("executor", ("ON" + (f" since {ago(ex['since'], now)}" if ex.get("since") else "")) if ex.get("on") else "OFF",
+                            "ok" if ex.get("on") else "dim", mark=True))
+    if d.get("approval_mode") and d["approval_mode"] != "none":
+        rows.append(Row("approval", str(d["approval_mode"])))
     if d.get("idle_limit_s") is not None:
         rows.append(Row("idle", f"{human_seconds(d.get('idle_elapsed_s', 0))}/{human_seconds(d['idle_limit_s'])}"))
     if d.get("uptime_s") is not None:
         rows.append(Row("uptime", human_seconds(d["uptime_s"])))
     lc = d.get("last_call")
     rows.append(Row("last call", ago(lc.get("ts") or lc.get("at"), now) if isinstance(lc, dict) else "never"))
-    if d.get("key_revoked"):
-        rows.append(Row("key", "revoked", "fail", mark=True))
     if b == "PANIC":
         rows.append(Row("next", "csb on --clear-panic", "warn"))
-    elif b == "LOCKED":
-        rows.append(Row("next", "csb on  (first run sets your passphrase)" if d.get("vault_present") is False else "csb on  (passphrase)", "warn"))
+    elif d.get("daemon") is False:
+        rows.append(Row("daemon", "not running", "warn", mark=True))
     elif b == "ON" and (a := d.get("auth") or {}).get("provider") == "builtin" and a.get("totp_confirmed") is False:
         rows.append(Row("next", "csb auth totp confirm <code>" if a.get("totp_enrolled") else "csb auth totp enroll", "warn"))
     return Section("Bridge", rows)
@@ -77,7 +84,7 @@ def _sessions(d: dict[str, Any], now: datetime) -> Section:
 def _pending(d: dict[str, Any], now: datetime) -> Section:
     rows: list[Row] = []
     for p in d.get("pending_approvals") or []:
-        rows.append(Row(short_id(str(p.get("id", ""))), f"{p.get('alias', '?')}@{p.get('host', '?')}  {until(p.get('expires_at'), now)}", "warn"))
+        rows.append(Row(short_id(str(p.get("id", ""))), f"{p.get('alias', '?')}  {until(p.get('expires_at'), now)}", "warn"))
         rows.append(Row("", argv_line(p.get("argv") or []), "key"))
         rows.append(Row("", f"csb approve {short_id(str(p.get('id', '')))} | csb deny {short_id(str(p.get('id', '')))}", "dim"))
     return Section("Pending approvals", rows, empty="none")
@@ -92,19 +99,8 @@ def _security(d: dict[str, Any]) -> Section:
     return Section("Security events", rows, empty="none")
 
 
-def _egress(d: dict[str, Any]) -> Section:
-    e = d.get("egress")
-    if not e:
-        return Section("Egress", empty="no data")
-    cur = str(e.get("current", "?"))
-    rows = [Row("current ip", f"{cur}: {e['reason']}" if e.get("reason") else cur)]
-    for alias, ok in sorted((e.get("aliases") or {}).items()):
-        rows.append(Row(alias, "from= match" if ok else "from= MISMATCH", "ok" if ok else "fail", mark=True))
-    return Section("Egress", rows)
-
-
 def render_status(ui: Ui, d: dict[str, Any], now: datetime) -> None:
-    secs = [_bridge(ui, d, now), _pending(d, now), _security(d), _tunnel(d), _auth(d, now), _sessions(d, now), _egress(d)]
+    secs = [_bridge(ui, d, now), _pending(d, now), _security(d), _tunnel(d), _auth(d, now), _sessions(d, now)]
     secs[1:3] = sorted(secs[1:3], key=lambda s: not s.rows)  # urgent non-empty first
     for s in secs:
         draw_section(ui, s)

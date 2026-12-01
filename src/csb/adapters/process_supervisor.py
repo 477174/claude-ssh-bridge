@@ -54,6 +54,16 @@ HARDEN_LINES = (
 MDWE_LINE = "MemoryDenyWriteExecute=yes"
 
 
+EXECUTOR_UNITS = ("csb-executor.socket", "csb-executor.service")
+
+
+async def stop_executor_units(runner: Runner = run_argv) -> None:
+    """Panic: `systemctl stop csb-executor.socket csb-executor.service` (system units; needs root, else TunnelError with the hint)."""
+    rc, _o, err = await runner(["systemctl", "stop", *EXECUTOR_UNITS])
+    if rc != 0:
+        raise TunnelError(f"systemctl stop {' '.join(EXECUTOR_UNITS)} failed (rc={rc}): {err.strip()[:200]}", rc=rc)
+
+
 def _resolv_under_mnt(resolv: str = "/etc/resolv.conf") -> str | None:
     t = os.path.realpath(resolv)
     return t if t.startswith("/mnt/") else None

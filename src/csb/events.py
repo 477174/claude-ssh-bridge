@@ -140,7 +140,6 @@ class AuthorizationGranted(Event):
     client_id: str
     scopes: tuple[str, ...]
     resource: str
-    consent: Literal["cli", "not_required"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -173,45 +172,6 @@ class LoginFailed(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class TicketIssued(Event):  # H1: one-time gate ticket minted; NEVER carries mac/key. producer=ExecuteCommand, consumer=audit
-    alias: str
-    nonce: str
-    expires_at: datetime
-    approval_id: str | None  # None => ssh_read on an alias with read_without_approval
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TicketKeyRotated(Event):  # H1/H4: key rotated or destroyed (panic). producer=TargetAdmin/Panic, consumer=audit
-    alias: str | None  # None = all
-    action: Literal["rotated", "destroyed"]
-    actor: str = "cli"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class InlineApprovalIgnored(Event):  # H2: a non-grant channel (elicitation) answered "approve" and was ignored. producer=RequestApproval, consumer=audit
-    approval_id: str
-    alias: str
-    channel: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class BridgeUnlocked(Event):  # H14: vault decrypted into memory, agent started. NEVER carries passphrase/key material. producer=Vault/Facade.on, consumer=audit
-    actor: str = "cli"
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class BridgeLocked(Event):  # H14: in-memory secrets wiped, agent killed, tmpfs credential deleted. producer=Vault/Facade/Panic/Idle, consumer=audit
-    reason: Literal["off", "idle", "panic", "stop", "cli"]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class UnlockFailed(Event):  # H14: wrong passphrase / refused while rate-limited. NEVER carries the attempt. producer=Vault, consumer=audit
-    attempt: int  # consecutive failures
-    locked_until: datetime | None = None
-    peer_uid: int | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class LoginLockedOut(Event):
     scope: Literal["client", "global"]
     client_id: str | None
@@ -230,21 +190,6 @@ class SessionRevoked(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ConsentRequested(Event):  # a login awaits CLI consent; NEVER carries the consent code (owner reads it on the login page)
-    consent_request_id: str  # opaque public id; NOT the code and not derivable from it
-    client_name: str
-    created_at: datetime
-    expires_at: datetime
-    remote_addr: str | None = None  # H7 (requester IP, shown by `csb consent`)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ConsentDenied(Event):  # owner denied a pending consent on the host; NEVER carries the consent code
-    client_id: str
-    actor: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class SetupStepCompleted(Event):  # Amendment 10; never carries secrets/passphrase/codes
     step: str
     changed: bool  # False = already done (idempotent no-op)
@@ -258,12 +203,23 @@ class SetupStepFailed(Event):  # Amendment 10
     message: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GrantsRevoked(Event):  # Amendment 13: bulk revoke by off/idle/panic/migration. NEVER carries token material. producer=BridgeState/Panic/Idle, consumer=audit
+    reason: Literal["off", "idle", "panic", "migration"]
+    count: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LegacyCleaned(Event):  # Amendment 13 §8: one old-model artefact removed. producer=MigrateLegacy use case, consumer=audit
+    kind: Literal["target", "local_path", "totp_seed"]
+    ref: str  # alias or path; never content
+
+
 ALL_EVENTS: tuple[type[Event], ...] = (
     CommandRequested, CommandClassified, CommandRejected, ApprovalRequested, ApprovalGranted,
     ApprovalDenied, ApprovalExpired, CommandStarted, CommandCompleted, CommandFailed,
     BridgeEnabled, BridgeDisabled, PanicTriggered, AccessDenied, ConfigDriftDetected, RateLimitHit,
     OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
-    LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested, ConsentDenied, TicketIssued, TicketKeyRotated,
-    InlineApprovalIgnored, BridgeUnlocked, BridgeLocked, UnlockFailed,
+    LoginFailed, LoginLockedOut, SessionRevoked, GrantsRevoked, LegacyCleaned,
     SetupStepCompleted, SetupStepFailed,
 )

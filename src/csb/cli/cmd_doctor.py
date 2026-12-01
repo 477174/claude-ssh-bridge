@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import shutil
-from functools import partial
+import stat
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -13,48 +15,99 @@ from csb.application.doctor import Check, DoctorEnv, Status, run_doctor, summari
 from csb.cli import ui
 from csb.cli.helpers import apply_artefacts, drift_list
 from csb.cli.state import S, State
-from csb.config.generators import connector, known_hosts
-from csb.config.loader import check_config_perms, check_secret_perms, expand
+from csb.config.generators import connector
+from csb.config.loader import expand
 from csb.config.schema import Config
-from csb.errors import ConfigError, DoctorFailedError, InsecurePermissionsError
+from csb.errors import ConfigError, DoctorFailedError
 
 
 def _is_root() -> bool:
     return os.geteuid() == 0
 
 
+def _stat(p: Path) -> os.stat_result | None:
+    try:
+        return p.stat()
+    except (FileNotFoundError, PermissionError):  # absent / not visible from this account: not a finding here
+        return None
+
+
 def _perm_problems(st: State, cfg: Config) -> list[str]:
+    """Executor refuses a config that is not root-owned or is group/other-writable (file AND its directory): same rule here."""
     out: list[str] = []
-    for fn in (partial(check_config_perms, st.store.path()), partial(check_secret_perms, cfg)):
-        try:
-            fn()
-        except (InsecurePermissionsError, OSError) as e:
-            out.append(str(e))
+    path = st.store.path()
+    for p, what in ((path, "config"), (path.parent, "config dir")):
+        s = _stat(p)
+        if s is None:
+            out.append(f"{what} {p} not readable")
+        elif s.st_uid != 0:
+            out.append(f"{what} {p} is not owned by root (uid {s.st_uid}): the executor refuses it")
+        elif s.st_mode & 0o022:
+            out.append(f"{what} {p} mode {oct(stat.S_IMODE(s.st_mode))} is group/other-writable")
     return out
 
 
-def _hostkey_problems(cfg: Config) -> list[str]:
+def _state_path(st: State, name: str) -> Path:
+    q = expand(name)
+    return q if q.is_absolute() else st.store.state_dir() / q
+
+
+def _secret_problems(st: State, cfg: Config) -> list[str]:
+    """TOTP seed, oauth.db and tunnel credential: 0600 and owned by the service user (never root-owned copies in the state dir)."""
+    try:
+        svc_uid = pwd.getpwnam(cfg.server.service_user).pw_uid
+    except KeyError:
+        svc_uid = None
     out: list[str] = []
-    for n, a in sorted(cfg.aliases.items()):
+    names = [cfg.auth.builtin.totp_secret_file, cfg.auth.builtin.store_path] if cfg.auth.provider == "builtin" else []
+    if cfg.tunnel.provider == "cloudflare":
+        names.append(cfg.tunnel.credentials_file or "tunnel-credentials.json")
+    for n in names:
+        p = _state_path(st, n)
+        s = _stat(p)
+        if s is None:
+            continue
+        if s.st_mode & 0o077:
+            out.append(f"{p} mode {oct(stat.S_IMODE(s.st_mode))} != 0600")
+        if svc_uid is not None and s.st_uid != svc_uid:
+            out.append(f"{p} is owned by uid {s.st_uid}, not the service user {cfg.server.service_user!r}")
+    return out
+
+
+def _executor_env_problems(cfg: Config) -> list[str]:
+    out: list[str] = []
+    if cfg.executor.owner:
         try:
-            known_hosts.from_alias(a)
-        except ConfigError as e:
-            out.append(f"{n}: {e}")
+            home = Path(pwd.getpwnam(cfg.executor.owner).pw_dir)
+        except KeyError:
+            return [f"executor.owner {cfg.executor.owner!r} does not exist"]
+        try:
+            if not (home / ".ssh").is_dir() and os.access(home, os.X_OK):
+                out.append(f"{home}/.ssh missing: the owner has no ssh config/keys")
+        except PermissionError:
+            pass
+    if cfg.executor.ssh_auth_sock:
+        s = _stat(Path(cfg.executor.ssh_auth_sock))
+        if s is None and os.access(Path(cfg.executor.ssh_auth_sock).parent, os.X_OK):
+            out.append(f"executor.ssh_auth_sock {cfg.executor.ssh_auth_sock} is missing: start the owner's ssh-agent, then `sudo systemctl restart csb-executor`")
+        elif s is not None and not stat.S_ISSOCK(s.st_mode):
+            out.append(f"executor.ssh_auth_sock {cfg.executor.ssh_auth_sock} is not a socket")
     return out
 
 
 def build_env(st: State, app: Any, prod: bool) -> DoctorEnv:
     cfg = app.cfg
     return DoctorEnv(
-        cfg=cfg, state=dict(st.store.read_state()), executor=app.ssh, tunnel=app.tunnel, audit=app.audit,
+        cfg=cfg, state=dict(st.store.read_state()), executor=app.ssh, executor_control=app.executor, tunnel=app.tunnel, audit=app.audit,
         service_status=app.service_admin().status, which=shutil.which,
         jwks_status=lambda: st.rt.jwks_status(cfg), jwt_selftest=lambda: st.rt.jwt_selftest(cfg),
-        egress_ip=lambda alias: st.rt.egress_ip(app, alias), http_status=st.rt.http_status,
+        http_status=st.rt.http_status,
         perm_problems=lambda: _perm_problems(st, cfg), drift=lambda: drift_list(st, cfg),
-        hostkey_problems=lambda: _hostkey_problems(cfg), path_exists=lambda p: expand(p).exists(),
-        socket_present=lambda: st.rt.control_socket_path(st.store.state_dir()).exists(),
+        secret_problems=lambda: _secret_problems(st, cfg), executor_env_problems=lambda: _executor_env_problems(cfg),
+        path_exists=lambda p: _state_path(st, p).exists(),
+        socket_present=lambda: st.rt.control_socket_path(cfg).exists(),
         oauth=st.rt.oauth_doctor(app), public_url=connector.url(cfg), running_as_root=_is_root(), prod=prod,
-        extra=tuple(app.doctor_extra))
+        extra=tuple(app.doctor_extra), now=app.clock.now)
 
 
 def _render(st: State, checks: list[Check], strict: bool) -> None:

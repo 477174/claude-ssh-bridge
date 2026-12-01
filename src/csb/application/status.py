@@ -18,7 +18,7 @@ from csb.events import (
     Event,
     PanicTriggered,
 )
-from csb.ports import AuditSink, Clock, SecretVault, TunnelController
+from csb.ports import AuditSink, Clock, ExecutorControl, TunnelController
 
 from .bridge_state import BridgeStateService
 from .common import event_payload
@@ -26,8 +26,7 @@ from .idle import IdleMonitor
 
 LAST_CALLS = 10
 SECURITY_LAST = 5
-SECURITY_TYPES = ("LoginLockedOut", "TokenReuseDetected", "OAuthClientRegistered", "InlineApprovalIgnored",
-                  "AccessDenied", "PanicTriggered", "SessionRevoked", "UnlockFailed")
+SECURITY_TYPES = ("LoginLockedOut", "TokenReuseDetected", "OAuthClientRegistered", "AccessDenied", "PanicTriggered", "SessionRevoked")
 
 
 class Metrics:
@@ -61,7 +60,6 @@ class StatusCache:
 class StatusReport:
     enabled: bool
     panic_locked: bool
-    key_revoked: bool
     pending: int
     last_call: dict[str, Any] | None
     last_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -69,7 +67,7 @@ class StatusReport:
     tunnel: dict[str, Any] | None = None
     audit_head: str | None = None
     metrics: dict[str, int] = field(default_factory=dict)
-    vault: str | None = None  # "LOCKED" | "UNLOCKED" (H14); None = no vault wired
+    executor: dict[str, Any] | None = None  # {"on","since","aliases","inflight"} or {"error": code}; None = not wired
     idle: dict[str, Any] | None = None  # {"elapsed_min", "limit_min"}
     security: dict[str, Any] | None = None  # see Status.security_events
 
@@ -80,16 +78,15 @@ class StatusReport:
 class Status:
     def __init__(self, *, state: BridgeStateService, cache: StatusCache, metrics: Metrics, pending: Callable[[], int],
                  tunnel: TunnelController | None = None, audit: AuditSink | None = None,
-                 audit_head: Callable[[], str] | None = None, vault: SecretVault | None = None,
-                 idle: IdleMonitor | None = None, clock: Clock | None = None, window_h: int = 24,
-                 pending_consents: Callable[[], int] | None = None) -> None:
+                 audit_head: Callable[[], str] | None = None, executor: ExecutorControl | None = None,
+                 idle: IdleMonitor | None = None, clock: Clock | None = None, window_h: int = 24) -> None:
         self._state, self._cache, self._metrics, self._pending = state, cache, metrics, pending
         self._tunnel, self._audit, self._head = tunnel, audit, audit_head
-        self._vault, self._idle, self._clock, self._window_h, self._consents = vault, idle, clock, window_h, pending_consents
+        self._executor, self._idle, self._clock, self._window_h = executor, idle, clock, window_h
 
     def security_events(self, window_h: int | None = None) -> dict[str, Any] | None:
         """H6: counts + last events (time, client, remote_addr) of the security-relevant audit records in the window
-        (SessionRevoked only reason=reuse) + live pending consents. No network egress; None without audit/clock."""
+        (SessionRevoked only reason=reuse). No network egress; None without audit/clock."""
         if self._audit is None or self._clock is None:
             return None
         w = window_h or self._window_h
@@ -98,9 +95,16 @@ class Status:
         counts = dict(Counter(r.event_type for r in recs))
         last = [{"type": r.event_type, "ts": r.ts.isoformat(), "client": r.payload.get("client_id") or r.payload.get("client_name"),
                  "remote_addr": r.payload.get("remote_addr")} for r in recs[-SECURITY_LAST:]]
-        pc = self._consents() if self._consents else 0
-        return {"window_h": w, "counts": counts, "pending_consents": pc, "last": last,
-                "alert": bool(pc or set(counts) - {"AccessDenied"})}
+        return {"window_h": w, "counts": counts, "last": last, "alert": bool(set(counts) - {"AccessDenied"})}
+
+    async def executor_view(self) -> dict[str, Any] | None:
+        if self._executor is None:
+            return None
+        try:
+            e = await self._executor.status()
+        except CsbError as err:
+            return {"error": err.code}
+        return {"on": e.on, "since": e.since.isoformat() if e.since else None, "aliases": list(e.aliases), "inflight": e.inflight}
 
     async def get(self) -> StatusReport:
         v = self._state.view()
@@ -112,14 +116,12 @@ class Status:
             except CsbError as e:
                 tun = {"provider": self._tunnel.provider, "error": e.code}
         head = self._head() if self._head else None
-        vault = None if self._vault is None else ("UNLOCKED" if self._vault.unlocked else "LOCKED")
-        return StatusReport(v.enabled, v.panic_locked, v.key_revoked, self._pending(), self._cache.last_call,
+        return StatusReport(v.enabled, v.panic_locked, self._pending(), self._cache.last_call,
                             list(self._cache.calls), self._cache.last_change, tun, head, dict(self._metrics.counts),
-                            vault, self._idle.info() if self._idle else None, self.security_events())
+                            await self.executor_view(), self._idle.info() if self._idle else None, self.security_events())
 
     def brief(self) -> dict[str, Any]:
         """What the `bridge_status` MCP tool returns (no tunnel/audit internals)."""
         v = self._state.view()
         return {"enabled": v.enabled, "panic_locked": v.panic_locked, "pending": self._pending(),
-                "last_call": self._cache.last_call,
-                **({} if self._vault is None else {"vault": "UNLOCKED" if self._vault.unlocked else "LOCKED"})}
+                "last_call": self._cache.last_call}

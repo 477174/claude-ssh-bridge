@@ -1,9 +1,9 @@
-"""Config generation: merge wizard answers into the existing config dict and emit TOML (stdlib only)."""
+"""Config generation (schema 2): merge wizard answers into the existing config dict and emit TOML (stdlib only)."""
 from __future__ import annotations
 
 import json
 import tomllib
-from pathlib import PurePosixPath
+from collections.abc import Sequence
 from typing import Any
 
 from csb.config.schema import Config
@@ -34,25 +34,19 @@ def to_toml(d: dict[str, Any], path: tuple[str, ...] = ()) -> str:
     return text
 
 
-def render_config(existing: Config | None, *, service_user: str, hostname: str, tunnel_name: str, credentials_file: str,
-                  aliases: dict[str, dict[str, Any]]) -> str:
-    """aliases: name -> AliasCfg fields (host,user,port,host_key_fingerprint,host_key,egress_cidrs). Validated before returning."""
+def render_config(existing: Config | None, *, service_user: str, hostname: str, tunnel_name: str, owner: str,
+                  aliases: Sequence[str]) -> str:
+    """Schema-2 config. Aliases = names only (+ their read_patterns kept from `existing`). NO secret and NO absolute state path: the tunnel credential,
+    TOTP seed, oauth.db and audit log are relative = under the SERVICE USER's state dir. Validated before returning."""
     base: dict[str, Any] = existing.model_dump(mode="json", exclude_defaults=True, exclude_none=True) if existing else {}
-    base["schema_version"] = 1
+    base["schema_version"] = 2
     base.setdefault("server", {})["service_user"] = service_user
     base["auth"] = {**base.get("auth", {}), "provider": "builtin"}
-    base.setdefault("approval", {})["grant_channels"] = ["cli"]
-    # Absolute key path anchors the state dir (store.state_dir = key_path/../..): root (target plan/install) and the service user
-    # (daemon) must resolve the SAME state, not root's ~/.local/state.
-    state = PurePosixPath(credentials_file).parent
-    base.setdefault("ssh", {})["key_path"] = str(state / "ssh" / "id_ed25519")
-    # agent.sock + materialised tunnel credential live under the state dir too: the unit sandbox hides /run/user, and the CLI (doctor,
-    # approve, on) must find the daemon's vault session at the same place.
-    base.setdefault("vault", {})["runtime_dir"] = str(state / "run")
+    base.setdefault("executor", {})["owner"] = owner
     base["tunnel"] = {**base.get("tunnel", {}), "provider": "cloudflare", "hostname": hostname, "name": tunnel_name,
-                      "credentials_file": credentials_file}
+                      "credentials_file": "tunnel-credentials.json"}
     old = base.get("aliases", {})
-    base["aliases"] = {n: {**old.get(n, {}), **a} for n, a in aliases.items()}
+    base["aliases"] = {n: dict(old.get(n, {})) for n in aliases}
     text = to_toml(base)
     try:
         Config.model_validate(tomllib.loads(text))

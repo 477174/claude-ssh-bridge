@@ -9,7 +9,7 @@ pytestmark = pytest.mark.integration
 
 
 async def test_missing_wrong_csrf_rejected():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         txn, csrf, _h = await st.open_login(cid, ch)
@@ -35,7 +35,7 @@ async def test_unknown_txn_and_oversized_or_wrong_content_type():
 
 
 async def test_csrf_not_reusable_across_txns():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         _t1, c1, _a = await st.open_login(cid, ch)

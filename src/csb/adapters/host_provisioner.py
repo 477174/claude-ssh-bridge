@@ -1,6 +1,6 @@
 """`HostProvisioner` adapter: privileged, idempotent host mutations for `csb setup`. Runs as root; argv only (never a shell).
 
-Rules enforced here (regression-tested): nothing is created under root's HOME; config is root:<user's primary gid> 0640; pointers
+Rules enforced here (regression-tested): nothing is created under root's HOME; config is root:<user's primary gid> 0640 in a ROOT-owned dir (the executor allowlist); pointers
 root 0644; tunnel credentials <user>:<gid> 0600 in the service user's state dir; the source credentials are never modified
 (except staging files made by create_tunnel, which are shredded once copied). Global WSL changes only with allow_wsl_automount.
 """
@@ -22,7 +22,14 @@ from csb.adapters.cloudflared import shred
 from csb.adapters.daemon_control import run_sync
 from csb.adapters.process_supervisor import Runner, run_argv
 from csb.adapters.service_user import create_argv
-from csb.config.loader import SYSTEM_INSTALL_META, read_config_pointer, read_install_exe
+from csb.config.generators import executor as exec_gen
+from csb.config.loader import (
+    SYSTEM_INSTALL_META,
+    config_hash,
+    parse_config,
+    read_config_pointer,
+    read_install_exe,
+)
 from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
 from csb.errors import ConfigError, SetupBlockedError
 
@@ -40,8 +47,9 @@ def _blocked(step: str, msg: str, hint: str) -> SetupBlockedError:
 class SystemHostProvisioner:
     def __init__(self, *, run: Runner = run_argv, opt: Path = rc_mod.OPT_DIR, meta: Path = Path(SYSTEM_INSTALL_META),
                  pointer: Path = Path(SYSTEM_CONFIG_POINTER), root_home: Path | None = None, script: Path | None = None,
-                 require_root: bool = True, staging_dir: Path | None = None) -> None:
+                 require_root: bool = True, staging_dir: Path | None = None, systemd_dir: Path = Path("/etc/systemd/system")) -> None:
         self._run, self._opt, self._meta, self._ptr = run, opt, meta, pointer
+        self._sysd = systemd_dir
         self._root_home = root_home or Path(pwd.getpwuid(0).pw_dir)
         self._script, self._require_root = script, require_root
         self._staging = staging_dir if staging_dir is not None else (Path("/run") if Path("/run").is_dir() else None)
@@ -77,6 +85,17 @@ class SystemHostProvisioner:
             m.mkdir(mode=0o700)
             os.chown(m, pw.pw_uid, pw.pw_gid)
             os.chmod(m, 0o700)
+
+    def _mkdirs_root(self, d: Path) -> None:
+        missing = []
+        p = d
+        while not p.exists():
+            missing.append(p)
+            p = p.parent
+        for m in reversed(missing):
+            m.mkdir(mode=0o755)
+            os.chown(m, 0, 0)
+            os.chmod(m, 0o755)
 
     def _sync(self, argv: list[str], timeout_s: float = 60.0, env: dict[str, str] | None = None) -> tuple[int, str, str]:
         if env is not None:
@@ -133,7 +152,7 @@ class SystemHostProvisioner:
             tomllib.loads(text)
         except ValueError as e:
             raise ConfigError(f"generated config is not valid TOML: {e}") from None
-        self._mkdirs(config_path.parent, pw)
+        self._mkdirs_root(config_path.parent)  # root:root 0755: the executor refuses a config whose dir the service user could write
         fd, tmp = tempfile.mkstemp(dir=config_path.parent, prefix=".config-")
         try:
             with os.fdopen(fd, "w") as f:
@@ -178,13 +197,55 @@ class SystemHostProvisioner:
         if rc != 0:
             raise _blocked("unit", f"systemctl enable failed: {err.strip()[:200]}", f"as {user}: systemctl --user enable csb.service")
 
+    def install_executor_units(self, owner: str, user: str) -> None:
+        """csb-executor.socket + csb-executor.service (Amendment 13 §3.8) into the system unit dir, enabled; the socket is started
+        (socket activation: the service itself starts on the first connection and exits when idle)."""
+        self._root("units")
+        self._pw(user, "units")
+        try:
+            pwd.getpwnam(owner)
+        except KeyError:
+            raise _blocked("units", f"owner account {owner!r} does not exist", "pass --owner <account whose ~/.ssh holds the keys>") from None
+        cfgp, exe = read_config_pointer(self._ptr), read_install_exe(self._meta)
+        if cfgp is None or exe is None:
+            raise _blocked("units", "config pointer / install metadata missing", "run the install and config steps first")
+        cfg = parse_config(cfgp.read_text())
+        h = config_hash(cfg)
+        py = Path(exe).resolve().parent / "python"
+        if not py.exists():
+            raise _blocked("units", f"no python next to {exe}", "re-run the install step")
+        texts = {exec_gen.SOCKET_UNIT: exec_gen.socket_unit(cfg, h, owner=owner, service_user=user),
+                 exec_gen.SERVICE_UNIT: exec_gen.service_unit(cfg, h, owner=owner, python_path=str(py))}
+        changed = False
+        for name, text in texts.items():
+            dest = self._sysd / name
+            if dest.is_file() and dest.read_text() == text:
+                continue
+            fd, tmp = tempfile.mkstemp(dir=self._sysd, prefix=".csb-unit-")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, dest)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            changed = True
+        for argv in (["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", exec_gen.SOCKET_UNIT],
+                     *([["systemctl", "restart", exec_gen.SOCKET_UNIT]] if changed else [])):
+            rc, _o, err = self._sync(argv)
+            if rc != 0:
+                raise _blocked("units", f"{' '.join(argv)} failed: {err.strip()[:200]}", f"run manually: {' '.join(argv)}")
+
     def _audit_path(self, pw_home: str, config: Path) -> Path:
         try:
             raw = tomllib.loads(config.read_text()).get("audit", {}).get("path")
         except (OSError, ValueError):
             raw = None
         raw = str(raw or Config.model_fields["audit"].default.path)
-        return Path(pw_home) / raw[2:] if raw.startswith("~/") else Path(raw)
+        if raw.startswith("~/"):
+            return Path(pw_home) / raw[2:]
+        return Path(raw) if raw.startswith("/") else Path(pw_home) / ".local" / "state" / "csb" / raw
 
     def harden(self, *, allow_wsl_automount: bool) -> Sequence[str]:
         self._root("harden")

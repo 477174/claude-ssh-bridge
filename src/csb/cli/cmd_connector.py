@@ -31,17 +31,14 @@ def instructions(ctx: typer.Context,
         if format_ not in ("text", "json"):
             raise typer.BadParameter("--format must be text or json")
         cfg = st.cfg()
-        data: dict[str, object] = {"client": client, "url": connector.url(cfg), "auth": cfg.auth.provider,
-                                   "audience": cfg.auth.audience, "tools": list(connector.TOOLS)}
+        data: dict[str, object] = {"client": client, "url": connector.url(cfg), "auth": cfg.auth.provider, "tools": list(connector.TOOLS)}
         if client == "claude":
             data["redirect_uri"] = CLAUDE_REDIRECT_URI
+            data["steps"] = list(connector.claude_steps(connector.url(cfg)))
             data["settings"] = ask_rules(name)
-        else:
-            data["jwt_header"] = cfg.auth.jwt_header
-        text = connector.render(cfg, client)  # type: ignore[arg-type]
-        if client == "claude":  # replace the generated snippet by ask rules for the chosen connector name
-            text = text[: text.index("3. Add to .claude/settings.json:")] + (
-                "3. Add to .claude/settings.json:\n" + json.dumps(ask_rules(name), indent=2) + "\n")
+        text = connector.render(cfg, client)
+        if client == "claude":  # per-connector ask rules (only useful when approval.mode != none)
+            text += "Optional .claude/settings.json:\n" + json.dumps(ask_rules(name), indent=2) + "\n"
         if st.json or format_ == "json":
             typer.echo(json.dumps({"ok": True, "data": data}, sort_keys=True) if st.json else json.dumps(data, indent=2))
         else:

@@ -9,7 +9,7 @@ from csb.application.oauth_service import OAuthServiceImpl
 from csb.domain import totp
 from tests.unit.application.test_oauth_world import make_world
 
-NOCONSENT = {"require_cli_consent_for_new_client": False, "max_active_grants": 50}
+NOCONSENT = {"max_active_grants": 50}
 
 
 def bad_code(w) -> str:

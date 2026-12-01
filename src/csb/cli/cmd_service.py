@@ -68,6 +68,8 @@ def harden(ctx: typer.Context,
         audit = Path(cfg.audit.path)
         if str(audit).startswith("~"):  # root's ~ is not the service user's
             audit = Path(st.rt.service_home(cfg.server.service_user)) / str(audit)[2:]
+        elif not audit.is_absolute():  # schema 2: state-relative (the SERVICE user's state dir), never the caller's cwd
+            audit = st.store.state_dir() / audit
         rep = st.run(ops.harden(audit, st.store.path().resolve(), shutil.which("csb") or sys.argv[0],
                                 check=check, seal_only=seal_only, run=ops.run_argv,
                                 confirm=lambda plan: st.confirm(plan, assume_yes=st.yes)))

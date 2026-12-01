@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Container stand-in for systemd (no init in docker): just enough `systemctl` for `csb setup|on|panic`.
+--user units live in ~/.config/systemd/user; `start` runs the unit's ExecStart detached (the caller's uid), `enable` links default.target.wants.
+System units: only csb-executor.socket/.service (socket activation emulated by fake-exec-socket); everything else is a no-op."""
+import os
+import pathlib
+import shlex
+import signal
+import subprocess
+import sys
+
+a = [x for x in sys.argv[1:] if not x.startswith("--") or x in ("--user", "--now")]
+user = "--user" in a
+now = "--now" in a
+a = [x for x in a if x not in ("--user", "--now")]
+verb, rest = (a[0] if a else ""), [x for x in a[1:] if not x.startswith("--")]
+home = pathlib.Path(os.environ.get("HOME", "/root"))
+udir = home / ".config/systemd/user"
+run = home / ".cache/fake-systemd" if user else pathlib.Path("/run/fake-systemd")
+SYSD = pathlib.Path("/etc/systemd/system")
+
+
+def pid_of(unit):
+    try:
+        p = int((run / f"{unit}.pid").read_text())
+        os.kill(p, 0)
+        return p
+    except (OSError, ValueError):
+        return 0
+
+
+def kill(unit):
+    import time
+    p = pid_of(unit)
+    if p:
+        try:
+            pg = os.getpgid(p)
+            os.killpg(pg, signal.SIGTERM)
+            for i in range(100):  # like systemd: `stop` returns when the unit is gone (SIGKILL after 10 s)
+                os.kill(p, 0)
+                if i == 99:
+                    os.killpg(pg, signal.SIGKILL)
+                time.sleep(0.1)
+        except OSError:
+            pass
+        (run / f"{unit}.pid").unlink(missing_ok=True)
+
+
+def start_user(unit):
+    if pid_of(unit):
+        return 0
+    exe = next((ln.split("=", 1)[1] for ln in (udir / unit).read_text().splitlines() if ln.startswith("ExecStart=")), None) if (udir / unit).exists() else None
+    if not exe:
+        sys.stderr.write(f"Unit {unit} not found.\n")
+        return 5
+    run.mkdir(parents=True, exist_ok=True)
+    p = subprocess.Popen(shlex.split(exe), stdin=subprocess.DEVNULL, stdout=open(run / f"{unit}.log", "ab"), stderr=subprocess.STDOUT,
+                         start_new_session=True, env=dict(os.environ))
+    (run / f"{unit}.pid").write_text(str(p.pid))
+    return 0
+
+
+def start_system(unit):
+    if unit != "csb-executor.socket":
+        return 0
+    if pid_of(unit):
+        return 0
+    if not (SYSD / unit).exists():
+        sys.stderr.write(f"Unit {unit} not found.\n")
+        return 5
+    run.mkdir(parents=True, exist_ok=True)
+    p = subprocess.Popen(["/usr/local/bin/fake-exec-socket"], stdin=subprocess.DEVNULL, stdout=open(run / f"{unit}.log", "ab"),
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    (run / f"{unit}.pid").write_text(str(p.pid))
+    import time
+    for _ in range(50):  # the socket exists when `start` returns, like systemd
+        if any(pathlib.Path(x).is_socket() for x in pathlib.Path("/run/csb").glob("executor.sock")):
+            break
+        time.sleep(0.1)
+    return 0
+
+
+def stop_system(unit):
+    if unit == "csb-executor.socket":
+        kill(unit)
+        subprocess.run(["pkill", "-f", "csb.adapters.executor_server"], check=False)
+        pathlib.Path("/run/csb/executor.sock").unlink(missing_ok=True)
+
+
+if user:
+    unit = rest[0] if rest else ""
+    if verb == "enable" and unit:
+        w = udir / "default.target.wants"
+        w.mkdir(parents=True, exist_ok=True)
+        (w / unit).unlink(missing_ok=True)
+        (w / unit).symlink_to(f"../{unit}")
+        if now:
+            sys.exit(start_user(unit))
+    elif verb == "start" and unit:
+        sys.exit(start_user(unit))
+    elif verb == "stop" and unit:
+        kill(unit)
+    elif verb == "restart" and unit:
+        kill(unit)
+        sys.exit(start_user(unit))
+    elif verb == "show" and unit:
+        p = pid_of(unit)
+        print(f"ActiveState={'active' if p else 'inactive'}\nMainPID={p}")
+    elif verb in ("is-active", "is-enabled"):
+        sys.exit(0 if pid_of(unit) or verb == "is-enabled" else 3)
+    sys.exit(0)
+
+# system units
+rc = 0
+if verb == "enable":
+    for u in rest:
+        w = SYSD / "sockets.target.wants"
+        w.mkdir(parents=True, exist_ok=True)
+        (w / u).unlink(missing_ok=True)
+        (w / u).symlink_to(f"../{u}")
+if verb in ("enable", "start") and (verb == "start" or now):
+    for u in rest:
+        rc = start_system(u) or rc
+elif verb == "restart":
+    for u in rest:
+        stop_system(u)
+        rc = start_system(u) or rc
+elif verb == "stop":
+    for u in rest:
+        stop_system(u)
+elif verb in ("is-active",):
+    sys.exit(0 if any(pid_of(u) for u in rest) else 3)
+sys.exit(rc)

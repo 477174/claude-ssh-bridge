@@ -1,4 +1,4 @@
-"""Host-level steps: preflight, service_user, install, cloudflared, unit, harden."""
+"""Host-level steps: legacy, preflight, service_user, install, cloudflared, units."""
 from __future__ import annotations
 
 from csb.errors import CsbError, SetupBlockedError
@@ -7,8 +7,34 @@ from csb.ports import SetupContext, StepState
 from .base import Step, blocked, done, pending
 
 
+class Legacy(Step):
+    """Runs FIRST when an old (gate/vault) install is found; also standalone as `csb migrate`."""
+    id, title, needs = "legacy", "Old installation cleanup", ()
+
+    def _dry(self, ctx: SetupContext) -> bool:
+        return bool(ctx.answers.get("dry_run"))
+
+    async def detect(self, ctx: SetupContext) -> StepState:
+        inv = self.d.host.legacy_found()
+        if not (inv.targets or inv.local_paths or inv.old_config):
+            return done("none found")
+        if self._dry(ctx):
+            return done("dry run")
+        if not self.d.host.is_root():
+            return blocked("old installation found; root needed to migrate", self.d.rerun_command)
+        return pending(f"{len(inv.targets)} target(s), {len(inv.local_paths)} local artefact(s)")
+
+    async def run(self, ctx: SetupContext) -> None:
+        if self.d.migrate is None:
+            raise SetupBlockedError("migration unavailable", step=self.id, fix_hint="sudo csb migrate")
+        rep = await self.d.migrate.run(ctx, dry_run=self._dry(ctx))
+        if rep is not None and rep.skipped_targets:
+            self.d.prompter.notice("Targets NOT cleaned (finish them by hand; their csb key is gone locally, stale lines are inert)",
+                                   [f"{a}: {why}" for a, why in rep.skipped_targets])
+
+
 class Preflight(Step):
-    id, title, needs = "preflight", "Preflight checks", ()
+    id, title, needs = "preflight", "Preflight checks", ("legacy",)
 
     async def detect(self, ctx: SetupContext) -> StepState:
         h = self.d.host
@@ -70,26 +96,23 @@ class Cloudflared(Step):
         return done() if self.d.probe.cloudflared().binary else pending("not installed")
 
 
-class Unit(Step):
-    id, title, needs = "unit", "systemd unit", ("install", "config")
-
-    async def detect(self, ctx: SetupContext) -> StepState:
-        return done() if self.d.host.unit_ready() else pending("unit/linger/enable missing")
-
-    async def run(self, ctx: SetupContext) -> None:
-        self.d.prov.install_unit(ctx.opts.service_user)
-
-
-class Harden(Step):
-    id, title, needs = "harden", "Hardening", ("unit",)
+class Units(Step):
+    """Daemon unit (hardened, linger) + executor socket/service units + host hardening (audit seal; WSL automount only when allowed)."""
+    id, title, needs = "units", "systemd units", ("install", "config", "executor")
 
     def _allow(self, ctx: SetupContext) -> bool:
         return bool(ctx.answers.get("allow_wsl_automount", ctx.opts.allow_wsl_automount))
 
     async def detect(self, ctx: SetupContext) -> StepState:
+        if not self.d.host.unit_ready():
+            return pending("daemon/executor units, linger or enable missing")
         return done() if self.d.host.harden_clean(allow_wsl_automount=self._allow(ctx)) else pending("hardening items pending")
 
     async def run(self, ctx: SetupContext) -> None:
+        user = ctx.opts.service_user
+        owner = str(ctx.answers.get("owner") or self.d.host.owner_name())
+        self.d.prov.install_unit(user)
+        self.d.prov.install_executor_units(owner, user)
         allow = ctx.opts.allow_wsl_automount
         p = self.d.probe
         if not allow and not ctx.opts.assume_yes and p.is_wsl() and p.mnt_writable_exposed():

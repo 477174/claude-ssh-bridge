@@ -33,7 +33,7 @@ from csb.ports import (
     TokenRecord,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 NEVER_USED_CLIENT_S = 3600  # H12: DCR clients with no grant and never used are dropped by gc after 1 h
 T = TypeVar("T")
 _DT = {"registered_at", "last_used_at", "created_at", "expires_at", "revoked_at", "used_at", "locked_until"}
@@ -72,7 +72,19 @@ def _migrate_1(c: sqlite3.Connection) -> None:
             c.execute(stmt)
 
 
-_MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (_migrate_1,)  # index i => version i+1
+def _migrate_2(c: sqlite3.Connection) -> None:
+    """Simple model: per-grant CLI consent removed. Pending txns (<=15 min lived, un-redeemed logins) are discarded; the `txns.consent` column
+    is dropped by rebuilding the table; the `consented` key is stripped from stored clients. Grants/tokens/lockouts/meta untouched."""
+    c.execute("DROP TABLE txns")
+    c.execute("CREATE TABLE txns(txn_id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, data TEXT NOT NULL)")
+    for cid, raw in c.execute("SELECT client_id, data FROM clients").fetchall():
+        d = json.loads(raw)
+        if "consented" in d:
+            d.pop("consented")
+            c.execute("UPDATE clients SET data=? WHERE client_id=?", (json.dumps(d, separators=(",", ":")), cid))
+
+
+_MIGRATIONS: tuple[Callable[[sqlite3.Connection], None], ...] = (_migrate_1, _migrate_2)  # index i => version i+1
 assert len(_MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -175,8 +187,8 @@ class SqliteOAuthStore:
 
     # ---------- txns ----------
     async def put_txn(self, txn: AuthTxn) -> None:
-        await self._w(lambda c: c.execute("INSERT OR REPLACE INTO txns VALUES(?,?,?,?)",
-                                          (txn.txn_id, _ts(txn.expires_at), txn.consent, _enc(txn))))
+        await self._w(lambda c: c.execute("INSERT OR REPLACE INTO txns VALUES(?,?,?)",
+                                          (txn.txn_id, _ts(txn.expires_at), _enc(txn))))
 
     async def get_txn(self, txn_id: str, now: datetime) -> AuthTxn | None:
         def f(c: sqlite3.Connection) -> AuthTxn | None:
@@ -185,8 +197,8 @@ class SqliteOAuthStore:
         return await self._r(f)
 
     async def update_txn(self, txn: AuthTxn) -> None:
-        await self._w(lambda c: c.execute("UPDATE txns SET expires_at=?, consent=?, data=? WHERE txn_id=?",
-                                          (_ts(txn.expires_at), txn.consent, _enc(txn), txn.txn_id)))
+        await self._w(lambda c: c.execute("UPDATE txns SET expires_at=?, data=? WHERE txn_id=?",
+                                          (_ts(txn.expires_at), _enc(txn), txn.txn_id)))
 
     async def delete_txn(self, txn_id: str) -> None:
         await self._w(lambda c: c.execute("DELETE FROM txns WHERE txn_id=?", (txn_id,)))
@@ -201,10 +213,6 @@ class SqliteOAuthStore:
 
     async def delete_expired_txns(self, now: datetime) -> int:
         return await self._w(lambda c: c.execute("DELETE FROM txns WHERE expires_at<=?", (_ts(now),)).rowcount)
-
-    async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]:
-        return await self._r(lambda c: [_dec(AuthTxn, r[0]) for r in c.execute(
-            "SELECT data FROM txns WHERE consent='pending' AND expires_at>? ORDER BY expires_at, txn_id", (_ts(now),))])
 
     # ---------- codes ----------
     async def put_code(self, code: AuthCode) -> None:

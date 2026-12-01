@@ -1,16 +1,18 @@
 [Bridge]
 state: [ok] ON
+executor: [ok] ON since 2h ago
+approval: writes
 idle: 2m/30m
 uptime: 2h05m
 last call: 3h ago
 [Pending approvals]
-abcdef12: web-1@203.0.113.5  expires in 12m
+abcdef12: web-1  expires in 12m
 rm -rf '/tmp/x y'
 csb approve abcdef12 | csb deny abcdef12
 [Security events]
 window: 24h
-UnlockFailed: 3
-LoginFailed: 1
+LoginLockedOut: 3
+TokenReuseDetected: 1
 [Tunnel]
 provider: cloudflared
 hostname: csb.example.com
@@ -24,7 +26,3 @@ totp: [ok] confirmed
 grants: 2
 newest: 1h ago
 expiring: [!] 1 soon
-[Egress]
-current ip: 203.0.113.7
-db-1: [x] from= MISMATCH
-web-1: [ok] from= match

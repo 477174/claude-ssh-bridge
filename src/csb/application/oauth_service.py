@@ -10,16 +10,15 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Any, cast
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from csb.config.schema import OAUTH_SCOPE, Config
-from csb.domain import consent as consent_dom
 from csb.domain import lockout, pkce, redirects, token_lifecycle
 from csb.errors import (
     AccessDeniedError,
     ClientRegistrationError,
     ConfigError,
-    ConsentNotFoundError,
     InvalidTokenError,
     SessionNotFoundError,
     TooManyPendingError,
@@ -27,8 +26,6 @@ from csb.errors import (
 )
 from csb.events import (
     AuthorizationGranted,
-    ConsentDenied,
-    ConsentRequested,
     LoginFailed,
     LoginLockedOut,
     OAuthClientRegistered,
@@ -65,6 +62,7 @@ DCR_WINDOW_S = 3600
 STALE_CLIENT_S = 3600  # H12: a client with no grant ever and older than this is "stale"
 GC_PRESSURE = 0.8  # H9: fast-GC expired txns once count reaches this fraction of the global cap
 RETRY_AFTER_PENDING_S = 30
+_SESSION_REVOKED_REASONS = frozenset({"cli", "reuse", "panic", "off", "totp_reset", "expired", "client_deleted"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,16 +150,13 @@ class OAuthServiceImpl:
         return c
 
     # ---------------------------------------------------------------- authorize
-    def _consent_required(self, client: OAuthClient) -> bool:
-        return self._b.require_cli_consent_for_new_client and (self._b.consent_scope == "grant" or not client.consented)
-
     async def begin_authorization(self, *, client: OAuthClient, redirect_uri: str, explicit: bool, code_challenge: str,
                                   scopes: Sequence[str], state: str | None, resource: str | None,
                                   remote_addr: str | None = None) -> AuthTxn:
         stored = await self._store.get_client(client.client_id)
         if stored is None:
             raise ClientRegistrationError("unknown client")
-        client = stored  # never trust the caller's copy (redirect_uris, consented)
+        client = stored  # never trust the caller's copy (redirect_uris)
         if redirect_uri not in client.redirect_uris or not self._redirect_ok(redirect_uri):
             raise ClientRegistrationError("redirect_uri not allowed")
         if not pkce.valid_challenge(code_challenge):
@@ -176,18 +171,13 @@ class OAuthServiceImpl:
         if len(await self._store.list_grants(active_only=True, now=now)) >= self._b.max_active_grants:
             raise ClientRegistrationError("too many active sessions")
         await self._check_pending_caps(client.client_id, now)
-        pending = self._consent_required(client)
         txn = AuthTxn(
             txn_id=secrets.token_urlsafe(32), csrf=secrets.token_urlsafe(16), client_id=client.client_id,
             redirect_uri=redirect_uri, redirect_uri_provided_explicitly=explicit, code_challenge=code_challenge,
             scopes=scopes, state=state, resource=canonical, created_at=now,
-            expires_at=now + timedelta(seconds=self._b.login_ttl_s),
-            consent="pending" if pending else "not_required", consent_code=consent_dom.new_code() if pending else None, remote_addr=remote_addr)
+            expires_at=now + timedelta(seconds=self._b.login_ttl_s), remote_addr=remote_addr)
         await self._store.put_txn(txn)
         await self._store.put_client(replace(client, last_used_at=now))
-        if pending:
-            await self._bus.publish(ConsentRequested(at=now, consent_request_id=uuid.uuid4().hex, client_name=client.client_name,
-                                                     created_at=txn.created_at, expires_at=txn.expires_at, remote_addr=remote_addr))
         return txn
 
     async def _check_pending_caps(self, client_id: str, now: datetime) -> None:
@@ -236,7 +226,7 @@ class OAuthServiceImpl:
         if not _eq(csrf, txn.csrf):
             await self._failed(now, txn.client_id, "bad_csrf", remote_addr)
             return LoginResult("bad_csrf")
-        if not self._totp.confirmed():  # H8: no TOTP evaluation, no lockout accounting, no event; BridgeLockedError propagates when vault locked
+        if not self._totp.confirmed():  # H8: no TOTP evaluation, no lockout accounting, no event
             raise TotpNotEnrolledError("TOTP not confirmed: run `csb auth totp confirm <code>` on the host")
         wait = await self._retry_after(txn.client_id, now)
         if wait is not None:  # locked: TOTP is never evaluated (no oracle)
@@ -252,38 +242,15 @@ class OAuthServiceImpl:
             await self._failed(now, txn.client_id, "replayed_code", remote_addr)
             return LoginResult("invalid_code")
         await self._register_success(txn.client_id)
-        if txn.consent == "denied":
-            return self._denied(txn)
-        if txn.consent == "pending":
-            await self._store.update_txn(replace(txn, totp_ok=True))
-            return LoginResult("wait_consent")
-        return await self._mint(txn.txn_id, totp_ok_now=True)
+        return await self._mint(txn.txn_id)
 
-    async def poll_login(self, txn_id: str, csrf: str) -> LoginResult:
-        now = self._now()
-        txn = await self._store.get_txn(txn_id, now)
-        if txn is None:
-            return LoginResult("expired")
-        if not _eq(csrf, txn.csrf):
-            await self._failed(now, txn.client_id, "bad_csrf", None)
-            return LoginResult("bad_csrf")
-        if txn.consent == "denied":
-            return self._denied(txn)
-        if txn.totp_ok and txn.consent in ("approved", "not_required"):
-            return await self._mint(txn_id, totp_ok_now=False)
-        return LoginResult("wait_consent")
-
-    async def _mint(self, txn_id: str, *, totp_ok_now: bool) -> LoginResult:
+    async def _mint(self, txn_id: str) -> LoginResult:
         """Mint grant + code and delete the txn (serialised: one txn yields at most one code)."""
         async with self._lock:
             now = self._now()
             txn = await self._store.get_txn(txn_id, now)
             if txn is None:
                 return LoginResult("expired")
-            if txn.consent == "denied":
-                return self._denied(txn)
-            if txn.consent == "pending" or not (txn.totp_ok or totp_ok_now):
-                return LoginResult("wait_consent")
             grant = Grant(grant_id=uuid.uuid4().hex, client_id=txn.client_id, subject=SUBJECT, scopes=txn.scopes,
                           resource=txn.resource, created_at=now, expires_at=now + timedelta(days=self._b.session_max_age_days))
             code = token_lifecycle.new_secret()
@@ -299,49 +266,8 @@ class OAuthServiceImpl:
         query = f"{p.query}&{urlencode(q)}" if p.query else urlencode(q)
         url = urlunsplit((p.scheme, p.netloc, p.path, query, ""))
         await self._bus.publish(AuthorizationGranted(
-            at=now, grant_id=grant.grant_id, client_id=grant.client_id, scopes=grant.scopes, resource=grant.resource,
-            consent="cli" if txn.consent == "approved" else "not_required"))
+            at=now, grant_id=grant.grant_id, client_id=grant.client_id, scopes=grant.scopes, resource=grant.resource))
         return LoginResult("redirect", redirect_url=url)
-
-    # ---------------------------------------------------------------- consent
-    async def _find_pending(self, code: str) -> AuthTxn:
-        want = token_lifecycle.hash_secret(consent_dom.normalize(code))
-        found: AuthTxn | None = None
-        for t in await self._store.pending_consents(self._now()):  # no early exit
-            if t.consent_code and _eq(token_lifecycle.hash_secret(consent_dom.normalize(t.consent_code)), want):
-                found = t
-        if found is None or not consent_dom.normalize(code):
-            raise ConsentNotFoundError("unknown or expired consent code")
-        return found
-
-    async def deny_consent(self, code: str, *, actor: str) -> AuthTxn:
-        async with self._lock:
-            found = await self._find_pending(code)
-            denied = replace(found, consent="denied", consent_code=None)  # code cleared atomically with the denial
-            await self._store.update_txn(denied)
-        await self._bus.publish(ConsentDenied(at=self._now(), client_id=found.client_id, actor=actor))
-        log.info("consent denied by %s for client %s", actor, found.client_id)
-        return denied
-
-    def _denied(self, txn: AuthTxn) -> LoginResult:
-        q = {"error": "access_denied", **({"state": txn.state} if txn.state is not None else {}), "iss": self.issuer()}
-        p = urlsplit(txn.redirect_uri)
-        query = f"{p.query}&{urlencode(q)}" if p.query else urlencode(q)
-        return LoginResult("denied", redirect_url=urlunsplit((p.scheme, p.netloc, p.path, query, "")))
-
-    async def approve_consent(self, code: str, *, actor: str) -> AuthTxn:
-        found = await self._find_pending(code)
-        approved = replace(found, consent="approved", consent_code=None)  # Amendment 5: plaintext code cleared atomically with approval
-        await self._store.update_txn(approved)
-        if self._b.consent_scope == "client":
-            c = await self._store.get_client(found.client_id)
-            if c is not None and not c.consented:
-                await self._store.put_client(replace(c, consented=True))
-        log.info("consent approved by %s for client %s", actor, found.client_id)
-        return approved
-
-    async def pending_consents(self) -> Sequence[AuthTxn]:
-        return await self._store.pending_consents(self._now())
 
     # ---------------------------------------------------------------- token endpoint
     async def _take(self, code: str) -> tuple[str, AuthCode | None]:
@@ -504,12 +430,12 @@ class OAuthServiceImpl:
     async def revoke_all(self, reason: RevokeReason, *, actor: str) -> int:
         now = self._now()
         n = await self._store.revoke_all(reason, now)
-        if n:
-            await self._bus.publish(SessionRevoked(at=now, grant_id=None, client_id=None, count=n, reason=reason, actor=actor))
+        if n and reason in _SESSION_REVOKED_REASONS:  # idle/migration (not in SessionRevoked.reason): callers publish GrantsRevoked
+            await self._bus.publish(SessionRevoked(at=now, grant_id=None, client_id=None, count=n, reason=cast(Any, reason), actor=actor))
         return n
 
     async def totp_enrol(self, *, reset: bool, actor: str) -> TotpEnrolment:
-        if not reset and self._totp.confirmed():  # TotpFileVerifier needs the unlocked vault (BridgeLockedError otherwise)
+        if not reset and self._totp.confirmed():
             raise ConfigError("TOTP already enrolled; use reset")
         enrolment = self._totp.enrol(label=self._b.totp_label, account=self._cfg.tunnel.hostname)
         if reset:

@@ -10,7 +10,6 @@ from csb.errors import (
     AccessDeniedError,
     ClientRegistrationError,
     ConfigError,
-    ConsentNotFoundError,
     InvalidTokenError,
     SessionNotFoundError,
     TotpNotEnrolledError,
@@ -147,110 +146,37 @@ async def test_begin_unknown_client_and_forged_copy():
 
 
 async def test_max_active_grants():
-    w = make_world(max_active_grants=1, require_cli_consent_for_new_client=False)
+    w = make_world(max_active_grants=1)
     await w.full_login()
     with pytest.raises(ClientRegistrationError, match="sessions"):
         await w.begin()
 
 
-# ---------------- consent
-async def test_consent_pending_event_after_store_without_code():
-    w = make_world()
-    seen = []
-
-    async def h(e):
-        seen.append(await w.store.pending_consents(w.clock.now()))
-    w.bus.subscribe(ev.ConsentRequested, h)
-    t = await w.begin()
-    assert t.consent == "pending" and t.consent_code and len(seen[0]) == 1
-    (e,) = w.events(ev.ConsentRequested)
-    assert e.client_name == "Claude" and t.consent_code not in repr(e) and t.txn_id not in repr(e)
-
-
-async def test_consent_code_cleared_after_approval_and_absent_from_events():
-    from csb.application.common import event_payload
+# ---------------- login (TOTP alone authorizes)
+async def test_txn_has_no_consent_state_and_no_consent_event():
     w = make_world()
     t = await w.begin()
-    code = t.consent_code
-    assert (await w.store.get_txn(t.txn_id, w.clock.now())).consent_code == code
-    await w.svc.approve_consent(code, actor="t")
-    assert (await w.store.get_txn(t.txn_id, w.clock.now())).consent_code is None
-    assert await w.svc.pending_consents() == []
-    blob = repr([event_payload(e) for e in w.bus.published])
-    assert code not in blob and code.replace("-", "") not in blob
+    assert not hasattr(t, "consent") and not hasattr(t, "consent_code")
+    assert not any(type(e).__name__.startswith("Consent") for e in w.bus.published)
 
 
-async def test_consent_not_required_when_disabled_and_no_event():
-    w = make_world(require_cli_consent_for_new_client=False)
-    t = await w.begin()
-    assert t.consent == "not_required" and t.consent_code is None and not w.events(ev.ConsentRequested)
-
-
-async def test_consent_scope_client_only_first_grant():
-    w = make_world(consent_scope="client")
-    c = await w.dcr()
-    t = await w.begin(c)
-    await w.svc.approve_consent(t.consent_code, actor="t")
-    assert (await w.store.get_client(c.client_id)).consented
-    assert (await w.begin(c)).consent == "not_required"
-
-
-async def test_consent_scope_grant_asks_every_time():
-    w = make_world()
-    c = await w.dcr()
-    t = await w.begin(c)
-    await w.svc.approve_consent(t.consent_code, actor="t")
-    assert (await w.begin(c)).consent == "pending"
-
-
-async def test_approve_case_dash_insensitive_and_unknown():
+async def test_login_totp_redirects_directly_and_consumes_txn():
     w = make_world()
     t = await w.begin()
-    sloppy = t.consent_code.lower().replace("-", " ")
-    assert (await w.svc.approve_consent(sloppy, actor="t")).consent == "approved"
-    assert await w.svc.pending_consents() == []
-    for bad in ("ZZZZ-ZZZZ", "", "-"):
-        with pytest.raises(ConsentNotFoundError):
-            await w.svc.approve_consent(bad, actor="t")
-
-
-async def test_approve_expired_unknown():
-    w = make_world()
-    t = await w.begin()
-    w.clock.advance(w.cfg.auth.builtin.login_ttl_s + 1)
-    with pytest.raises(ConsentNotFoundError):
-        await w.svc.approve_consent(t.consent_code, actor="t")
-
-
-# ---------------- login
-async def test_login_with_consent_wait_then_poll_redirects():
-    w = make_world()
-    t = await w.begin()
-    assert (await w.login(t)).status == "wait_consent"
-    assert (await w.svc.poll_login(t.txn_id, t.csrf)).status == "wait_consent"
-    assert not w.events(ev.AuthorizationGranted)
-    await w.svc.approve_consent(t.consent_code, actor="t")
-    r = await w.svc.poll_login(t.txn_id, t.csrf)
+    r = await w.login(t)
     assert r.status == "redirect"
     q = parse_qs(urlsplit(r.redirect_url).query)
     assert r.redirect_url.startswith(CLAUDE_REDIRECT_URI + "?") and q["state"] == ["st"] and q["iss"] == [f"https://{HOST}"]
     (g,) = w.events(ev.AuthorizationGranted)
-    assert g.consent == "cli" and g.resource == RESOURCE
+    assert g.resource == RESOURCE and not hasattr(g, "consent")
     assert await w.svc.get_login(t.txn_id) is None  # txn consumed
-    assert (await w.svc.poll_login(t.txn_id, t.csrf)).status == "expired"
+    w.clock.advance(30)
+    assert (await w.login(t)).status == "expired"
     assert len(w.events(ev.AuthorizationGranted)) == 1
 
 
-async def test_login_consent_approved_before_totp():
+async def test_login_issues_code_and_event_after_persistence():
     w = make_world()
-    t = await w.begin()
-    await w.svc.approve_consent(t.consent_code, actor="t")
-    assert (await w.svc.poll_login(t.txn_id, t.csrf)).status == "wait_consent"  # TOTP still required
-    assert (await w.login(t)).status == "redirect"
-
-
-async def test_login_without_consent_issues_code_and_event_after_persistence():
-    w = make_world(require_cli_consent_for_new_client=False)
     seen = []
 
     async def h(e):
@@ -259,12 +185,19 @@ async def test_login_without_consent_issues_code_and_event_after_persistence():
     t = await w.begin(state=None)
     r = await w.login(t)
     assert r.status == "redirect" and "state=" not in r.redirect_url and seen[0] is not None
-    assert w.events(ev.AuthorizationGranted)[0].consent == "not_required"
     assert seen[0].expires_at - seen[0].created_at == timedelta(days=30)
 
 
+async def test_session_max_age_days_configurable():
+    w = make_world(session_max_age_days=7)
+    t = await w.begin()
+    await w.login(t)
+    (g,) = await w.store.list_grants(active_only=True, now=w.clock.now())
+    assert g.expires_at - g.created_at == timedelta(days=7)
+
+
 async def test_login_redirect_uri_with_query_is_preserved():
-    w = make_world(require_cli_consent_for_new_client=False, allowed_redirect_uris=("https://claude.ai/cb?x=1",))
+    w = make_world(allowed_redirect_uris=("https://claude.ai/cb?x=1",))
     c = await w.dcr("https://claude.ai/cb?x=1")
     t = await w.begin(c, redirect_uri="https://claude.ai/cb?x=1")
     url = (await w.login(t)).redirect_url
@@ -273,7 +206,7 @@ async def test_login_redirect_uri_with_query_is_preserved():
 
 
 async def test_login_wrong_code_failed_event_and_txn_stays():
-    w = make_world(require_cli_consent_for_new_client=False)
+    w = make_world()
     t = await w.begin()
     good = w.code()
     bad = "000000" if good != "000000" else "111111"
@@ -284,7 +217,7 @@ async def test_login_wrong_code_failed_event_and_txn_stays():
 
 
 async def test_login_replayed_code_rejected():
-    w = make_world(require_cli_consent_for_new_client=False, max_active_grants=10)
+    w = make_world(max_active_grants=10)
     t1, t2 = await w.begin(), await w.begin()
     code = w.code()
     assert (await w.login(t1, code)).status == "redirect"
@@ -293,7 +226,7 @@ async def test_login_replayed_code_rejected():
 
 
 async def test_login_previous_step_after_current_is_replay():
-    w = make_world(require_cli_consent_for_new_client=False, max_active_grants=10)
+    w = make_world(max_active_grants=10)
     prev = w.code()
     w.clock.advance(30)
     t1, t2 = await w.begin(), await w.begin()
@@ -302,7 +235,7 @@ async def test_login_previous_step_after_current_is_replay():
 
 
 async def test_login_bad_csrf_expired_unknown():
-    w = make_world(require_cli_consent_for_new_client=False)
+    w = make_world()
     t = await w.begin()
     r = await w.svc.submit_login(txn_id=t.txn_id, csrf="nope", code=w.code(), remote_addr=None)
     assert r.status == "bad_csrf" and w.events(ev.LoginFailed)[-1].reason == "bad_csrf"
@@ -310,14 +243,6 @@ async def test_login_bad_csrf_expired_unknown():
     assert w.events(ev.LoginFailed)[-1].reason == "expired" and w.events(ev.LoginFailed)[-1].remote_addr == "203.0.113.4"
     w.clock.advance(w.cfg.auth.builtin.login_ttl_s + 1)
     assert (await w.login(t)).status == "expired"
-    assert (await w.svc.poll_login(t.txn_id, t.csrf)).status == "expired"
-    assert (await w.svc.poll_login(t.txn_id, "bad")).status == "expired"
-
-
-async def test_poll_bad_csrf():
-    w = make_world()
-    t = await w.begin()
-    assert (await w.svc.poll_login(t.txn_id, "bad")).status == "bad_csrf"
 
 
 async def test_login_not_enrolled_raises():
@@ -327,13 +252,11 @@ async def test_login_not_enrolled_raises():
         await w.svc.submit_login(txn_id=t.txn_id, csrf=t.csrf, code="123456", remote_addr=None)
 
 
-async def test_concurrent_poll_mints_one_code():
+async def test_concurrent_login_mints_one_code():
     import asyncio
     w = make_world()
     t = await w.begin()
-    await w.login(t)
-    await w.svc.approve_consent(t.consent_code, actor="t")
-    rs = await asyncio.gather(*(w.svc.poll_login(t.txn_id, t.csrf) for _ in range(10)))
+    rs = await asyncio.gather(*(w.login(t) for _ in range(10)))
     assert [r.status for r in rs].count("redirect") == 1 and len(w.store.codes) == 1
 
 
@@ -528,7 +451,7 @@ async def test_revoke_token_access_and_refresh_and_noop():
 
 # ---------------- admin
 async def test_list_sessions_and_revoke_targets():
-    w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
+    w = make_world(max_active_grants=10)
     _c1, t1 = await w.tokens()
     c2, _t2 = await w.tokens()
     s = await w.svc.list_sessions()
@@ -548,7 +471,7 @@ async def test_list_sessions_and_revoke_targets():
 
 
 async def test_revoke_ambiguous_prefix_and_all():
-    w = make_world(max_active_grants=10, require_cli_consent_for_new_client=False)
+    w = make_world(max_active_grants=10)
     for _ in range(3):
         await w.tokens()
     with pytest.raises(SessionNotFoundError):
@@ -600,26 +523,10 @@ async def test_gc_delegates():
     assert await w.svc.gc() == 0
 
 
-
-async def test_deny_consent_clears_code_redirects_access_denied_and_audits():
-    from csb.application.common import event_payload
+async def test_revoke_all_new_reasons_revoke_without_session_revoked_event():
     w = make_world()
-    t = await w.begin()
-    code = t.consent_code
-    assert (await w.login(t)).status == "wait_consent"
-    d = await w.svc.deny_consent(code, actor="uid:1")
-    assert d.consent == "denied" and d.consent_code is None
-    stored = await w.store.get_txn(t.txn_id, w.clock.now())
-    assert stored.consent == "denied" and stored.consent_code is None and await w.svc.pending_consents() == []
-    r = await w.svc.poll_login(t.txn_id, t.csrf)
-    q = parse_qs(urlsplit(r.redirect_url).query)
-    assert r.status == "denied" and q["error"] == ["access_denied"] and q["state"] == ["st"] and "code" not in q
-    w.clock.advance(30)
-    assert (await w.login(t)).status == "denied"
-    assert not w.events(ev.AuthorizationGranted)
-    (e,) = w.events(ev.ConsentDenied)
-    assert e.actor == "uid:1" and code not in repr(event_payload(e))
-    with pytest.raises(ConsentNotFoundError):
-        await w.svc.deny_consent(code, actor="x")
-    with pytest.raises(ConsentNotFoundError):
-        await w.svc.approve_consent(code, actor="x")
+    await w.tokens()
+    assert await w.svc.revoke_all("idle", actor="idle") == 1
+    assert not w.events(ev.SessionRevoked)  # off/idle/migration are announced as GrantsRevoked by the caller
+    await w.tokens()
+    assert await w.svc.revoke_all("migration", actor="migrate") == 1

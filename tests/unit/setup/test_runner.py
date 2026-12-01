@@ -100,17 +100,17 @@ async def test_reconfigure_unknown_step_rejected():
 
 async def test_check_is_read_only_and_exit_semantics():
     rig = Rig()
-    plan, ok = await rig.runner.check(rig.ctx())
+    plan, ok = await rig.runner.check(rig.ctx(check_only=True))
     assert not ok and mutations(rig.w) == [] and rig.bus.published == []
-    assert len(plan) == 20
+    assert len(plan) == 13 and [s.id for s, _ in plan][:3] == ["legacy", "preflight", "service_user"]
 
 
 async def test_events_buffered_until_config_then_flushed_in_order():
     rig = Rig()
     await rig.runner.run(rig.ctx())
     ev = [e for e in rig.bus.published if isinstance(e, SetupStepCompleted)]
-    assert [e.step for e in ev][:3] == ["preflight", "service_user", "install"]
-    assert len(ev) == 20 and all(e.changed or e.step for e in ev)
+    assert [e.step for e in ev][:3] == ["legacy", "preflight", "service_user"]
+    assert len(ev) == 13 and all(e.changed or e.step for e in ev)
 
 
 async def test_events_flushed_when_stopped_before_config():
@@ -124,17 +124,20 @@ async def test_events_flushed_when_stopped_before_config():
 async def test_full_run_then_idempotent_and_check_ok():
     rig = Rig()
     res = await rig.runner.run(rig.ctx())
-    # already satisfied by the world: nothing to do (config is rendered with the current egress, the fake alias test passes, doctor is clean)
-    assert {x.step.id for x in res if not x.changed} == {"preflight", "cloudflared", "egress", "aliastest", "doctor"}
-    rig.w.calls.clear(); rig.bus.published.clear()
-    rig.w.grants = True  # a consented client exists
+    # already satisfied by the world: nothing to do (no legacy install, cloudflared current, nothing changes for these)
+    assert {x.step.id for x in res if not x.changed} == {"legacy", "preflight", "cloudflared"}
+    rig.w.calls.clear()
+    rig.bus.published.clear()
+    rig.w.grants = True  # a client is authorized
     res2 = await rig.runner.run(rig.ctx())
-    assert not any(x.changed for x in res2) and mutations(rig.w) == []
-    assert (await rig.runner.check(rig.ctx()))[1]
+    assert {x.step.id for x in res2 if x.changed} == {"doctor"}  # the alias probes re-run every time (read-only on the host)
+    assert mutations(rig.w) == []
+    plan, ok = await rig.runner.check(rig.ctx(check_only=True))
+    assert ok, [(s.id, st) for s, st in plan if st.status != "done"]
 
 
 async def test_resume_after_stop_at_each_boundary():
-    for stop in ("install", "config", "daemon", "targets"):
+    for stop in ("install", "config", "units", "totp"):
         rig = Rig()
         rig.w.fail = {}
         # run all but make `stop` explode once, then resume on the same world

@@ -9,7 +9,7 @@ pytestmark = pytest.mark.integration
 
 
 async def test_same_code_twice_rejected():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         code = st.code()
@@ -21,7 +21,7 @@ async def test_same_code_twice_rejected():
 
 
 async def test_previous_step_after_current_rejected():
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         prev = st.totp.code_at(st.clock.now())
@@ -35,7 +35,7 @@ async def test_previous_step_after_current_rejected():
 
 @pytest.mark.parametrize("bad", ["", "12345", "1234567", "abcdef", "１２３４５６", "123 45"])
 async def test_malformed_codes_rejected(bad):
-    async with oauth_stack(require_cli_consent_for_new_client=False) as st:
+    async with oauth_stack() as st:
         cid = (await st.register()).json()["client_id"]
         _, ch = pkce()
         t, c, _a = await st.open_login(cid, ch)
