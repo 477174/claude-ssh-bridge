@@ -9,8 +9,8 @@ import pytest
 from csb import composition as c
 from csb.domain import totp
 from csb.errors import BridgeLockedError
-from tests.unit.application.test_composition import write_cfg
 from tests.fakes.samples import sample_config
+from tests.unit.application.test_composition import write_cfg
 
 
 @pytest.mark.parametrize("vault_exists", [False, True])

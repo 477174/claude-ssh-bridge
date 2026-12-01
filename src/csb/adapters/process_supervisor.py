@@ -63,7 +63,7 @@ def harden_systemd_unit(text: str, *, mdwe: bool = True, resolv_target: str | No
     """Idempotently add the H3 sandbox directives right after `[Service]` (existing keys are never duplicated).
     WSL: /etc/resolv.conf -> /mnt/wsl/resolv.conf would be unreachable behind InaccessiblePaths=/mnt (every DNS lookup fails:
     egress "unknown", tunnel/ssh broken); then /mnt becomes an empty read-only tmpfs holding only that one file."""
-    lines = HARDEN_LINES
+    lines: tuple[str, ...] = HARDEN_LINES
     if resolv_target:
         lines = (*(ln.replace("-/mnt ", "") for ln in HARDEN_LINES), "TemporaryFileSystem=/mnt:ro",
                  f"BindReadOnlyPaths={resolv_target}")

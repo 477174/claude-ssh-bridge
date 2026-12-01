@@ -108,7 +108,7 @@ def test_h13_no_secret_rendered(render):
 
 def test_d4_next_hint_reflects_vault_state(render):
     base = {**STATUS, "enabled": False}
-    out = lambda **kw: render(RENDERERS["status"], {**base, **kw})  # noqa: E731
+    out = lambda **kw: render(RENDERERS["status"], {**base, **kw})
     assert "csb secrets encrypt" in out(locked=True, vault_present=False)
     locked = out(locked=True, vault_present=True)
     assert "csb on" in locked and "csb secrets encrypt" not in locked

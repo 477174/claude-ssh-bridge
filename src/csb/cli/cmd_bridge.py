@@ -9,8 +9,8 @@ import typer
 from csb.cli.helpers import drift_list
 from csb.cli.state import S, State
 from csb.config.generators import connector
-from csb.messages import NO_VAULT_MSG
 from csb.errors import BridgeLockedError, CsbError, PanicLockedError
+from csb.messages import NO_VAULT_MSG
 
 
 def _daemon_up(st: State) -> bool:

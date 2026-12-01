@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+
 from csb import composition as c
 from csb.errors import BridgeLockedError
 from tests.unit.application.test_composition import PW, write_cfg

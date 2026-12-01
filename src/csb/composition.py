@@ -77,9 +77,9 @@ from csb.config.loader import config_hash, discover_config_path, expand, validat
 from csb.config.schema import OAUTH_AS_METADATA_PATH, AliasCfg, Config
 from csb.config.store import TomlConfigStore, forbid_root_state
 from csb.domain import redirects
-from csb.messages import NO_VAULT_MSG
 from csb.errors import BridgeLockedError, ConfigError, CsbError, UnlockFailedError
 from csb.events import TicketKeyRotated
+from csb.messages import NO_VAULT_MSG
 from csb.ports import (
     AccessVerifier,
     ApprovalChannel,
