@@ -1,3 +1,5 @@
+> Superseded by STUDY-SIMPLE.md for: the wizard's prompts and steps (§5: only aliases + TOTP), target installer, vault/passphrase, consent wait.
+
 # STUDY: `csb setup` guided wizard
 
 Base: main e77f99b + `feat/on-first-run` (first `csb on` creates the vault; branch was not on the remote when this was written -> §11). Pain points come from the real WSL install log.
