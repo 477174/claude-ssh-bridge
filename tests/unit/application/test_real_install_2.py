@@ -200,3 +200,108 @@ def test_d8_no_csbu_entry_point():
 def test_d7_secrets_encrypt_is_delegated_to_the_service_user():
     from csb.cli.runtime import is_root_only
     assert not is_root_only(["secrets", "encrypt"]) and not is_root_only(["--config", "c", "secrets", "encrypt"])
+
+
+# ---------------- D4: root CLI pushes with its own ssh; ticket keys via the unlocked daemon ----------------
+class KeySource:
+    def __init__(self, locked=False):
+        self.calls, self.locked = [], locked
+
+    async def new(self, alias):
+        if self.locked:
+            from csb.errors import BridgeLockedError
+            raise BridgeLockedError("bridge is locked: run `csb on` first")
+        self.calls.append(("new", alias))
+        return "ab" * 32
+
+    async def commit(self, alias):
+        self.calls.append(("commit", alias))
+
+    async def abort(self, alias):
+        self.calls.append(("abort", alias))
+
+
+def _admin(installer, ks):
+    from csb.application.target_admin import TargetAdmin, TargetPayload
+    return TargetAdmin(installer=installer, aliases=lambda: {"web-1"}, payload=lambda a: TargetPayload("G", "L", "C"), key_source=ks)
+
+
+def test_d4_install_target_first_then_commit():
+    from tests.fakes.ports import FakeTargetInstaller
+    inst, ks = FakeTargetInstaller(), KeySource()
+    asyncio.run(_admin(inst, ks).install("web-1", via="web-1"))
+    assert inst.ticket_keys["web-1"] == "ab" * 32 and ks.calls == [("new", "web-1"), ("commit", "web-1")]
+
+
+def test_d4_failed_push_aborts_and_never_commits():
+    from tests.fakes.ports import FakeTargetInstaller
+
+    class Boom(FakeTargetInstaller):
+        async def install(self, *a, **k):
+            raise RuntimeError("ssh failed")
+    ks = KeySource()
+    with pytest.raises(RuntimeError):
+        asyncio.run(_admin(Boom(), ks).install("web-1", via="web-1"))
+    assert ks.calls == [("new", "web-1"), ("abort", "web-1")]
+
+
+def test_d4_locked_daemon_stops_before_touching_the_target():
+    from csb.errors import BridgeLockedError
+    from tests.fakes.ports import FakeTargetInstaller
+    inst = FakeTargetInstaller()
+    with pytest.raises(BridgeLockedError, match="csb on"):
+        asyncio.run(_admin(inst, KeySource(locked=True)).rotate_ticket_key("web-1", via="web-1"))
+    assert inst.ticket_keys == {} and inst.installed == {}
+
+
+def test_d4_daemon_ops_root_only_locked_then_commit(tmp_path):
+    from csb.errors import BridgeLockedError, TicketError
+    app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
+    ops = c.control_ops(app)
+    alias = next(iter(app.cfg.aliases))
+
+    async def go():
+        with pytest.raises(ConfigError, match="only available to root"):
+            await ops["ticket_key_new"]({"alias": alias}, 1000)
+        with pytest.raises(BridgeLockedError, match="csb on"):
+            await ops["ticket_key_new"]({"alias": alias}, 0)
+        app.vault.init("correct horse battery 42!")
+        key = (await ops["ticket_key_new"]({"alias": alias}, 0))["key"]
+        with pytest.raises(TicketError):
+            app.minter.mint(alias, ("ls",), "0" * 64)  # nothing stored before commit
+        with pytest.raises(ConfigError):
+            await ops["ticket_key_commit"]({"alias": alias}, 1000)
+        await ops["ticket_key_commit"]({"alias": alias}, 0)
+        assert app.vault.get(f"ticket/{alias}") == key.encode()
+        with pytest.raises(TicketError):
+            await ops["ticket_key_commit"]({"alias": alias}, 0)  # single use
+        await ops["ticket_key_new"]({"alias": alias}, 0)
+        await ops["ticket_key_abort"]({"alias": alias}, 0)
+        with pytest.raises(TicketError):
+            await ops["ticket_key_commit"]({"alias": alias}, 0)
+    asyncio.run(go())
+
+
+def test_d4_daemon_client_over_real_socket_and_not_running(tmp_path):
+    from csb.adapters.control_socket import ControlSocketServer
+    from csb.errors import BridgeLockedError
+    sock = tmp_path / "run" / "c.sock"
+    keys = c.DaemonTicketKeys(sock)
+    with pytest.raises(BridgeLockedError, match="csb on"):  # daemon not running
+        asyncio.run(keys.new("web-1"))
+
+    async def go():
+        async def new(a, uid):
+            return {"key": "cd" * 32, "uid": uid}
+
+        async def locked(a, uid):
+            raise BridgeLockedError("vault locked")
+        srv = ControlSocketServer(sock, {"ticket_key_new": new, "ticket_key_commit": locked}, allowed_uids={os.getuid()})
+        await srv.start()
+        try:
+            assert await keys.new("web-1") == "cd" * 32
+            with pytest.raises(BridgeLockedError, match="csb on"):
+                await keys.commit("web-1")
+        finally:
+            await srv.stop()
+    asyncio.run(go())

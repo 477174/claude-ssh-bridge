@@ -49,6 +49,7 @@ class Runtime:
     root_ops: Callable[[], Any] = field(default=lambda: None)  # () -> root_checks-like module (composition-provided; WP-E harden/doctor)
     service_home: Callable[[str], str] = field(default=lambda user: str(Path("~" + user).expanduser()))  # home dir of the service user
     root_doctor: Callable[[Config], Callable[[], Awaitable[Any]]] = field(default=lambda cfg: _no_root_checks)  # (cfg) -> async probe of the root-only doctor checks
+    root_targets: Callable[[Path | None, Callable[[str], Awaitable[bool]]], Any] | None = None  # (config_path, confirm) -> TargetAdmin for the root CLI (D4)
     service_owner: Callable[[Config], tuple[int, int] | None] = field(default=lambda cfg: None)  # (uid, gid) of server.service_user
     unlock: Callable[[Any, Callable[[str], None]], Awaitable[bool]] = _no_unlock  # (app, announce(text)) -> prompted+unlocked (H14; adapters stay in composition)
 
@@ -140,14 +141,16 @@ def real_runtime() -> Runtime:
         egress_ip=egress, keygen=lambda p: c.FileKeyStore(expand(str(p))).generate(force=False),
         validate_providers=c.validate_providers, cf_api=lambda token, account, dry_run: c.build_cf_api(token, account, dry_run=dry_run), http_status=http_status, jwks_status=lambda cfg: jwks_status(cfg, c.AUTH_VALIDATORS[cfg.auth.provider]),
         jwt_selftest=_selftest(jwt_selftest), oauth_service=lambda app: c.oauth_of(app), oauth_doctor=c.oauth_doctor_probe,
-        service_owner=c.service_owner, root_ops=c.root_ops, root_doctor=lambda cfg: c.root_doctor_probe(cfg, Path()), unlock=c.unlock_cli, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
+        service_owner=c.service_owner, root_ops=c.root_ops, root_targets=c.build_root_targets, root_doctor=lambda cfg: c.root_doctor_probe(cfg, Path()), unlock=c.unlock_cli, ssh_resolver=c.build_ssh_resolver, service_users=c.build_service_user_manager, edit=_edit)
 
 
 # ---- H11: root runs as the service user ----
 DELEGATED_ENV = "CSB_DELEGATED"
-# in-process as root: they touch root-owned things only (config, /etc, units) or merge root checks (doctor); every other command is
+# in-process as root (target ...: the owner's own ssh via root + ticket keys from the unlocked daemon, D4): they touch root-owned things only (config, /etc, units) or merge root checks (doctor); every other command is
 # delegated to the service user. `service install` does its root steps, then re-execs itself as the service user (force=True).
-ROOT_ONLY = {("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"), ("config", "edit")}
+ROOT_ONLY = {("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"), ("config", "edit"),
+             ("target", "plan"), ("target", "install"), ("target", "uninstall"), ("target", "status"), ("target", "rotate-ticket-key"),
+             ("target", "prune-backups")}
 _VALUE_OPTS = {"--config"}
 
 
