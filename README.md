@@ -27,9 +27,22 @@ Details, threat model and residual risks: [docs/SECURITY.md](docs/SECURITY.md).
 - `cloudflared` and a Cloudflare named tunnel (or your own reverse proxy) with a public HTTPS hostname.
 - SSH admin access to each target (used once to install the gate), and a least-privilege target user you create yourself.
 
-## Install and first-time setup
+## Quickstart
+
+```sh
+uv tool install git+https://github.com/<owner>/claude-ssh-bridge   # 1. install
+sudo csb setup                                                      # 2. guided setup: service user, tunnel, vault, TOTP, targets, connector (re-run any time; --check inspects)
+csb on | csb off | csb status                                       # 3. daily: switch the bridge on (passphrase) / off / look
+csb pending --watch                                                 # 4. live view of approval requests (a approve, d deny, n next)
+csb approve <id>                                                    # 5. approve one request from your terminal
+```
+
+Walkthrough with the real prompts and fix hints: [docs/SETUP.md](docs/SETUP.md).
+
+### Advanced: manual setup
 
 Order matters: installing the gate on a target needs the UNLOCKED daemon, so it comes after `csb on`.
+
 
 ```sh
 # as your user
