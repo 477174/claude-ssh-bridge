@@ -362,7 +362,7 @@ class FakeServiceUserManager:
         self.created.append(name)
 
 
-ALL_FAKES = {
+ALL_FAKES = {  # ExecutorControl: tests.fakes.executor.FakeExecutor (also a SshExecutor)
     "Clock": FakeClock, "SshExecutor": FakeSshExecutor, "ApprovalChannel": FakeApprovalChannel,
     "AuditSink": FakeAuditSink, "TunnelController": FakeTunnelController, "AccessVerifier": FakeAccessVerifier,
     "ConfigStore": FakeConfigStore, "ProcessSupervisor": FakeProcessSupervisor,
