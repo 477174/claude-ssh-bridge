@@ -10,6 +10,7 @@ from typing import Annotated, Any
 import typer
 
 from csb.application.doctor import Check, DoctorEnv, run_doctor, summarize
+from csb.cli import ui
 from csb.cli.helpers import apply_artefacts, drift_list
 from csb.cli.state import S, State
 from csb.config.generators import connector, known_hosts
@@ -58,16 +59,14 @@ def build_env(st: State, app: Any, prod: bool) -> DoctorEnv:
 def _render(st: State, checks: list[Check], strict: bool) -> None:
     summ = summarize(checks, strict)
     data = {"checks": [c.as_dict() for c in checks], "summary": summ}
-    text = "\n".join(f"[{c.status}] {c.name}: {c.detail}" for c in checks)
-    text += f"\n{summ['pass']} pass, {summ['warn']} warn, {summ['fail']} fail"
     if summ["ok"]:
-        st.out(data, text)
+        st.out(data, kind="doctor")
         return
     err = DoctorFailedError("doctor found problems")
     if st.json:
         typer.echo(json.dumps({"ok": False, "data": data, "error": {"code": err.code, "message": str(err)}}, sort_keys=True))
     else:
-        typer.echo(text)
+        ui.RENDERERS["doctor"](st.view(), data, st.now())
     raise typer.Exit(err.exit_code)
 
 
