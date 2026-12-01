@@ -192,8 +192,12 @@ class FileSecretVault:
         log2_n = max(int(h["log2_n"]), self._cfg.scrypt_log2_n)  # type: ignore[call-overload]
         self._wrap(_kdf(new, salt, log2_n, 8, 1), dek, log2_n, salt)
 
-    def migrate_plaintext(self, paths: dict[str, str]) -> list[str]:
+    def migrate_plaintext(self, paths: dict[str, str], discard: tuple[str, ...] = ()) -> list[str]:
+        """Encrypt plaintext secrets. Names in `discard` are shredded WITHOUT being migrated (exposed secrets: re-provision)."""
         self._need()
+        for n in discard:
+            if n in paths and Path(paths[n]).exists():
+                self._shred(Path(paths.pop(n)))
         todo = {n: Path(p) for n, p in paths.items() if Path(p).exists()}
         data = {n: p.read_bytes() for n, p in todo.items()}
         for n, b in data.items():

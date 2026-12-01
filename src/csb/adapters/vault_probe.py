@@ -14,6 +14,9 @@ def build_vault_probe(vault: FileSecretVault, configured_log2_n: int) -> Callabl
         left = vault.plaintext_leftovers()
         out.append(("vault_plaintext_secret", "fail", "plaintext secrets present: " + ", ".join(left) + " (run `csb secrets encrypt`)")
                    if left else ("vault_plaintext_secret", "ok", "no plaintext secrets"))
+        if "totp" in left:
+            out.append(("totp_predates_vault", "warn", ("TOTP enrolment is a legacy plaintext file (exposed): after `csb secrets encrypt` "
+                        "it is discarded; run `csb auth totp enroll` for a new one")))
         perms = vault.perm_problems()
         out.append(("vault_perms", "fail", "; ".join(perms)) if perms else ("vault_perms", "ok", "0700/0600"))
         n = vault.kdf_log2_n()
