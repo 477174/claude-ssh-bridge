@@ -292,6 +292,10 @@ class SystemLegacyFiles:
         self._ptr, self._home = pointer, service_home
         self._old: OldConfig | None = None
 
+    def _pointer_file(self) -> Path:
+        assert self._ptr is not None
+        return self._ptr
+
     def old_config(self, ctx_config: Path) -> OldConfigText | None:
         self._old = find_old_config(ctx_config, pointer=self._ptr, service_home=self._home())
         return None if self._old is None else OldConfigText(self._old.path, self._old.path.read_text(encoding="utf-8"))
@@ -330,6 +334,49 @@ class SystemLegacyFiles:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        if self._ptr is not None:
+            from csb.adapters import root_checks
+            root_checks.write_pointer(path, self._ptr)
+
+    def _untrusted_src(self, ctx_config: Path) -> Path | None:
+        from csb.domain.exec_wire import chain_perms_ok
+        if self._ptr is None:
+            return None
+        try:
+            src = Path(self._ptr.read_text().strip())
+        except OSError:
+            return None
+        if src == ctx_config or not src.is_absolute() or not src.is_file():
+            return None
+        parts = [Path("/"), *[Path("/", *src.parts[1:i + 1]) for i in range(1, len(src.parts))]]
+        trusted = chain_perms_ok([(s.st_uid, s.st_mode, stat.S_ISLNK(s.st_mode)) for s in map(os.lstat, parts)]) \
+            and chain_perms_ok([(s.st_uid, s.st_mode, False) for s in [os.lstat(os.path.realpath(src))]])
+        return None if trusted else src
+
+    def needs_relocation(self, ctx_config: Path) -> bool:
+        return self._untrusted_src(ctx_config) is not None
+
+    def relocate_config(self, ctx_config: Path) -> Path | None:
+        """A schema-2 config the service user could replace (its file/any parent not root-owned) moves to `ctx_config`
+        (root:<svc group> 0640, backup `<ctx_config>.relocated.bak` 0600); pointer rewritten; old copy removed. Returns the old path."""
+        from csb.adapters import root_checks
+        from csb.config.schema import Config
+        src = self._untrusted_src(ctx_config)
+        if src is None:
+            return None
+        if ctx_config.exists():  # the trusted copy wins; only repoint
+            root_checks.write_pointer(ctx_config, self._pointer_file())
+            return None
+        text = src.read_text(encoding="utf-8")
+        raw = tomllib.loads(text)
+        Config.model_validate(raw)
+        ctx_config.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(ctx_config.with_name(ctx_config.name + ".relocated.bak"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.install_config(ctx_config, text, str(dict(raw.get("server") or {}).get("service_user", "csb")))  # also rewrites the pointer
+        src.unlink()
+        return src
 
     def retire_config(self, old: Any, new_path: Path) -> None:
         if old.path != new_path:

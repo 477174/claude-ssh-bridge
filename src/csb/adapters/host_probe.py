@@ -105,6 +105,16 @@ def ssh_host_names(config: Path, _seen: set[Path] | None = None) -> list[str]:
                     names += ssh_host_names(Path(f), seen)
     return list(dict.fromkeys(names))
 
+def hostkey_check_disabled(ssh_g: str) -> str | None:
+    """`ssh -G` output -> why host-key checking is off for the alias (None = normal)."""
+    kv = {k: v.strip().lower() for k, _, v in (ln.partition(" ") for ln in ssh_g.splitlines())}
+    if kv.get("stricthostkeychecking") in ("no", "off", "false", "accept-new"):
+        return f"StrictHostKeyChecking {kv['stricthostkeychecking']}"
+    if kv.get("userknownhostsfile", "").split() == ["/dev/null"]:
+        return "UserKnownHostsFile /dev/null"
+    return None
+
+
 class SystemHostProbe:
     def __init__(self, *, owner_home: Path | None = None, owner: str | None = None, service_user: str = "csb", run: Run = _run,
                  http: httpx.Client | None = None, root_home: Path | None = None, ssh_bin: str = "ssh") -> None:
@@ -189,6 +199,15 @@ class SystemHostProbe:
         if not ALIAS_RE.fullmatch(alias):
             return False
         return self._run([self._ssh, *self._cfg(), "-G", "--", alias], None)[0] == 0
+
+    def hostkey_warnings(self, aliases: Sequence[str]) -> list[str]:
+        out = []
+        for a in aliases:
+            rc, so, _e = self._run([self._ssh, *self._cfg(), "-G", "--", a], None) if ALIAS_RE.fullmatch(a) else (1, "", "")
+            why = hostkey_check_disabled(so) if rc == 0 else None
+            if why:
+                out.append(f"{a}: {why}")
+        return out
 
     async def ssh_aliases(self) -> Sequence[str]:
         """Concrete `Host` names of the owner's ssh config that `ssh -G` resolves (no wildcards)."""

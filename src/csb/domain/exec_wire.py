@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import stat
 import struct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -154,6 +155,17 @@ def config_perms_ok(*, file_uid: int, file_mode: int, dir_uid: int, dir_mode: in
     return file_uid == trusted_uid and dir_uid == trusted_uid and not file_mode & wr and not dir_mode & wr
 
 
+def chain_perms_ok(entries: Sequence[tuple[int, int, bool]], *, trusted_uid: int = 0) -> bool:
+    """entries = (uid, mode, is_symlink) for every component from `/` to the file (lstat). Owner must be root or the trusted uid;
+    no group/other write, except a sticky directory (only the entry's owner may replace it); a symlink must be trusted-owned."""
+    for uid, mode, link in entries:
+        if uid not in (0, trusted_uid):
+            return False
+        if not link and mode & 0o022 and not (stat.S_ISDIR(mode) and mode & stat.S_ISVTX):
+            return False
+    return True
+
+
 def state_perms_ok(*, uid: int, mode: int, euid: int) -> bool:
     return uid == euid and not mode & 0o077
 
@@ -165,7 +177,7 @@ def remote_command(argv: tuple[str, ...]) -> str:
 def ssh_argv(ssh_bin: str, connect_timeout_s: int, alias: str, argv: tuple[str, ...]) -> list[str]:
     return [
         ssh_bin, "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect_timeout_s}",
-        "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
+        "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no",
         "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o", "ControlPath=none", "-T",
         "--", alias, remote_command(argv),
     ]

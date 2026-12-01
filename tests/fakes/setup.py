@@ -220,6 +220,9 @@ class FakeMigrate:
         self.w, self.report = w, report or LegacyReport((), (), (), False)
         self.dry_runs: list[bool] = []
 
+    def needs_relocation(self, ctx) -> bool:
+        return False
+
     async def run(self, ctx, *, dry_run: bool = False):
         self.w.calls.append(("migrate", dry_run))
         self.dry_runs.append(dry_run)

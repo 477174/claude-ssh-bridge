@@ -34,6 +34,7 @@ def blocked(detail: str, fix_hint: str) -> StepState:
 
 class Migrator(Protocol):
     """application.migrate_legacy.MigrateLegacy (injected: setup_steps must not import it, it imports setup_steps.render)."""
+    def needs_relocation(self, ctx: SetupContext) -> bool: ...
     async def run(self, ctx: SetupContext, *, dry_run: bool = False) -> LegacyReport | None: ...
 
 

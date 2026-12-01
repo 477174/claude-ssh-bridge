@@ -113,6 +113,11 @@ class FakeFiles:
         self.log.append("install_config")
         self.installed[path] = text
 
+    reloc = None
+
+    def needs_relocation(self, ctx_config): return self.reloc is not None
+    def relocate_config(self, ctx_config): return self.reloc
+
     def retire_config(self, old, new_path):
         self.log.append(("retire_config", old.path != new_path))
 
@@ -258,3 +263,14 @@ def test_v1_to_v2_drops_a_list_whose_item_the_new_schema_rejects():
     """Regression (real machine): v1 approval.channels = ["elicitation", "cli"] made the whole migration fail with approval.channels.0."""
     out = v1_to_v2(V1.replace('[approval]\nmode', '[approval]\nchannels = ["elicitation", "cli"]\nmode'), owner="root")
     assert Config.model_validate(tomllib.loads(out)).schema_version == 2 and "elicitation" not in out
+
+
+async def test_untrusted_config_is_relocated_even_on_a_clean_host():
+    r = Rig(inv=LegacyInventory((), (), False))
+    r.files.reloc = Path("/home/csb/.config/csb/config.toml")
+    assert r.uc.needs_relocation(r.ctx)
+    assert await r.uc.run(r.ctx) is None and r.ctx.answers["config_relocated_from"] == "/home/csb/.config/csb/config.toml"
+    r2 = Rig(inv=LegacyInventory((), (), False))
+    r2.files.reloc = Path("/x")
+    await r2.uc.run(r2.ctx, dry_run=True)
+    assert "config_relocated_from" not in r2.ctx.answers

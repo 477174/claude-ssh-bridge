@@ -41,6 +41,8 @@ class LegacyFiles(Protocol):
     def old_credentials(self, inv: LegacyInventory) -> Path | None: ...
     def backup_config(self, old: OldConfigView) -> Path: ...  # copy to <path>.v1.bak (root 0600); returns it
     def install_config(self, path: Path, text: str, service_user: str) -> None: ...  # root-owned, group service user 0640, atomic, no apply
+    def needs_relocation(self, ctx_config: Path) -> bool: ...
+    def relocate_config(self, ctx_config: Path) -> Path | None: ...  # untrusted-location v2 config -> ctx_config (+backup, pointer); returns old path
     def retire_config(self, old: OldConfigView, new_path: Path) -> None: ...  # remove the old file when it is not the new path
 
 
@@ -123,7 +125,15 @@ class MigrateLegacy:
             out.append("convert the old config to schema 2 (backup kept as config.toml.v1.bak)")
         return out
 
+    def needs_relocation(self, ctx: SetupContext) -> bool:
+        return self.files.needs_relocation(ctx.config_path)
+
     async def run(self, ctx: SetupContext, *, dry_run: bool = False) -> LegacyReport | None:
+        if not dry_run:
+            moved = self.files.relocate_config(ctx.config_path)
+            if moved is not None:
+                ctx.answers["config_relocated_from"] = str(moved)
+                self.prompter.notice("Config relocated", [f"{moved} -> {ctx.config_path} (root-owned; backup {ctx.config_path}.relocated.bak)"])
         inv = self.host.legacy_found()
         if not (inv.targets or inv.local_paths or inv.old_config):
             return None

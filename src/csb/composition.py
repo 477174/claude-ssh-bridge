@@ -368,6 +368,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
         cred = _under(cfg.tunnel.credentials_file or "tunnel-credentials.json", sd)
         extra.append(lambda: _tunnel_checks(cfg, tunnel, cred))
     extra.append(root_doctor_probe(cfg, sd))
+    extra.append(lambda: _hostkey_probe(cfg))
     return App(cfg, store, clock, bus, audit, executor, executor, tunnel, verifier, channels, state, bridge, panic, status,
                drift, apply_cfg, aliases, app_uc.TunnelAdmin(cfg=cfg, tunnel=tunnel), facade, serve_uc, cli, decide, oauth, totp,
                ostore, idle, book, extra, {})
@@ -391,6 +392,18 @@ async def _tunnel_checks(cfg: Config, tunnel: TunnelController, cred: Path | Non
     if not fs:
         out.append(("tunnel_credential", "ok", "no stray credential copies"))
     return out
+
+
+async def _hostkey_probe(cfg: Config) -> Sequence[tuple[str, str, str]]:
+    from csb.adapters.host_probe import SystemHostProbe
+    try:
+        bad = SystemHostProbe(owner=cfg.executor.owner or None, ssh_bin=cfg.ssh.ssh_bin).hostkey_warnings(sorted(cfg.aliases))
+    except OSError:  # run as a user who cannot read the owner's ~/.ssh: nothing to say
+        return [("ssh_hostkey_policy", "ok", "skipped (owner's ssh config not readable by this user)")]
+    if not bad:
+        return [("ssh_hostkey_policy", "ok", "host-key checking not disabled")]
+    return [("ssh_hostkey_policy", "warn", "; ".join(bad) + " -- the owner's ssh config is authoritative (the executor adds no host-key options); "
+             "host-key checking is disabled for these aliases, so the connection is open to man-in-the-middle")]
 
 
 def root_doctor_probe(cfg: Config, state_dir: Path) -> Callable[[], Awaitable[Sequence[tuple[str, str, str]]]]:
