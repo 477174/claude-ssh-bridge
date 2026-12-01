@@ -392,7 +392,11 @@ class SystemSetupHost:
         return ConfigState("ok", cfg)
 
     def creds_path(self, user: str, tunnel_name: str) -> Path:
-        return (self._home(user) or Path("/home") / user) / ".local/state/csb/tunnel-credentials.json"
+        home = self._home(user) or Path("/home") / user
+        raw = str(dict(self._cfg_dict().get("tunnel") or {}).get("credentials_file") or "")  # type: ignore[call-overload]
+        if raw:  # an existing install keeps its own location
+            return home / raw[2:] if raw.startswith("~/") else Path(raw)
+        return home / ".local/state/csb/tunnel-credentials.json"
 
     def creds_present(self, user: str, tunnel_name: str) -> bool:
         vd = self._vault_dir()
