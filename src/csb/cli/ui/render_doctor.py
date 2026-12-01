@@ -12,9 +12,9 @@ from csb.cli.ui.panels import Row, Section, draw_section
 from csb.cli.ui.theme import LEVEL_OF_STATUS, STYLES
 
 AREAS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Config", ("config", "server", "perm")), ("Bridge", ("state", "control", "idle", "vault", "ticket", "security")),
-    ("Auth/TOTP", ("auth", "totp", "oauth", "public")), ("Tunnel", ("tunnel", "cloudflared", "egress")),
-    ("Targets/gate", ("ssh", "gate", "target", "alias", "key", "hostkey")), ("Audit", ("audit",)),
+    ("Config", ("config", "server", "perm")), ("Bridge", ("state", "control", "idle", "security")),
+    ("Executor", ("executor",)), ("Auth/TOTP", ("auth", "totp", "oauth", "public")), ("Tunnel", ("tunnel", "cloudflared")),
+    ("Aliases", ("ssh", "alias")), ("Audit", ("audit",)),
     ("Host/WSL/unit", ("service", "wsl", "unit", "mnt", "root", "host", "fs")), ("Version", ("version",)))
 
 
@@ -27,7 +27,7 @@ def area_of(name: str) -> str:
 
 
 def _hint(name: str, detail: str) -> str | None:
-    return hint_for(name) or (hint_for("gate_version!=2") if name.startswith("gate") and "version" in detail else None)
+    return hint_for(name) or (hint_for("ssh_alias") if name.startswith("ssh.") else None)
 
 
 def render_doctor(ui: Ui, d: dict[str, Any], now: datetime | None = None) -> None:

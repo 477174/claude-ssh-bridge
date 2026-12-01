@@ -1,4 +1,4 @@
-"""csb approve|deny|pending|logs|audit verify."""
+"""csb approve|deny|pending (only meaningful when approval.mode != none) | logs | audit verify."""
 from __future__ import annotations
 
 import re
@@ -32,9 +32,8 @@ def _fmt(p: dict[str, Any]) -> str:
 
 
 def _view(st: State, p: dict[str, Any]) -> dict[str, Any]:
-    """UI shape of a pending item (id, host/user of the alias)."""
-    a = st.app().cfg.aliases.get(str(p.get("alias")))
-    return {**p, "id": p["approval_id"], **({"host": a.host, "user": a.user} if a else {})}
+    """UI shape of a pending item."""
+    return {**p, "id": p["approval_id"]}
 
 
 def _decide(ctx: typer.Context, op: str, prefix: str, yes: bool) -> None:

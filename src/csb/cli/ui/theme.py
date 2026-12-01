@@ -26,14 +26,13 @@ STYLES: dict[str, str] = {"ok": "green", "warn": "yellow", "fail": "bold red", "
                           "danger": "bold white on red", "key": "bold"}
 BADGES: dict[str, tuple[str, str]] = {  # state -> (label, style)
     "ON": ("ON", "bold white on green"), "OFF": ("OFF", "bold white on grey37"),
-    "LOCKED": ("LOCKED", "bold black on yellow"), "PANIC": ("PANIC", "bold white on red")}
+    "PANIC": ("PANIC", "bold white on red")}
 LEVEL_OF_STATUS = {"PASS": "ok", "WARN": "warn", "FAIL": "fail"}
 
 
 def badge_state(data: dict[str, Any]) -> str:
-    """PANIC > LOCKED > ON > OFF."""
+    """PANIC > ON > OFF. ON needs the bridge enabled AND the executor not reported OFF (the executor is the enforcement point)."""
     if data.get("panic_locked"):
         return "PANIC"
-    if data.get("locked"):
-        return "LOCKED"
-    return "ON" if data.get("enabled") else "OFF"
+    ex = data.get("executor")
+    return "ON" if data.get("enabled") and not (isinstance(ex, dict) and ex.get("on") is False) else "OFF"

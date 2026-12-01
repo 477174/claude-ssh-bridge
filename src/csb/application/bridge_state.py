@@ -61,6 +61,8 @@ class SetBridgeState:
         st = self._store.read_state()
         if (st.get("panic_locked") or st.get("unreadable")) and not clear_panic:
             raise PanicLockedError("panic lock set; use --clear-panic to resume")
+        if st.get("tunnel_credential_destroyed"):  # H4: refuse before anything is switched on
+            raise PanicLockedError("tunnel credential destroyed by panic; run `csb tunnel rotate-credential` first")
         if self._executor is not None and not (await self._executor.status()).on:  # ExecutorUnavailableError propagates: fail closed
             raise BridgeDisabledError("executor is OFF; run `csb on` as the owner or root")
         prev = dict(st)

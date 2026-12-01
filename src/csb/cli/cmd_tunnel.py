@@ -111,10 +111,11 @@ def rotate_credential(
         api = None
         if cfg.tunnel.api_token_file and method != "cert":
             api = st.rt.cf_api(read_token(cfg.tunnel.api_token_file), cfg.tunnel.account_id, False)
+        cred = expand(cfg.tunnel.credentials_file or "tunnel-credentials.json")
+        cred = cred if cred.is_absolute() else st.store.state_dir() / cred  # state-relative, service-user owned
         rot = TunnelRotator(
             cfg=cfg, store=st.store, audit=a.audit, clock=a.clock, tunnel=a.tunnel, cert_ops=a.tunnel,
-            vault=getattr(a, "vault", None),
-            credentials_file=expand(cfg.tunnel.credentials_file) if cfg.tunnel.credentials_file else None)
+            credentials_file=cred)
         rep = st.run(rot.rotate(method=method, api=api, cert=cert_path, confirm=st.confirm))  # type: ignore[arg-type]
         text = f"credential rotated via {rep.method} (tunnel {rep.tunnel}); restarted: {rep.restarted}"
         if rep.config_set:
@@ -122,8 +123,6 @@ def rotate_credential(
         text += "\nnext: delete any old credential copies and cert.pem (`csb doctor` lists them)"
         st.out({"method": rep.method, "tunnel": rep.tunnel, "restarted": rep.restarted,
                 "config_set": rep.config_set}, text)
-        if getattr(a, "vault", None) is None:
-            st.info("note: no vault wired; credential written to tunnel.credentials_file (0600)")
 
 
 def register(app: typer.Typer) -> None:

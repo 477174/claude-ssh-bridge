@@ -17,12 +17,9 @@ from csb.cli import (
     cmd_connector,
     cmd_doctor,
     cmd_init,
-    cmd_key,
-    cmd_secrets,
     cmd_service,
     cmd_sessions,
     cmd_setup,
-    cmd_target,
     cmd_tunnel,
 )
 from csb.cli.runtime import maybe_delegate
@@ -72,9 +69,6 @@ def _root(
 cmd_init.register(app)
 cmd_config.register(app)
 cmd_alias.register(app)
-cmd_key.register(app)
-cmd_secrets.register(app)
-cmd_target.register(app)
 cmd_tunnel.register(app)
 cmd_bridge.register(app)
 cmd_service.register(app)

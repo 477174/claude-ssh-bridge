@@ -1,60 +1,16 @@
-"""csb on|off|status|panic|serve (kill switch + daemon). Logic lives in application use cases via `Runtime.run_op`."""
+"""csb on|off|status|panic|serve (kill switch + daemon). Amendment 13: `on|off|panic|status` are run by the OWNER or root and talk to
+the executor socket (authority) and the daemon's control socket; no App is built (no state is created under the caller's home)."""
 from __future__ import annotations
 
-import sys
+import contextlib
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from csb.application import secrets_admin
-from csb.cli.cmd_auth import _finish, enrol_flow
-from csb.cli.helpers import drift_list
 from csb.cli.state import S, State
 from csb.config.generators import connector
-from csb.errors import BridgeLockedError, CsbError, PanicLockedError
-from csb.messages import NO_VAULT_MSG
-
-
-def _daemon_up(st: State) -> bool:
-    return bool(st.rt.control_socket_path(st.store.state_dir()).exists())
-
-
-def _is_tty() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
-def _first_run(st: State, a: Any) -> str:
-    """No vault yet, on a TTY: create it (same use case as `csb secrets encrypt`) and return the passphrase for the unlock."""
-    st.info("No vault yet. The passphrase encrypts the bridge's SSH key, tunnel credential and TOTP secret on disk;\n"
-            "it is asked on every `csb on`; there is no recovery.")
-    pw: str = a.passphrase.prompt_new()
-    res = secrets_admin.create_vault(a.vault, a.plaintext_secret_paths, pw)
-    st.info("vault created; migrated: " + (", ".join(res.migrated) or "nothing"))
-    if res.totp_discarded:
-        st.info("legacy plaintext TOTP secret DISCARDED: enrol a new one below")
-    return pw
-
-
-def _totp_next(st: State, a: Any) -> None:
-    """Builtin TOTP not confirmed after enabling: offer to enrol now (TTY, default yes) or print the next step."""
-    if a.cfg.auth.provider != "builtin":
-        return
-    try:
-        d = dict(st.run(st.rt.run_op(a, "status", None)) or {})
-    except (CsbError, OSError):
-        return
-    au = d.get("auth") or {}
-    if au.get("provider") != "builtin" or au.get("totp_confirmed") is not False:
-        return
-    try:
-        yes = not st.json and _is_tty() and typer.confirm("Enrol the TOTP authenticator now (shows a QR code)?", default=True)
-    except typer.Abort:  # input closed: the bridge is already enabled, just point at the next step
-        yes = False
-    if yes:
-        _finish(st, enrol_flow(st, reset=bool(au.get("totp_enrolled")), code=None, show_secret=False))
-    else:
-        st.info("now run `csb auth totp enroll`")
+from csb.errors import CsbError, ExecutorUnavailableError, PanicLockedError
 
 
 def _public(st: State, cfg: Any) -> int | str | None:
@@ -66,70 +22,105 @@ def _public(st: State, cfg: Any) -> int | str | None:
         return f"unreachable: {type(e).__name__}"
 
 
+async def _executor_view(st: State, cfg: Any) -> dict[str, Any]:
+    try:
+        e = await st.rt.executor(cfg).status()
+    except CsbError as err:
+        return {"error": err.code, "message": str(err)}
+    return {"on": e.on, "since": e.since.isoformat() if e.since else None, "aliases": list(e.aliases), "inflight": e.inflight}
+
+
 def register(app: typer.Typer) -> None:
     @app.command("on")
     def on(ctx: typer.Context, clear_panic: Annotated[bool, typer.Option("--clear-panic")] = False) -> None:
-        """Enable the bridge (starts the service via the supervisor when no daemon runs)."""
+        """Turn the bridge ON (owner or root; no prompt): executor ON, then tunnel/ingress via the daemon."""
         st = S(ctx)
         with st.guard():
-            a = st.app()
-            locked = a.state.view().panic_locked
-            if st.store.read_state().get("tunnel_credential_destroyed"):  # H4: refuse before any prompt
-                raise PanicLockedError("tunnel credential destroyed by panic; run `csb tunnel rotate-credential` first")
-            if locked and not clear_panic:
+            cfg = st.cfg()
+            ex = st.rt.executor(cfg)
+            pre = dict(st.run(st.rt.daemon_op(cfg, st.store, "status", None)) or {})  # daemon must run BEFORE the executor is switched on
+            if pre.get("panic_locked") and not clear_panic:
                 raise PanicLockedError("panic lock active; resume with `csb on --clear-panic`")
-            if locked and not st.confirm("Clear the panic lock? (rotate the key first: `csb key rotate`)"):  # --yes never skips
+            if clear_panic and not st.confirm("Clear the panic lock?"):  # --yes never skips
                 raise typer.Abort()
-            vault = getattr(a, "vault", None)
-            new_pw: str | None = None
-            if vault is not None and not vault.exists():  # D1: nothing is enabled or started without a vault
-                if st.json or not _is_tty():
-                    raise BridgeLockedError(NO_VAULT_MSG)
-                new_pw = _first_run(st, a)
-            was_up = _daemon_up(st)
-            started = False
-            if not was_up:
+
+            async def go() -> Any:
+                await ex.set_on(True, reason="csb on")
                 try:
-                    st.run(a.service_admin().start())
-                    started = True
-                except (CsbError, KeyError, OSError) as e:
-                    st.info(f"warning: service not started ({e}); run `csb service install` or `csb serve --start-enabled`")
-            st.run(st.rt.unlock(a, lambda text: st.show_plan("Unlock", text), new_pw))  # H14: passphrase prompt (TTY only) when LOCKED
-            data = st.run(st.rt.run_op(a, "on", {"clear_panic": clear_panic}))
-            st.out({**dict(data or {}), "service_started": started}, "bridge enabled")
-            _totp_next(st, a)
+                    return await st.rt.daemon_op(cfg, st.store, "on", {"clear_panic": clear_panic})
+                except BaseException:
+                    with contextlib.suppress(CsbError):  # never leave the executor ON when the daemon refused
+                        await ex.set_on(False, reason="csb on failed")
+                    raise
+            data = st.run(go())
+            st.out(dict(data or {}), "bridge enabled")
 
     @app.command("off")
     def off(ctx: typer.Context) -> None:
-        """Disable the bridge (ingress cut)."""
+        """Turn the bridge OFF: executor off, tunnel down, grants revoked (bridge.revoke_on_off)."""
         st = S(ctx)
         with st.guard():
-            data = st.run(st.rt.run_op(st.app(), "off", None))
-            st.out(dict(data or {}), "bridge disabled")
+            cfg = st.cfg()
+            ex = st.rt.executor(cfg)
+            warn: list[str] = []
+
+            async def go() -> Any:
+                try:
+                    await ex.set_on(False, reason="csb off")
+                except ExecutorUnavailableError as e:
+                    warn.append(f"executor unreachable (no command can run): {e}")
+                return await st.rt.daemon_op(cfg, st.store, "off", None)
+            data = dict(st.run(go()) or {})
+            for w in warn:
+                st.info(f"warning: {w}")
+            st.out({**data, "warnings": warn}, "bridge disabled")
 
     @app.command("panic")
     def panic(ctx: typer.Context, yes: Annotated[bool, typer.Option("--yes")] = False,
               keep_tunnel_credential: Annotated[bool, typer.Option("--keep-tunnel-credential", help="drills: do not delete the credential copy")] = False) -> None:
-        """off + lock + revoke key; prints revocation steps."""
+        """Emergency stop: executor off + units stopped, grants revoked, tunnel stopped, panic lock. Prints follow-up steps."""
         st = S(ctx)
         with st.guard():
-            a = st.app()
-            if not st.confirm("PANIC: disable, lock and revoke the bridge key?", assume_yes=yes or st.yes):
+            if not st.confirm("PANIC: switch off the executor, revoke all sessions and stop the tunnel?", assume_yes=yes or st.yes):
                 raise typer.Abort()
-            data = dict(st.run(st.rt.run_op(a, "panic", {"keep_tunnel_credential": True} if keep_tunnel_credential else None)) or {})
+            cfg = st.cfg()
+            ex = st.rt.executor(cfg)
+            warn: list[str] = []
+
+            async def go() -> dict[str, Any]:
+                try:
+                    await ex.set_on(False, reason="csb panic")
+                except ExecutorUnavailableError:
+                    pass  # already down: nothing can run
+                except CsbError as e:
+                    warn.append(f"executor not switched off: {e}")
+                try:
+                    await st.rt.stop_executor_units()
+                except CsbError as e:
+                    warn.append(f"executor units not stopped (run as root): {e}")
+                try:
+                    return dict(await st.rt.daemon_op(cfg, st.store, "panic", {"keep_tunnel_credential": True} if keep_tunnel_credential else None) or {})
+                except CsbError as e:
+                    warn.append(f"daemon not stopped/revoked (sessions stay valid but the executor is off): {e}")
+                    return {}
+            data = st.run(go())
+            data["warnings"] = [*warn, *data.get("warnings", [])]
             steps = list(data.get("revocation_steps") or [])
-            text = "PANIC done.\n" + "\n".join(f"- {x}" for x in steps) + "".join(f"\nwarning: {w}" for w in data.get("warnings") or [])
+            text = "PANIC done.\n" + "\n".join(f"- {x}" for x in steps) + "".join(f"\nwarning: {w}" for w in data["warnings"])
             st.out(data, text)
 
     @app.command("status")
     def status(ctx: typer.Context) -> None:
-        """State, tunnel, public reachability, pending, audit head, drift."""
+        """State, executor, tunnel, public reachability, sessions, pending, audit head."""
         st = S(ctx)
         with st.guard():
-            a = st.app()
-            d: dict[str, Any] = {"daemon": _daemon_up(st), **dict(st.run(st.rt.run_op(a, "status", None)) or {})}
-            d["drift"] = drift_list(st, a.cfg)
-            d["public_status"] = _public(st, a.cfg)
+            cfg = st.cfg()
+            try:
+                d: dict[str, Any] = {"daemon": True, **dict(st.run(st.rt.daemon_op(cfg, st.store, "status", None)) or {})}
+            except CsbError as e:
+                d = {"daemon": False, "server": "stopped", "enabled": False, "panic_locked": False, "daemon_error": str(e)}
+            d["executor"] = st.run(_executor_view(st, cfg))
+            d["public_status"] = _public(st, cfg)
             st.out(d, "\n".join(f"{k}: {v}" for k, v in d.items()), kind="status")
 
     @app.command("serve")
