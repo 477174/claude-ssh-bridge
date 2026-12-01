@@ -49,6 +49,9 @@ class CliApprovalChannel:
         tmp = self._file.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if os.geteuid() == 0:  # root CLI: keep the state dir's owner (service user), never root's/other gid
+                st = self._file.parent.stat()
+                os.fchown(f.fileno(), st.st_uid, st.st_gid)
             json.dump(data, f)
             f.flush()
             os.fsync(f.fileno())

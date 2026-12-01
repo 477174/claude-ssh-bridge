@@ -173,10 +173,10 @@ def is_root_only(argv: list[str]) -> bool:
     return (c, sub) in ROOT_ONLY or (c, None) in ROOT_ONLY
 
 
-def delegation_argv(user: str, uid: int, exe: list[str], argv: list[str],
+def delegation_argv(user: str, uid: int, gid: int, exe: list[str], argv: list[str],
                     which: Callable[[str], str | None] = shutil.which) -> list[str]:
     if which("setpriv"):
-        return ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--init-groups", "--inh-caps=-all",
+        return ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--init-groups", "--inh-caps=-all",
                 "--bounding-set=-all", "--no-new-privs", *exe, *argv]
     if which("runuser"):
         return ["runuser", "-u", user, "--", *exe, *argv]
@@ -213,7 +213,7 @@ def delegation_plan(argv: list[str], service_user: str | None, *, euid: int | No
         return None  # degraded: service user absent
     if pw.pw_uid == 0:
         return None
-    cmd = delegation_argv(service_user, pw.pw_uid, exe or service_exe(), argv, which)
+    cmd = delegation_argv(service_user, pw.pw_uid, pw.pw_gid, exe or service_exe(), argv, which)
     env.update({DELEGATED_ENV: "1", "HOME": pw.pw_dir, "USER": service_user, "LOGNAME": service_user})
     if os.path.isdir(f"/run/user/{pw.pw_uid}"):
         env["XDG_RUNTIME_DIR"] = f"/run/user/{pw.pw_uid}"  # user systemd (`csb service install`) needs it

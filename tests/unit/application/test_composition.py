@@ -138,9 +138,9 @@ async def test_egress_resolver_url_cache_and_fail_closed(monkeypatch):
 
     async def fake_resolve(url):
         calls.append(url)
-        return "198.51.100.7"
+        return "198.51.100.7", None
 
-    monkeypatch.setattr(c.EgressIp, "_resolve", staticmethod(fake_resolve))
+    monkeypatch.setattr(c.EgressIp, "_probe", staticmethod(fake_resolve))
     clk = FakeClock()
     r = c.EgressIp(clk, "https://echo.example.com/")
     assert await r("web-1", alias()) == "198.51.100.7" and await r("web-2", alias()) == "198.51.100.7"
@@ -152,7 +152,7 @@ async def test_egress_resolver_url_cache_and_fail_closed(monkeypatch):
 
 async def test_egress_resolve_unknown_on_empty_url_bad_body_and_error():
     import httpx
-    assert await c.EgressIp._resolve("") is None
+    assert (await c.EgressIp._probe(""))[0] is None
     for handler in (lambda req: httpx.Response(200, text="<html>nope</html>"), lambda req: httpx.Response(500, text="198.51.100.4"),
                     lambda req: (_ for _ in ()).throw(httpx.ConnectError("x"))):
         real = httpx.AsyncClient
@@ -160,7 +160,7 @@ async def test_egress_resolve_unknown_on_empty_url_bad_body_and_error():
         orig = c.httpx.AsyncClient
         c.httpx.AsyncClient = monkey
         try:
-            assert await c.EgressIp._resolve("https://echo.example.com/") is None
+            assert (await c.EgressIp._probe("https://echo.example.com/"))[0] is None
         finally:
             c.httpx.AsyncClient = orig
 
