@@ -6,7 +6,7 @@ Default path: `auth.provider = "builtin"`. csb is its own OAuth 2.1 authorizatio
 
 Platform notes:
 - Linux and macOS: first-class.
-- WSL2: supported. Needs `systemd=true` in `/etc/wsl.conf` for `csb service install`; otherwise run `csb serve` in foreground. A VM idle stop also stops the service.
+- WSL2: supported. Needs `systemd=true` in `/etc/wsl.conf` for `csb service install`; otherwise run `csb serve` in foreground. A VM idle stop also stops the service. A `wsl --shutdown` or reboot leaves the bridge LOCKED until you run `csb on`.
 - Windows native: unsupported. Use WSL2.
 
 ## 1. Prerequisites
@@ -44,7 +44,7 @@ csb init
 The wizard:
 1. Asks for the public hostname, e.g. `csb.example.com` (no scheme, port or path).
 2. Writes `~/.config/csb/config.toml` (mode 0640) with `[auth] provider = "builtin"`.
-3. Creates state/audit dirs and generates the bridge key (§5 can be run later).
+3. Asks you to choose the unlock passphrase (§3.0), creates state/audit dirs, encrypts the vault, and generates the bridge key (§5 can be run later).
 4. Enrols TOTP (§3.1).
 
 Non-interactive form (enrol afterwards, §3.1):
@@ -59,6 +59,15 @@ Check:
 ```sh
 csb config validate --strict
 ```
+
+### 3.0 Unlock passphrase
+
+- Chosen at `csb init`. Min 12 characters, estimated entropy >= 50 bits, NFKC-normalised. Weak passphrases are rejected (exit 29).
+- Typed on a TTY only. Never accepted as argument, environment variable, file or pipe. Non-interactive init still needs a TTY for the passphrase.
+- Required for every `csb on`. csb does not store it. Reboot, service restart or crash => LOCKED until `csb on`.
+- Change: `csb secrets set-passphrase`.
+- Lost passphrase: there is no recovery. `csb secrets reset` destroys the vault. Then re-provision the bridge key, ticket keys, TOTP and tunnel credential (§6, `csb tunnel rotate-credential`), and re-enrol.
+- Upgrading from plaintext secrets: `csb secrets encrypt` (prompts for a new passphrase twice; verifies, then removes plaintext). Add `--rotate` to also rotate the bridge key and ticket keys, because secure delete is not guaranteed on SSD, CoW, VHDX or backups.
 
 ### 3.1 TOTP enrolment (scan the QR code)
 
@@ -103,7 +112,7 @@ csb alias add web-1 --host web.example.com --user deploy --egress-cidr 198.51.10
 csb alias list
 ```
 
-At `alias add` you must confirm the host key fingerprint interactively (or pass `--yes-fingerprint SHA256:...` after checking it out of band). The fingerprint and the full host key (`host_key`) are pinned in config; the known_hosts file is generated from `host_key` and is part of drift detection. Verify it matches the server (`ssh-keygen -lf` on the server's `/etc/ssh/ssh_host_ed25519_key.pub`).
+At `alias add` you must confirm the host key fingerprint interactively (or pass `--yes-fingerprint SHA256:...` after checking it out of band). The fingerprint and the full host key (`host_key`) are pinned in config; the known_hosts file is generated from `host_key` and is part of drift detection. Verify it matches the server (`ssh-keygen -lf` on the server's `/etc/ssh/ssh_host_ed25519_key.pub`). If the host key changed legitimately, verify it out of band, then run `csb target refresh-source <alias>`. Do not accept a changed key blindly.
 
 Set `egress_cidrs` to your machine's public egress IP (`/32`). It becomes `from=` in the target's authorized_keys. `from=` is required: an alias with empty `egress_cidrs` is refused unless you set `allow_any_source = true` on it (then the key has no `from=` and csb warns). csb determines its public egress IP with an https GET to `[bridge] egress_check_url` (default `https://api.ipify.org`, a neutral public "what is my IP" service; replace it with your own endpoint if you prefer). Each alias is checked at call time against its `egress_cidrs`; mismatch, or an IP that cannot be determined (fail closed), refuses that alias (`egress_mismatch`, reason `mismatch`/`unknown`). `egress_check_url = ""` disables the check and is only valid if EVERY alias has `allow_any_source = true`.
 
@@ -113,6 +122,8 @@ Set `egress_cidrs` to your machine's public egress IP (`/32`). It becomes `from=
 csb key generate          # ed25519, 0600, service-owned
 csb key show-pub
 ```
+
+The private key is encrypted at rest in the vault (H14). While ON it is held only in a private `ssh-agent` on a tmpfs socket, never on disk.
 
 Rotate later with `csb key rotate` (see SECURITY.md runbook).
 
@@ -127,11 +138,15 @@ csb alias test prod-db                               # expect: csb-gate ok
 ```
 
 - `--via` uses your existing access to the server. csb does not get new credentials.
-- Installs `/usr/local/sbin/csb-gate` (root 0755), `gate.conf` (`/etc/csb/gate.conf`; always written — the gate refuses to run without it), and one restricted `authorized_keys` line:
+- Installs `/usr/local/sbin/csb-gate` (root 0755), `gate.conf` (`/etc/csb/gate.conf`; always written — the gate refuses to run without it), `/etc/csb/ticket.key` (root 0600, per-alias ticket secret), and one restricted `authorized_keys` line:
   `from="<egress>",restrict,command="/usr/local/sbin/csb-gate" ssh-ed25519 AAAA… csb-bridge@<host>`
 - `gate.conf` is written with `mode=enforce`: your `deny_patterns` are ALWAYS enforced on the target (defence in depth: even if local approval were bypassed); read patterns are informational. Use a least-privilege target user (create it yourself; csb does not create target users).
+- **Gate v2 (tickets):** each command must carry a ticket minted by the bridge after approval. A ticket is MAC'd, single-use, valid <= 60 s and bound to alias, host key and exact argv. The bridge keeps its copy of the key as `state/tickets/<alias>.key`. The v1 gate is refused as soon as v2 is installed.
+- **Upgrade order:** run `csb target install <alias> --via <alias>` for EVERY alias BEFORE restarting the upgraded bridge. Doctor reports `gate_version != 2` as FAIL until then.
 - Idempotent: marker block; re-running updates in place. `csb target uninstall prod-db` reverses it.
 - Check: `csb target status prod-db`.
+- Installer backups are named `<file>.csb-bak.<UTC ts>`. Clean them up: `csb target prune-backups prod-db [--keep 1] [--dry-run] [--via]` (lists first, plan + confirm).
+- Rotate the ticket key: `csb target rotate-ticket-key prod-db` (target first, then local; a failed push keeps the old working pair).
 
 ## 7. Tunnel
 
@@ -142,6 +157,8 @@ Requirements: HTTPS on port 443 for `https://<hostname>`. Claude connects from A
 ### 7.1 Reuse a named tunnel
 
 Reuse an existing named tunnel (or create one once with `cloudflared tunnel create my-tunnel`). Put the tunnel name (`--tunnel-name`) and credentials path in config.
+
+The tunnel credential JSON is encrypted at rest in the vault. It is decrypted to a tmpfs file only while ON and unlinked at off, panic, idle and stop. To rotate it: `csb tunnel rotate-credential [--method api|cert|auto]`. `auto` uses the API token in `tunnel.api_token_file` (scope Tunnel:Edit), else `~/.cloudflared/cert.pem` (`--cert` to override). Run it as root if the config belongs to the service user. `csb on` refuses while the post-panic flag is set.
 
 ### 7.2 DNS route
 
@@ -162,9 +179,13 @@ Next: `csb on` (§8).
 ## 8. Start
 
 ```sh
-csb on
-csb status
+csb on          # prompts for the unlock passphrase on the TTY
+csb status      # Bridge: LOCKED -> UNLOCKED
 ```
+
+- `csb on` prompts for the passphrase on the TTY only. Wrong passphrase: the same error for every cause. 5 consecutive failures lock the prompt for 60 s, doubling up to 1 h. Each failure is audited as `UnlockFailed`.
+- A reboot, service restart or crash leaves the bridge LOCKED. Nothing resumes until you run `csb on` yourself. Remote start is impossible by design.
+- `csb off`, idle auto-off, `csb panic` and service stop lock it again: agent killed, decrypted tunnel credential removed.
 
 `csb status` shows tunnel, server, public reachability (an unauthenticated request must NOT get 200 from csb; it gets 401 with a `WWW-Authenticate` challenge), recent calls, pending approvals, pending consents, audit head, and drift.
 
@@ -221,7 +242,10 @@ In the project's `.claude/settings.json` (replace `<connector>` with the connect
 | `csb on --clear-panic` | resume after `csb panic` |
 | `csb status` | state, reachability, pending, audit head |
 | `csb sessions` | connector sessions and pending consents |
-| `csb panic --yes` | off + lock + revoke all grants + revoke steps printed (see SECURITY.md) |
+| `csb panic --yes` | off, lock vault, revoke all grants, destroy local ticket keys (no minting possible), delete csb's tunnel credential copy, print rotation steps (see SECURITY.md). `--keep-tunnel-credential` skips the deletion (drills only). |
+| `csb secrets reset` | destroy vault after lost passphrase (§3.0); then re-provision |
+| `csb tunnel rotate-credential` | new tunnel credential; required before `csb on` after panic |
+| `csb target prune-backups <alias>` | remove old `*.csb-bak.*` installer backups (§6) |
 
 ### 11.1 Persistent service
 
@@ -235,16 +259,28 @@ Supervisors: `systemd_user` (default on Linux), `launchd` (macOS), `foreground` 
 
 With a separate service user, `csb init` tells you to start the service and then run `csb auth totp enroll`; the server process generates and owns the secret file.
 
+### 11.3 Root and harden
+
+`csb` works as root without `--config`. It finds the config through `/etc/csb/config-path` (root-owned, written by `csb service install`). Root commands run as the service user through `setpriv`, so csb never creates root-owned files in its state directories.
+
+```sh
+sudo csb service harden --check     # read-only report
+sudo csb service harden             # plan, then confirm
+```
+
+`harden` (root only, idempotent) applies: unit hardening (`InaccessiblePaths` on `/mnt`, `/media` and WSL paths, syscall filter, `MemoryDenyWriteExecute`, memory and task limits); WSL snippet in `/etc/wsl.conf` (`[automount] options="metadata,umask=077,fmask=177"`, `[interop] enabled=false`, `appendWindowsPath=false`; needs `wsl --shutdown`, written only after confirm); append-only flag on audit segments, plus a root-owned unit that seals new segments. Doctor (root) then checks that `/mnt/c` is not writable by the service user.
+
 ### 11.2 Idle auto-off
 
 Config: `[bridge] idle_auto_off_minutes = 120` (default; `0` disables). After that many minutes without an MCP tool call the bridge turns itself off (same as `csb off`). Re-enable with `csb on`.
 
 ## 12. Approvals
 
-`ssh_exec` needs approval. Channels (`approval.channels`, default `["elicitation", "cli"]`):
-- `elicitation`: approval card in the client (if the client supports MCP elicitation).
-- `cli`: from your terminal.
-- `ntfy` (or `telegram`, `webhook`): push notification only (webhook is notify-only; it cannot approve).
+`ssh_exec` needs approval. Approval happens only in your terminal: `csb approve <id>`. `approval.channels` (default `["elicitation", "cli"]`) controls where a request is shown. Only channels in `approval.grant_channels` (default `["cli"]`) can approve.
+- `elicitation` card in the client: informational only. It shows the exact command, the id and `Approve on the host: csb approve <id>`. Accept does nothing. Deny works from any channel.
+- `allow_inline_approval = true` on the alias, plus `"elicitation"` in `grant_channels`, lets the card approve. **Risk:** anyone holding a stolen connector bearer token can then approve their own commands from the client. Leave it off unless you accept that.
+- `ntfy` / `telegram` / `webhook`: notification only, never approve.
+- Budget: 3 denials or timeouts within 10 min => new requests from that caller are refused (`rate_limited`) for 5 min.
 
 Terminal:
 
@@ -287,6 +323,15 @@ csb doctor --json
 | `alias test` fails | check gate installed (`csb target status`), key line present, `from=` matches |
 | audit chain broken | `csb audit verify` exit 50; treat as incident (SECURITY.md) |
 | WSL2 service not running | enable `systemd=true` in `/etc/wsl.conf`, `wsl --shutdown`, or use `csb serve` |
+| status shows LOCKED after reboot | expected. Run `csb on` and enter the passphrase |
+| `unlock_failed` / prompt locked | retry after the lockout (60 s, doubling). Forgotten passphrase: `csb secrets reset` (§3.0) |
+| `csb on` refused: tunnel credential destroyed | `csb tunnel rotate-credential` (after panic) |
+| `gate_version != 2`, or alias test exit 126 | `csb target install <alias> --via <alias>` for each alias, then restart the bridge |
+| tickets refused, doctor clock FAIL | fix NTP on target/WSL; doctor shows per-alias skew |
+| `host_key_mismatch` | verify out of band, then `csb target refresh-source <alias>` |
+| `vault_plaintext_secret` (FAIL) | `csb secrets encrypt` (add `--rotate` if old copies may exist) |
+| doctor WARN: `/mnt/c` writable or unit not hardened | `sudo csb service harden` |
+| old `*.csb-bak.*` backups piling up | `csb target prune-backups <alias> --dry-run`, then without `--dry-run` |
 
 Logs: `csb logs -n 50`, `csb logs --follow --type CommandRejected`.
 

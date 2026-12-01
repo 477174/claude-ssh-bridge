@@ -11,16 +11,20 @@ Let an MCP client, such as a Claude Code cloud session, run SSH commands on your
 
 ```sh
 CSB_OWNER=<owner> sh install.sh      # or: uv tool install git+https://github.com/<owner>/claude-ssh-bridge
-csb init                             # scan the QR code with an authenticator app
+csb init                             # choose unlock passphrase; scan the QR code with an authenticator app
 csb alias add prod-db
 csb key generate
 csb target install prod-db --via prod-db
 cloudflared tunnel route dns my-tunnel csb.example.com   # reuse an existing named tunnel
-csb on
+csb on                               # asks for the unlock passphrase (after every reboot too)
 csb status
 ```
 
 Then in Claude Desktop: Settings → Connectors → Add custom connector `https://csb.example.com/mcp`, enter the 6-digit code, and run `csb consent <code>` on the host for a new grant. Set `ask` rules for `ssh_exec`.
+
+Approvals are given only in your terminal: `csb approve <id>`. The inline card in the client is informational.
+
+Secrets are encrypted at rest and the bridge starts LOCKED after a reboot; `csb on` unlocks it. `csb panic` locks and revokes everything. Recovery steps: [docs/SECURITY.md](docs/SECURITY.md).
 
 Sessions: `csb sessions`, `csb revoke <id|all>`, `csb auth totp reset` (lost device).
 
