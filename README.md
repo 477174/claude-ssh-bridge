@@ -41,18 +41,17 @@ csb tunnel status                              # verify tunnel config
 
 # as root, only if csb runs as a separate service user
 sudo csb service install --create-user --no-start   # installs /opt/csb, systemd unit, /etc/csb pointers
-sudo csb secrets encrypt                       # only when upgrading plaintext secrets: sets passphrase, discards old TOTP
 sudo csb service harden                        # unit sandboxing, append-only audit segments (--check = read-only report)
 
 # as your user (or via sudo with a service user)
-csb on                                         # asks for the unlock passphrase
-csb auth totp enroll                           # service-user setups: new TOTP secret (QR once), needs running server
+csb on                                         # first run: sets your passphrase (creates the vault), unlocks, offers TOTP enrolment (QR, default yes)
+csb auth totp enroll                           # only if you declined the offer in `csb on`
 csb target install prod-db --via prod-db       # per alias; needs UNLOCKED daemon (--dry-run to review)
 csb alias test prod-db                         # expect: csb-gate ok
 csb doctor                                     # all checks should pass
 ```
 
-Single-user setups skip the root block (`csb init` already encrypts the vault and enrols TOTP). `csb service install` without `--no-start` also installs a persistent service. Full walkthrough: [docs/SETUP.md](docs/SETUP.md).
+Single-user setups skip the root block. `csb secrets encrypt` stays available as an explicit command (e.g. `--rotate`). `csb service install` without `--no-start` also installs a persistent service. Full walkthrough: [docs/SETUP.md](docs/SETUP.md).
 
 ## Connect Claude
 
