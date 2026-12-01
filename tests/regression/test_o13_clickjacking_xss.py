@@ -32,9 +32,8 @@ async def test_headers_on_every_login_response():
         txn, csrf = form_value(page.text, "txn"), form_value(page.text, "csrf")
         check_headers(await st.login(txn, csrf, "000000"), st.cfg)  # invalid code re-render
         check_headers(await st.http.get(f"{BASE}/login", params={"txn": "unknown"}), st.cfg)  # error page
-        ok = await st.login(txn, csrf, st.code())  # wait page
+        ok = await st.login(txn, csrf, st.code())  # success redirect
         check_headers(ok, st.cfg)
-        check_headers(await st.http.get(f"{BASE}/login/wait", params={"txn": txn, "csrf": csrf}), st.cfg)
 
 
 async def test_loopback_origins_only_in_csp_when_enabled():

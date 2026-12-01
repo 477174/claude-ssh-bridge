@@ -86,6 +86,8 @@ class Env:
         await wr.drain()
         try:
             return await asyncio.wait_for(r.read(), 10) if read else b""
+        except ConnectionResetError:  # server closed with our request unread: no reply bytes were sent
+            return b""
         finally:
             wr.close()
 

@@ -29,7 +29,7 @@ async def test_h9_caps_global_and_no_event_on_refusal():
     before = len(w.events(ev.AuthorizationGranted))
     with pytest.raises(TooManyPendingError):
         await w.begin(await w.dcr(name="c"))
-    assert len(w.events(ev.OAuthClientRegistered)) == before and await w.store.count_txns(w.clock.now()) == 2
+    assert len(w.events(ev.AuthorizationGranted)) == before and await w.store.count_txns(w.clock.now()) == 2
 
 
 async def test_h9_expired_gc():
