@@ -50,8 +50,8 @@ async def test_recovers_when_fixed(env):
     assert (await env.call(env.exec_req(), peer=OWNER))["ok"]
 
 
-def test_main_refuses_to_start_without_valid_config(monkeypatch, capsys):
-    if os.path.exists("/etc/csb/config-path"):
-        pytest.skip("host has a real csb config")
+def test_main_refuses_to_start_without_valid_config(monkeypatch, capsys, tmp_path):
+    real = executor_server.Executor  # never read the host's real /etc/csb/config-path
+    monkeypatch.setattr(executor_server, "Executor", lambda runner: real(runner=runner, pointer=tmp_path / "no-pointer"))
     assert executor_server.main() == 2
     assert "refusing to start" in capsys.readouterr().err
