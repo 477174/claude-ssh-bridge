@@ -61,7 +61,7 @@ from types import SimpleNamespace
 from csb.config import loader
 from csb.errors import ConfigError, InsecurePermissionsError
 
-PW = SimpleNamespace(pw_uid=999, pw_dir="/home/csb")
+PW = SimpleNamespace(pw_uid=999, pw_gid=989, pw_dir="/home/csb")
 
 
 def _meta(tmp_path, exe, mode=0o644):

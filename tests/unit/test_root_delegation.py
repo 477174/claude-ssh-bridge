@@ -7,7 +7,7 @@ import pytest
 from csb.cli.runtime import DELEGATED_ENV, command_path, is_root_only, maybe_delegate
 from csb.errors import ConfigError
 
-PW = SimpleNamespace(pw_uid=999, pw_dir="/home/csb")
+PW = SimpleNamespace(pw_uid=999, pw_gid=989, pw_dir="/home/csb")  # gid != uid on purpose (D5)
 
 
 def _go(argv, *, euid=0, env=None, user="csb", which=lambda n: "/usr/bin/" + n if n == "setpriv" else None):
@@ -21,7 +21,7 @@ def test_h11_root_delegates_setpriv() -> None:
     done, calls = _go(["--config", "/c.toml", "status"])
     f, a, e = calls[0]
     assert done and f == "setpriv"
-    assert a[:7] == ["setpriv", "--reuid=999", "--regid=999", "--init-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs"]
+    assert a[:7] == ["setpriv", "--reuid=999", "--regid=989", "--init-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs"]
     assert a[7:] == ["/usr/bin/csb", "--config", "/c.toml", "status"]
     assert e[DELEGATED_ENV] == "1" and e["HOME"] == "/home/csb"
 
@@ -59,3 +59,8 @@ def test_h11_csbu_equivalent() -> None:
     finally:
         sys.argv[0] = old
     assert a == b
+
+
+def test_d5_delegated_process_uses_service_users_primary_gid() -> None:
+    _, calls = _go(["status"])
+    assert "--regid=989" in calls[0][1] and "--regid=999" not in calls[0][1]

@@ -104,3 +104,21 @@ def test_h13_no_secret_rendered(render):
     for kind, data in (("status", {**STATUS, "auth": {"provider": "builtin", "totp_confirmed": True}}),
                        ("sessions", SESSIONS), ("doctor", DOCTOR)):
         assert canary not in render(RENDERERS[kind], data)
+
+
+def test_d4_next_hint_reflects_vault_state(render):
+    base = {**STATUS, "enabled": False}
+    out = lambda **kw: render(RENDERERS["status"], {**base, **kw})
+    assert "csb secrets encrypt" in out(locked=True, vault_present=False)
+    locked = out(locked=True, vault_present=True)
+    assert "csb on" in locked and "csb secrets encrypt" not in locked
+    auth = {"provider": "builtin", "totp_confirmed": False, "totp_enrolled": False}
+    assert "csb auth totp enroll" in out(locked=False, enabled=True, auth=auth)
+    assert "csb auth totp confirm" in out(locked=False, enabled=True, auth={**auth, "totp_enrolled": True})
+    done = out(locked=False, enabled=True, auth={**auth, "totp_confirmed": True})
+    assert "csb auth totp" not in done
+
+
+def test_d3_status_shows_egress_reason(render):
+    out = render(RENDERERS["status"], {**STATUS, "egress": {"current": "unknown", "reason": "dns failure", "aliases": {}}})
+    assert "unknown: dns failure" in out

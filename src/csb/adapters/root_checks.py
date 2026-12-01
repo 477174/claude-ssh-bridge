@@ -50,7 +50,7 @@ async def check_mnt_writable(run: Runner, user: str, paths: tuple[str, ...] = MN
 
 
 def check_unit_text(text: str) -> RootCheck:
-    if "InaccessiblePaths=" in text and "/mnt" in text:
+    if ("InaccessiblePaths=" in text and "/mnt" in text) or "TemporaryFileSystem=/mnt:ro" in text:
         return RootCheck("unit_inaccessible_paths", "ok", "present")
     return RootCheck("unit_inaccessible_paths", "warn", "unit lacks InaccessiblePaths=/mnt (reinstall: csb service install)")
 

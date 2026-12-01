@@ -9,7 +9,8 @@ import typer
 from csb.cli.helpers import drift_list
 from csb.cli.state import S, State
 from csb.config.generators import connector
-from csb.errors import CsbError, PanicLockedError
+from csb.errors import BridgeLockedError, CsbError, PanicLockedError
+from csb.messages import NO_VAULT_MSG
 
 
 def _daemon_up(st: State) -> bool:
@@ -39,6 +40,9 @@ def register(app: typer.Typer) -> None:
                 raise PanicLockedError("panic lock active; resume with `csb on --clear-panic`")
             if locked and not st.confirm("Clear the panic lock? (rotate the key first: `csb key rotate`)"):  # --yes never skips
                 raise typer.Abort()
+            vault = getattr(a, "vault", None)
+            if vault is not None and not vault.exists():  # D1: nothing is enabled or started without a vault
+                raise BridgeLockedError(NO_VAULT_MSG)
             was_up = _daemon_up(st)
             started = False
             if not was_up:

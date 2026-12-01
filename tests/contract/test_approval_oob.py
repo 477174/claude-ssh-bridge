@@ -100,3 +100,11 @@ async def test_control_socket_rejects_foreign_uid(tmp_path):
         assert not r["ok"] and r["error"]["code"] == "access_denied"
     finally:
         await srv.stop()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root")
+def test_d5_pending_json_keeps_state_dir_owner(tmp_path):
+    os.chown(tmp_path, 12345, 23456)
+    CliApprovalChannel(tmp_path, _Clock())
+    st = os.stat(tmp_path / "pending.json")
+    assert (st.st_uid, st.st_gid) == (12345, 23456)

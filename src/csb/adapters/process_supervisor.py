@@ -54,10 +54,21 @@ HARDEN_LINES = (
 MDWE_LINE = "MemoryDenyWriteExecute=yes"
 
 
-def harden_systemd_unit(text: str, *, mdwe: bool = True) -> str:
-    """Idempotently add the H3 sandbox directives right after `[Service]` (existing keys are never duplicated)."""
+def _resolv_under_mnt(resolv: str = "/etc/resolv.conf") -> str | None:
+    t = os.path.realpath(resolv)
+    return t if t.startswith("/mnt/") else None
+
+
+def harden_systemd_unit(text: str, *, mdwe: bool = True, resolv_target: str | None = None) -> str:
+    """Idempotently add the H3 sandbox directives right after `[Service]` (existing keys are never duplicated).
+    WSL: /etc/resolv.conf -> /mnt/wsl/resolv.conf would be unreachable behind InaccessiblePaths=/mnt (every DNS lookup fails:
+    egress "unknown", tunnel/ssh broken); then /mnt becomes an empty read-only tmpfs holding only that one file."""
+    lines: tuple[str, ...] = HARDEN_LINES
+    if resolv_target:
+        lines = (*(ln.replace("-/mnt ", "") for ln in HARDEN_LINES), "TemporaryFileSystem=/mnt:ro",
+                 f"BindReadOnlyPaths={resolv_target}")
     have = {ln for ln in text.splitlines()}
-    add = [ln for ln in (*HARDEN_LINES, *((MDWE_LINE,) if mdwe else ())) if ln not in have]
+    add = [ln for ln in (*lines, *((MDWE_LINE,) if mdwe else ())) if ln not in have]
     if not add or "[Service]" not in have:
         return text
     return text.replace("[Service]\n", "[Service]\n" + "\n".join(add) + "\n", 1)
@@ -99,7 +110,7 @@ class SystemdUserSupervisor:
     def install(self, name: str, unit_text: str) -> Path:
         path = self._dir / self._unit(name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(harden_systemd_unit(unit_text, mdwe=self._mdwe), encoding="utf-8")
+        path.write_text(harden_systemd_unit(unit_text, mdwe=self._mdwe, resolv_target=_resolv_under_mnt()), encoding="utf-8")
         path.chmod(0o644)
         return path
 
