@@ -26,6 +26,22 @@ services:
       interval: 2s
       retries: 60
 
+  sshd-strict:
+    build: { context: .., dockerfile: docker/sshd-target/Dockerfile }
+    environment:
+      CSB_FROM: "198.51.100.10"
+      CSB_ALIAS: web-strict
+    volumes: [ "shared:/shared" ]
+    networks: { e2e: { ipv4_address: 198.51.100.21 } }
+
+  sshd-inline:
+    build: { context: .., dockerfile: docker/sshd-target/Dockerfile }
+    environment:
+      CSB_FROM: "198.51.100.10"
+      CSB_ALIAS: web-inline
+    volumes: [ "shared:/shared" ]
+    networks: { e2e: { ipv4_address: 198.51.100.22 } }
+
   fake-access:
     build: { context: .., dockerfile: docker/csb/Dockerfile }
     command: ["python", "/app/docker/fake-access/app.py"]
@@ -43,6 +59,8 @@ services:
       CSB_E2E_PROFILE: ${CSB_E2E_PROFILE:-oidc}   # oidc | builtin (selects config + sim scenarios)
     depends_on:
       sshd-target: { condition: service_started }
+      sshd-strict: { condition: service_started }
+      sshd-inline: { condition: service_started }
       fake-access: { condition: service_healthy }
     volumes: [ "shared:/shared", "data:/data" ]
     networks: { e2e: { ipv4_address: 198.51.100.10 } }
