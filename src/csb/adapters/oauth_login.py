@@ -13,7 +13,8 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from csb.config.schema import OAUTH_LOGIN_PATH, OAUTH_SCOPE, Config
-from csb.errors import OAuthStoreError, TotpNotEnrolledError
+from csb.adapters.mcp_server import REMOTE_ADDR_KEY
+from csb.errors import BridgeLockedError, OAuthStoreError, TotpNotEnrolledError
 from csb.ports import AuthTxn, LoginResult, OAuthService
 
 WAIT_PATH = OAUTH_LOGIN_PATH + "/wait"
@@ -165,7 +166,9 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
         try:
             return await coro_fn()  # type: ignore[no-any-return]
         except TotpNotEnrolledError:
-            return err(503, "Not enrolled. Run `csb auth totp enroll` on the host.")
+            return err(503, "TOTP not confirmed: run `csb auth totp confirm <code>` on the host.")
+        except BridgeLockedError:
+            return err(503, "Bridge is locked: run `csb on` on the host.")
         except OAuthStoreError:
             return err(503, "Temporarily unavailable.")
         except Exception:  # noqa: BLE001  # fail closed, no detail
@@ -180,7 +183,7 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
         if form is None or not {"txn", "csrf", "code"} <= form.keys():
             return err(400)
         txn, csrf, code = form["txn"], form["csrf"], "".join(form["code"].split())
-        remote = request.client.host if request.client else None
+        remote = request.scope.get(REMOTE_ADDR_KEY) or (request.client.host if request.client else None)
 
         async def go() -> Response:
             return await outcome(await service.submit_login(txn_id=txn, csrf=csrf, code=code, remote_addr=remote), txn)

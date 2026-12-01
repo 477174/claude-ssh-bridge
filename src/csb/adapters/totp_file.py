@@ -1,4 +1,5 @@
-"""TotpVerifier adapter: JSON {v, secret_b32, confirmed} in a 0600 file, atomic writes, perms verified on read."""
+"""TotpVerifier adapter: JSON {v, secret_b32, confirmed}. H14: with a `SecretVault` the document lives encrypted under vault name
+"totp" (enrol/reset/confirm/match require the unlocked vault => BridgeLockedError); without one, a 0600 file (legacy/tests)."""
 from __future__ import annotations
 
 import contextlib
@@ -9,17 +10,43 @@ from datetime import datetime
 from pathlib import Path
 
 from csb.domain import totp
-from csb.errors import ConfigError, InsecurePermissionsError, TotpNotEnrolledError
-from csb.ports import TotpEnrolment
+from csb.errors import BridgeLockedError, ConfigError, CsbError, InsecurePermissionsError, TotpNotEnrolledError
+from csb.ports import SecretVault, TotpEnrolment
+
+VAULT_NAME = "totp"
 
 
 class TotpFileVerifier:
-    def __init__(self, path: Path, *, owner: tuple[int, int] | None = None) -> None:
-        """`owner` (uid, gid): chown the file after writing, honoured only when running as root (euid 0)."""
+    def __init__(self, path: Path, *, owner: tuple[int, int] | None = None, vault: SecretVault | None = None) -> None:
+        """`owner` (uid, gid): chown the file after writing, honoured only when running as root (euid 0). `vault`: store encrypted instead of at `path`."""
         self._path = Path(path)
         self._owner = owner
+        self._vault = vault
+
+    @staticmethod
+    def _parse(raw: bytes, where: str) -> dict[str, object]:
+        try:
+            d = json.loads(raw)
+            if not (isinstance(d, dict) and isinstance(d["secret_b32"], str) and isinstance(d["confirmed"], bool)):
+                raise ValueError  # noqa: TRY004  (caught below -> ConfigError)
+            totp.from_b32(d["secret_b32"])
+        except (ValueError, KeyError) as e:
+            raise ConfigError("totp secret file is corrupt", path=where) from e
+        return d
+
+    def _read_vault(self) -> dict[str, object] | None:
+        assert self._vault is not None
+        try:
+            raw = self._vault.get(VAULT_NAME)
+        except BridgeLockedError:
+            raise
+        except CsbError:  # absent entry
+            return None
+        return self._parse(raw, VAULT_NAME)
 
     def _read(self) -> dict[str, object] | None:
+        if self._vault is not None:
+            return self._read_vault()
         try:
             fd = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW)
         except FileNotFoundError:
@@ -27,16 +54,15 @@ class TotpFileVerifier:
         with os.fdopen(fd, "rb") as f:
             if stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o077:
                 raise InsecurePermissionsError("totp secret file must be 0600", path=str(self._path))
-            try:
-                d = json.loads(f.read())
-                if not (isinstance(d, dict) and isinstance(d["secret_b32"], str) and isinstance(d["confirmed"], bool)):
-                    raise ValueError  # noqa: TRY004  (caught below -> ConfigError)
-                totp.from_b32(d["secret_b32"])
-            except (ValueError, KeyError) as e:
-                raise ConfigError("totp secret file is corrupt", path=str(self._path)) from e
-            return d
+            return self._parse(f.read(), str(self._path))
 
     def _write(self, secret_b32: str, confirmed: bool, label: str = "csb", account: str = "csb") -> None:
+        if self._vault is not None:
+            if not self._vault.unlocked:
+                raise BridgeLockedError("vault locked: run `csb on`")
+            doc = {"v": 1, "secret_b32": secret_b32, "confirmed": confirmed, "label": label, "account": account}
+            self._vault.put(VAULT_NAME, json.dumps(doc).encode())
+            return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
