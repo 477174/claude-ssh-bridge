@@ -34,6 +34,7 @@ from csb.ports import (
 )
 
 SCHEMA_VERSION = 1
+NEVER_USED_CLIENT_S = 3600  # H12: DCR clients with no grant and never used are dropped by gc after 1 h
 T = TypeVar("T")
 _DT = {"registered_at", "last_used_at", "created_at", "expires_at", "revoked_at", "used_at", "locked_until"}
 _TUP = {"redirect_uris", "scopes"}
@@ -157,7 +158,12 @@ class SqliteOAuthStore:
         return await self._r(lambda c: [_dec(OAuthClient, r[0]) for r in c.execute("SELECT data FROM clients ORDER BY registered_at, client_id")])
 
     async def delete_client(self, client_id: str) -> bool:
-        return await self._w(lambda c: c.execute("DELETE FROM clients WHERE client_id=?", (client_id,)).rowcount > 0)
+        """H12: also drops the client's pending txns and unconsumed codes (grants are left to the use case)."""
+        def f(c: sqlite3.Connection) -> bool:
+            c.execute("DELETE FROM txns WHERE json_extract(data,'$.client_id')=?", (client_id,))
+            c.execute("DELETE FROM codes WHERE used=0 AND json_extract(data,'$.client_id')=?", (client_id,))
+            return c.execute("DELETE FROM clients WHERE client_id=?", (client_id,)).rowcount > 0
+        return await self._w(f)
 
     async def record_registration(self, at: datetime, window_s: int) -> int:
         def f(c: sqlite3.Connection) -> int:
@@ -184,6 +190,17 @@ class SqliteOAuthStore:
 
     async def delete_txn(self, txn_id: str) -> None:
         await self._w(lambda c: c.execute("DELETE FROM txns WHERE txn_id=?", (txn_id,)))
+
+    async def count_txns(self, now: datetime, client_id: str | None = None) -> int:
+        def f(c: sqlite3.Connection) -> int:
+            if client_id is None:
+                return int(c.execute("SELECT COUNT(*) FROM txns WHERE expires_at>?", (_ts(now),)).fetchone()[0])
+            return int(c.execute("SELECT COUNT(*) FROM txns WHERE expires_at>? AND json_extract(data,'$.client_id')=?",
+                                 (_ts(now), client_id)).fetchone()[0])
+        return await self._r(f)
+
+    async def delete_expired_txns(self, now: datetime) -> int:
+        return await self._w(lambda c: c.execute("DELETE FROM txns WHERE expires_at<=?", (_ts(now),)).rowcount)
 
     async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]:
         return await self._r(lambda c: [_dec(AuthTxn, r[0]) for r in c.execute(
@@ -351,8 +368,9 @@ class SqliteOAuthStore:
                 ("DELETE FROM tokens WHERE expires_at<=?", (t,)),
                 ("DELETE FROM tokens WHERE grant_id IN (SELECT grant_id FROM grants WHERE expires_at<=?)", (t,)),
                 ("DELETE FROM grants WHERE expires_at<=?", (t,)),
-                (("DELETE FROM clients WHERE kind='dcr' AND COALESCE(last_used_at, registered_at)<=? "
-                 "AND client_id NOT IN (SELECT client_id FROM grants)"), (_ts(now - timedelta(days=client_idle_days)),)),
+                (("DELETE FROM clients WHERE kind='dcr' AND client_id NOT IN (SELECT client_id FROM grants) "
+                  "AND (COALESCE(last_used_at, registered_at)<=? OR (last_used_at IS NULL AND registered_at<=?))"),
+                 (_ts(now - timedelta(days=client_idle_days)), _ts(now - timedelta(seconds=NEVER_USED_CLIENT_S)))),
             ):
                 n += c.execute(sql, a).rowcount
             c.execute("DELETE FROM registrations WHERE at<=?", (_ts(now - timedelta(days=1)),))
