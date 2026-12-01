@@ -85,7 +85,7 @@ async def _egress(env: DoctorEnv, name: str, a: AliasCfg) -> Check:
         return Check(f"egress.{name}", "WARN", "cannot determine current egress IP")
     if egress_allowed(ip, a.egress_cidrs, a.allow_any_source):
         return Check(f"egress.{name}", "PASS", f"{ip} within from=")
-    return Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}")
+    return Check(f"egress.{name}", "FAIL", f"egress {ip} not in {', '.join(a.egress_cidrs)}; run `csb target refresh-source {name}`")
 
 
 _PLACEHOLDER = re.compile(r"todo|placeholder|changeme|<|>|xxx", re.IGNORECASE)

@@ -13,7 +13,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from csb.config.schema import CLAUDE_CLIENT_METADATA_URL, CLAUDE_REDIRECT_URI
-from tests.integration.test_oauth_support import MCP_URL, Stack, form_value, oauth_stack
+from tests.integration.test_oauth_support import MCP_URL, Stack, form_value, oauth_stack, wait_url
 
 pytestmark = pytest.mark.integration
 
@@ -51,7 +51,7 @@ def provider(st: Stack, storage: MemStorage, **kw: Any) -> OAuthClientProvider:
             m = re.search(r"csb consent ([A-Z0-9]{4}-[A-Z0-9]{4})", r.text)
             assert m
             await st.svc.approve_consent(m.group(1), actor="test")
-            r = await st.http.get("/login/wait", params={"txn": txn, "csrf": csrf})
+            r = await st.http.get(wait_url(r.text))
         assert r.status_code == 302
         q = parse_qs(urlparse(r.headers["location"]).query)
         cb["r"] = (q["code"][0], q.get("state", [None])[0])

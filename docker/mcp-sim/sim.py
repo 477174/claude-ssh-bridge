@@ -350,8 +350,11 @@ async def finish_login(h, txn, csrf, r: httpx.Response, state="st8") -> str:
         assert m, f"no consent code on wait page: {r.text[:300]}"
         p = csb("consent", m.group(1))
         assert p.returncode == 0, p.stderr
+        wait = re.search(r'href="(/login/wait\?w=[^"]+)"', r.text)
+        assert wait, "no opaque wait url on wait page"
+        assert "csrf" not in wait.group(1) and csrf not in wait.group(1)
         for _ in range(10):
-            r = await h.get(f"{BASE}/login/wait", params={"txn": txn, "csrf": csrf})
+            r = await h.get(f"{BASE}{wait.group(1)}")
             if r.status_code == 302:
                 break
             await asyncio.sleep(1)

@@ -4,7 +4,15 @@ from __future__ import annotations
 import pytest
 
 from csb.events import AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected
-from tests.integration.test_oauth_support import BASE, CB, MCP_URL, form_value, oauth_stack, pkce
+from tests.integration.test_oauth_support import (
+    BASE,
+    CB,
+    MCP_URL,
+    form_value,
+    oauth_stack,
+    pkce,
+    wait_url,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -89,8 +97,9 @@ async def test_login_page_content_and_wait_flow():
         assert form_value(html, "txn") == txn
         r = await st.login(txn, csrf, st.code())
         assert r.status_code == 200 and 'http-equiv="refresh"' in r.text
+        assert csrf not in wait_url(r.text) and txn not in wait_url(r.text) and "csrf" not in wait_url(r.text)
         # not approved yet => still waiting
-        w = await st.http.get(f"{BASE}/login/wait", params={"txn": txn, "csrf": csrf})
+        w = await st.http.get(wait_url(r.text))
         assert w.status_code == 200
 
 
@@ -107,7 +116,7 @@ async def test_consent_denied_ends_with_access_denied_redirect():
         assert r.status_code == 200
         code = re.search(r"csb consent ([A-Z0-9]{4}-[A-Z0-9]{4})", r.text).group(1)
         await st.svc.deny_consent(code, actor="test")
-        w = await st.http.get(f"{BASE}/login/wait", params={"txn": txn, "csrf": csrf})
+        w = await st.http.get(wait_url(r.text))
         assert w.status_code == 302
         q = parse_qs(urlparse(w.headers["location"]).query)
         assert q["error"] == ["access_denied"] and q["state"] == ["st1"] and "code" not in q

@@ -2,6 +2,8 @@
 Never echoes the TOTP value, tokens or codes other than the (by-design visible) consent code."""
 from __future__ import annotations
 
+import secrets
+import time
 from html import escape
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
@@ -12,10 +14,12 @@ from starlette.routing import Route
 
 from csb.config.schema import OAUTH_LOGIN_PATH, OAUTH_SCOPE, Config
 from csb.errors import OAuthStoreError, TotpNotEnrolledError
-from csb.ports import LoginResult, OAuthService
+from csb.ports import AuthTxn, LoginResult, OAuthService
 
 WAIT_PATH = OAUTH_LOGIN_PATH + "/wait"
 MAX_FORM_BYTES = 1024
+WAIT_TTL_S = 900.0
+MAX_WAITS = 1000
 _CSS = ("body{font:16px system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem}"
         "code{font-size:1.2em;background:#eee;padding:.1em .4em}input{font-size:1.2em;width:100%;box-sizing:border-box}"
         "button{font-size:1em;margin-top:1rem}.err{color:#b00020}")
@@ -49,8 +53,8 @@ def render_login(*, hostname: str, client_name: str, scope: str, txn_id: str, cs
     return _page("Authorize", f"<h1>Authorize access</h1>{_summary(hostname, client_name, scope, consent_code)}{err}{form}")
 
 
-def render_wait(*, hostname: str, client_name: str, scope: str, txn_id: str, csrf: str, consent_code: str | None) -> str:
-    url = f"{WAIT_PATH}?txn={quote(txn_id, safe='')}&csrf={quote(csrf, safe='')}"
+def render_wait(*, hostname: str, client_name: str, scope: str, wait_id: str, consent_code: str | None) -> str:
+    url = f"{WAIT_PATH}?w={quote(wait_id, safe='')}"
     head = f'<meta http-equiv="refresh" content="3; url={_e(url)}">'
     body = (f"<h1>Waiting for approval</h1>{_summary(hostname, client_name, scope, consent_code)}"
             f'<p>This page refreshes automatically. <a href="{_e(url)}">Refresh</a></p>')
@@ -113,6 +117,21 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
             c = None
         return c.client_name if c else "unknown client"
 
+    waits: dict[str, tuple[str, str, float]] = {}  # opaque wait id -> (txn_id, csrf, expiry); the CSRF token never enters a URL
+    by_txn: dict[str, str] = {}
+
+    def wait_id_for(txn: AuthTxn) -> str:
+        now = time.monotonic()
+        for w in [w for w, (_, _, exp) in waits.items() if exp < now]:
+            by_txn.pop(waits.pop(w)[0], None)
+        wid = by_txn.get(txn.txn_id)
+        if wid is None:
+            if len(waits) >= MAX_WAITS:
+                by_txn.pop(waits.pop(next(iter(waits)))[0], None)
+            wid = by_txn[txn.txn_id] = secrets.token_urlsafe(24)
+        waits[wid] = (txn.txn_id, txn.csrf, now + WAIT_TTL_S)
+        return wid
+
     async def page(txn_id: str, *, wait: bool, error: str | None = None, status: int = 200) -> Response:
         txn = await service.get_login(txn_id)
         if txn is None:
@@ -121,7 +140,10 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
             return err(403, "Access was denied on the host.")
         common: dict[str, Any] = {"hostname": hostname, "client_name": await client_name(txn.client_id), "scope": " ".join(txn.scopes) or OAUTH_SCOPE,
                       "txn_id": txn.txn_id, "csrf": txn.csrf, "consent_code": txn.consent_code if txn.consent == "pending" else None}
-        return html(status, render_wait(**common) if wait else render_login(error=error, **common))
+        if wait:
+            return html(status, render_wait(hostname=hostname, client_name=common["client_name"], scope=common["scope"],
+                                            wait_id=wait_id_for(txn), consent_code=common["consent_code"]))
+        return html(status, render_login(error=error, **common))
 
     async def outcome(res: LoginResult, txn_id: str) -> Response:
         match res.status:
@@ -165,7 +187,10 @@ def build_login_routes(service: OAuthService, cfg: Config) -> list[Route]:
         return await guarded(go)
 
     async def wait_get(request: Request) -> Response:
-        txn, csrf = request.query_params.get("txn", ""), request.query_params.get("csrf", "")
+        entry = waits.get(request.query_params.get("w", ""))
+        if entry is None or entry[2] < time.monotonic():
+            return err(400)
+        txn, csrf, _ = entry
 
         async def go() -> Response:
             return await outcome(await service.poll_login(txn, csrf), txn)

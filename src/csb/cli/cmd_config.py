@@ -92,7 +92,7 @@ def edit(ctx: typer.Context) -> None:
             st.rt.edit(tmp)
             text = tmp.read_text(encoding="utf-8")
             parse_config(text)  # validate BEFORE replacing
-            atomic_write(path, text, 0o600)
+            atomic_write(path, text, 0o600, preserve=True)
         finally:
             tmp.unlink(missing_ok=True)
         st.out({"edited": True}, "config updated; run `csb config apply` to regenerate artefacts")

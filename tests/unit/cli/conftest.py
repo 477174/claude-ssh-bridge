@@ -190,6 +190,7 @@ class FakeRuntime(Runtime):
         self.oauth_doctor = lambda app: None
         self.service_owner = lambda cfg: None
         self.built: list[Any] = []
+        self.egress: str | None = "198.51.100.7"
 
     # --- Runtime surface ---
     def store(self, p: Path | None) -> Any:  # type: ignore[override]
@@ -236,7 +237,7 @@ class FakeRuntime(Runtime):
         return self.users
 
     async def egress_ip(self, app_: Any, alias: str) -> str | None:  # type: ignore[override]
-        return "198.51.100.7"
+        return self.egress
 
     def keygen(self, path: Path) -> str:  # type: ignore[override]
         return self.keys._w(path)
