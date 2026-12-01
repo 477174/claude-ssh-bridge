@@ -5,7 +5,9 @@ from dataclasses import replace
 import pytest
 
 from csb.errors import ApprovalDeniedError, ApprovalReplayError
-from tests.unit.application.world import CALLER, ScriptedChannel, make_world
+from tests.unit.application.world import CALLER, ScriptedChannel, make_cfg, make_world
+
+ALL = make_cfg(mode="all")  # approvals exist only when approval.mode != none
 
 ARGV = ("echo", "approved")
 
@@ -15,7 +17,7 @@ async def exec_(w, argv=ARGV):
 
 
 async def test_t8_replayed_approval(tmp_path):
-    w = make_world(tmp_path, wait_s=0.05)
+    w = make_world(tmp_path, cfg=ALL, wait_s=0.05)
     pending = await exec_(w)
     await w.channel.decide(pending["approval_id"], "granted")
     first = await w.execute.poll(approval_id=pending["approval_id"], caller=CALLER)
@@ -26,7 +28,7 @@ async def test_t8_replayed_approval(tmp_path):
 
 
 async def test_t8_concurrent_double_poll_runs_once(tmp_path):
-    w = make_world(tmp_path, wait_s=0.05)
+    w = make_world(tmp_path, cfg=ALL, wait_s=0.05)
     pending = await exec_(w)
     await w.channel.decide(pending["approval_id"], "granted")
     res = await asyncio.gather(*(w.execute.poll(approval_id=pending["approval_id"], caller=CALLER) for _ in range(3)),
@@ -36,7 +38,7 @@ async def test_t8_concurrent_double_poll_runs_once(tmp_path):
 
 
 async def test_t8_approval_for_other_argv_is_refused_before_spawn(tmp_path):
-    w = make_world(tmp_path, channels=[ScriptedChannel("cli", "granted")])
+    w = make_world(tmp_path, cfg=ALL, channels=[ScriptedChannel("cli", "granted")])
     await exec_(w)
     entry = next(iter(w.book._items.values()))
     w.book.set(replace(entry.approval, state="GRANTED"))  # re-arm: attacker swaps argv, keeps approval id
@@ -47,7 +49,7 @@ async def test_t8_approval_for_other_argv_is_refused_before_spawn(tmp_path):
 
 
 async def test_t8_channel_decision_bound_to_request_hash(tmp_path):
-    w = make_world(tmp_path, channels=[ScriptedChannel("cli", "granted", hash_override="f" * 64)])
+    w = make_world(tmp_path, cfg=ALL, channels=[ScriptedChannel("cli", "granted", hash_override="f" * 64)])
     with pytest.raises(ApprovalDeniedError):
         await exec_(w)
     assert w.ssh.calls == []
@@ -55,7 +57,7 @@ async def test_t8_channel_decision_bound_to_request_hash(tmp_path):
 
 async def test_t8_expired_grant_cannot_be_consumed(tmp_path):
     from csb.errors import ApprovalExpiredError
-    w = make_world(tmp_path, wait_s=0.05)
+    w = make_world(tmp_path, cfg=ALL, wait_s=0.05)
     pending = await exec_(w)
     await w.channel.decide(pending["approval_id"], "granted")
     await asyncio.sleep(0.01)

@@ -32,8 +32,9 @@ def test_h13_status_empty(render, snap):
 def test_h13_status_panic(render):
     out = render(RENDERERS["status"], {**STATUS, "panic_locked": True, "enabled": False})
     assert "PANIC" in out and "csb on --clear-panic" in out
-    assert badge_state({"locked": True, "enabled": True}) == "LOCKED"
-    assert badge_state({"enabled": True}) == "ON" and badge_state({}) == "OFF"
+    assert badge_state({"enabled": True}) == "ON" and badge_state({}) == "OFF" and badge_state({"panic_locked": True, "enabled": True}) == "PANIC"
+    assert badge_state({"enabled": True, "executor": {"on": False}}) == "OFF"  # the executor is the enforcement point
+    assert badge_state({"enabled": True, "executor": {"error": "executor_unavailable"}}) == "ON"
 
 
 def test_h13_status_fits_screen(render):
@@ -47,8 +48,10 @@ def test_h13_status_pending_before_tunnel(render):
 
 def test_h13_doctor_summary_counts(render):
     out = render(RENDERERS["doctor"], DOCTOR)
-    assert "2 ok, 1 warn, 1 fail" in out and "next: csb config accept" in out
-    assert out.index("[Config]") < out.index("[Tunnel]") < out.index("[Audit]")
+    assert "3 ok, 1 warn, 2 fail" in out and "next: csb config apply" in out
+    assert out.index("[Config]") < out.index("[Executor]") < out.index("[Tunnel]") < out.index("[Aliases]") < out.index("[Audit]")
+    assert "ssh <alias> once as the owner" in out  # hint for failing ssh.<alias> checks
+    assert area_of("executor.state") == "Executor" and area_of("ssh.web-1") == "Aliases"
     assert area_of("service.user") == "Host/WSL/unit"
 
 
@@ -57,7 +60,7 @@ def test_h13_approval_escapes_and_never_truncates(render):
     assert "\\n" in out and "\\u00e9" in out and "csb approve abcdef123456" in out
     assert "\x00" not in out and "a;b\nc" not in out
     t = plain_request_text(APPROVAL, NOW)
-    assert "class: EXEC" in t and "web-1 (ops@203.0.113.5)" in t and "expiry: expires in 5m" in t
+    assert "class: EXEC" in t and "target: web-1\n" in t and "expiry: expires in 5m" in t
     assert not ANSI.search(t) and "a;b\nc" not in t
 
 
@@ -95,8 +98,9 @@ def test_h13_humanize():
 def test_h13_hints_cover_all_error_codes():
     codes = {c.code for c in vars(errors).values() if isinstance(c, type) and issubclass(c, errors.CsbError)}
     assert codes <= set(HINTS), codes - set(HINTS)
-    assert HINTS["bridge_locked"] == "csb on" and HINTS["unlock_failed"] and HINTS["weak_passphrase"]
-    assert HINTS["host_key_mismatch"].endswith("<alias>") and HINTS["panic_locked"] == "csb on --clear-panic"
+    assert HINTS["executor_unavailable"] and HINTS["bridge_disabled"] == "sudo csb on" and HINTS["migration_failed"]
+    assert HINTS["host_key_mismatch"].count("<alias>") == 1 and HINTS["panic_locked"] == "sudo csb on --clear-panic"
+    assert not {"bridge_locked", "unlock_failed", "weak_passphrase", "egress_mismatch", "ticket_error", "consent_not_found"} & set(HINTS)
 
 
 def test_h13_no_secret_rendered(render):
@@ -106,19 +110,25 @@ def test_h13_no_secret_rendered(render):
         assert canary not in render(RENDERERS[kind], data)
 
 
-def test_d4_next_hint_reflects_vault_state(render):
-    base = {**STATUS, "enabled": False}
-    out = lambda **kw: render(RENDERERS["status"], {**base, **kw})
-    assert "first run sets your passphrase" in out(locked=True, vault_present=False)
-    locked = out(locked=True, vault_present=True)
-    assert "csb on" in locked and "csb secrets encrypt" not in locked
+def test_status_shows_executor_state_and_daemon_hint(render):
+    out = render(RENDERERS["status"], STATUS)
+    assert "executor" in out and "ON since 2h ago" in out and "approval" in out and "writes" in out
+    off = render(RENDERERS["status"], {**STATUS, "executor": {"on": False}})
+    assert "executor" in off and "OFF" in off
+    err = render(RENDERERS["status"], {**STATUS, "executor": {"error": "executor_unavailable"}})
+    assert "unreachable (executor_unavailable)" in err
+    assert "not running" in render(RENDERERS["status"], {**STATUS, "daemon": False})
+
+
+def test_status_next_hint_for_totp(render):
+    base = {**STATUS, "enabled": True}
     auth = {"provider": "builtin", "totp_confirmed": False, "totp_enrolled": False}
-    assert "csb auth totp enroll" in out(locked=False, enabled=True, auth=auth)
-    assert "csb auth totp confirm" in out(locked=False, enabled=True, auth={**auth, "totp_enrolled": True})
-    done = out(locked=False, enabled=True, auth={**auth, "totp_confirmed": True})
-    assert "csb auth totp" not in done
+    out = lambda **kw: render(RENDERERS["status"], {**base, **kw})
+    assert "csb auth totp enroll" in out(auth=auth)
+    assert "csb auth totp confirm" in out(auth={**auth, "totp_enrolled": True})
+    assert "csb auth totp" not in out(auth={**auth, "totp_confirmed": True})
 
 
-def test_d3_status_shows_egress_reason(render):
-    out = render(RENDERERS["status"], {**STATUS, "egress": {"current": "unknown", "reason": "dns failure", "aliases": {}}})
-    assert "unknown: dns failure" in out
+def test_status_has_no_removed_concepts(render):
+    out = render(RENDERERS["status"], {**STATUS, "vault": "LOCKED", "key_revoked": True, "egress": {"current": "x", "aliases": {}}})
+    assert not any(w in out.lower() for w in ("vault", "egress", "passphrase"))

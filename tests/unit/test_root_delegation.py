@@ -18,19 +18,19 @@ def _go(argv, *, euid=0, env=None, user="csb", which=lambda n: "/usr/bin/" + n i
 
 
 def test_h11_root_delegates_setpriv() -> None:
-    done, calls = _go(["--config", "/c.toml", "status"])
+    done, calls = _go(["--config", "/c.toml", "sessions"])
     f, a, e = calls[0]
     assert done and f == "setpriv"
     assert a[:7] == ["setpriv", "--reuid=999", "--regid=989", "--init-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs"]
-    assert a[7:] == ["/usr/bin/csb", "--config", "/c.toml", "status"]
+    assert a[7:] == ["/usr/bin/csb", "--config", "/c.toml", "sessions"]
     assert e[DELEGATED_ENV] == "1" and e["HOME"] == "/home/csb"
 
 
 def test_h11_runuser_fallback_and_none() -> None:
-    _, calls = _go(["status"], which=lambda n: "/x/runuser" if n == "runuser" else None)
+    _, calls = _go(["sessions"], which=lambda n: "/x/runuser" if n == "runuser" else None)
     assert calls[0][1][:5] == ["runuser", "-u", "csb", "--", "/usr/bin/csb"]
     with pytest.raises(ConfigError):
-        _go(["status"], which=lambda n: None)
+        _go(["sessions"], which=lambda n: None)
 
 
 def test_h11_root_only_and_noop_cases() -> None:
@@ -38,29 +38,29 @@ def test_h11_root_only_and_noop_cases() -> None:
         assert is_root_only(argv) and _go(argv) == (False, [])
     assert not is_root_only(["service", "status"])
     assert command_path(["--config", "service", "on"]) == ("on", None)
-    assert _go(["status"], euid=1000) == (False, [])
-    assert _go(["status"], user="root") == (False, [])
+    assert _go(["sessions"], euid=1000) == (False, [])
+    assert _go(["sessions"], user="root") == (False, [])
 
 
 def test_h11_loop_guard() -> None:
     with pytest.raises(ConfigError):
-        _go(["status"], env={DELEGATED_ENV: "1"})
-    assert _go(["status"], euid=1000, env={DELEGATED_ENV: "1"}) == (False, [])
+        _go(["sessions"], env={DELEGATED_ENV: "1"})
+    assert _go(["sessions"], euid=1000, env={DELEGATED_ENV: "1"}) == (False, [])
 
 
 def test_h11_csbu_equivalent() -> None:
     """One entrypoint: delegation argv never depends on argv[0] (csb vs csbu)."""
     import sys
-    a = _go(["status"])[1]
+    a = _go(["sessions"])[1]
     old = sys.argv[0]
     try:
         sys.argv[0] = "/usr/local/bin/csbu"
-        b = _go(["status"])[1]
+        b = _go(["sessions"])[1]
     finally:
         sys.argv[0] = old
     assert a == b
 
 
 def test_d5_delegated_process_uses_service_users_primary_gid() -> None:
-    _, calls = _go(["status"])
+    _, calls = _go(["sessions"])
     assert "--regid=989" in calls[0][1] and "--regid=999" not in calls[0][1]
