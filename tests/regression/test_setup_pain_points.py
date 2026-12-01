@@ -17,7 +17,7 @@ from csb.adapters.host_provisioner import SystemHostProvisioner
 from csb.application.setup_steps.base import ConfigState
 from csb.config.generators.service import systemd_unit
 from csb.config.schema import Config
-from csb.errors import SetupBlockedError
+from csb.errors import ConfigError, SetupBlockedError
 from csb.ports import PendingConsent, SetupOptions
 from tests.fakes.setup import FakeSetupPrompter, mutations
 from tests.unit.setup.conftest import Rig
@@ -82,7 +82,7 @@ def test_p3_pointers_written_root_readable(tmp_path):
     assert (tmp_path / "config-path").read_text() == "/etc/csb/config.toml\n"
     for f in ("install.json", "config-path"):
         assert stat.S_IMODE((tmp_path / f).stat().st_mode) == 0o644
-    with pytest.raises(Exception):
+    with pytest.raises(ConfigError):
         p.write_pointers(Path("relative.toml"), tmp_path)
 
 
