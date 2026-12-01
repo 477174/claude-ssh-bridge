@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import getpass
 import io
+import os
 import re
 import sys
 from collections.abc import Awaitable, Callable, Sequence
@@ -29,8 +30,7 @@ def qr_text(uri: str) -> str:
 def _tty_secret(prompt: str) -> str:
     """Hidden read from /dev/tty. getpass falls back to stdin with a warning when no tty: forbid that."""
     try:
-        with open("/dev/tty", "r+"):
-            pass
+        os.close(os.open("/dev/tty", os.O_RDWR))  # text-mode r+ raises "not seekable" on a tty (misread as "no TTY")
     except OSError:
         raise ConfigError("no TTY available: run `csb setup` from an interactive terminal") from None
     return getpass.getpass(prompt)
