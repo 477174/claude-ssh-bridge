@@ -4,7 +4,7 @@ idle: 2m/30m
 uptime: 2h05m
 last call: 3h ago
 [Pending approvals]
-abcdef12: web-1@10.0.0.5  expires in 12m
+abcdef12: web-1@203.0.113.5  expires in 12m
 rm -rf '/tmp/x y'
 csb approve abcdef12 | csb deny abcdef12
 [Security events]

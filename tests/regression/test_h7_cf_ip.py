@@ -25,7 +25,7 @@ def test_h7_cf_ip_non_loopback_peer_ignored():
     assert r(None) is None
 
 
-@pytest.mark.parametrize("bad", ["garbage", "", "1.2.3.4, 5.6.7.8", "999.1.1.1", "1.2.3.4 evil"])
+@pytest.mark.parametrize("bad", ["garbage", "", "203.0.113.1, 203.0.113.2", "999.1.1.1", "203.0.113.1 evil"])
 def test_h7_cf_ip_garbage_header_falls_back_to_peer(bad):
     assert r("127.0.0.1", {"cf-connecting-ip": bad}) == "127.0.0.1"
 

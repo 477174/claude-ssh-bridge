@@ -38,8 +38,9 @@ async def test_h9_expired_gc():
     for _ in range(5):
         await w.begin(c)
     w.clock.advance(w.cfg.auth.builtin.login_ttl_s + 1)  # all expired: frees the slots (count ignores expired; GC drops the rows)
-    await w.begin(c)
-    assert len(w.store.txns) == 1  # fast GC ran (count was >= 80% of the cap)
+    await w.begin(c)  # expired rows no longer count: the slots are free even before they are physically dropped
+    await w.svc.gc()  # rows are dropped by the periodic GC (Serve: every 300 s)
+    assert len(w.store.txns) == 1
 
 
 async def test_h9_gc_deletes_expired_txns():

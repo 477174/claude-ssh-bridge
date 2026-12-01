@@ -17,6 +17,9 @@ from tests.fakes.samples import HOST_FP, HOST_KEY
 
 A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)
 
+TICKET = "1000000-1000060-" + "a" * 32 + "-" + "b" * 64 + "-" + "c" * 64  # v2 wire shape (never verified here: fake ssh)
+SOCK = "/run/csb/agent.sock"
+
 
 def _ex(tmp_path, mode):
     exe = make_fake_ssh(tmp_path, mode)  # creates the fake AND sets its mode (must precede nothing else)
@@ -25,14 +28,14 @@ def _ex(tmp_path, mode):
 
 async def test_t10_oversized_output_truncated(tmp_path):
     t0 = time.monotonic()
-    r = await _ex(tmp_path, "flood").run(SshRequest("web-1", ("cat", "big"), 120, 2048))
+    r = await _ex(tmp_path, "flood").run(SshRequest("web-1", ("cat", "big"), 120, 2048, agent_sock=SOCK, ticket=TICKET))
     assert r.truncated and len(r.stdout) <= 2048
     assert time.monotonic() - t0 < 100  # killed, not waited out
 
 
 async def test_t10_timeout_kills_process_group(tmp_path):
     with pytest.raises(SshTimeoutError):
-        await _ex(tmp_path, "hang").run(SshRequest("web-1", ("sleep", "300"), 1, 1024))
+        await _ex(tmp_path, "hang").run(SshRequest("web-1", ("sleep", "300"), 1, 1024, agent_sock=SOCK, ticket=TICKET))
     pid = int((tmp_path / "child.pid").read_text())
     for _ in range(30):
         try:

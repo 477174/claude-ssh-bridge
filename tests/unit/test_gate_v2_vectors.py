@@ -116,7 +116,7 @@ def test_h1_gate_mode_open_refused(shell, tmp_path):
 
 @pytest.mark.parametrize("shell", SHELLS, ids=IDS)
 def test_h1_gate_test_hooks_ignored_in_sshd_context(shell, tmp_path):
-    r = Env(tmp_path).run(shell, CASES[0]["ssh_original_command"], 1000010, extra_env={"SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22"})
+    r = Env(tmp_path).run(shell, CASES[0]["ssh_original_command"], 1000010, extra_env={"SSH_CONNECTION": "203.0.113.1 1 203.0.113.2 22"})
     assert r.returncode == 126  # real /etc/csb paths used => missing gate.conf
     r = Env(tmp_path).run(shell, CASES[0]["ssh_original_command"], 1000010, extra_env={"CSB_GATE_TEST": "0"})
     assert r.returncode == 126

@@ -57,7 +57,7 @@ def test_h13_approval_escapes_and_never_truncates(render):
     assert "\\n" in out and "\\u00e9" in out and "csb approve abcdef123456" in out
     assert "\x00" not in out and "a;b\nc" not in out
     t = plain_request_text(APPROVAL, NOW)
-    assert "class: EXEC" in t and "web-1 (ops@10.0.0.5)" in t and "expiry: expires in 5m" in t
+    assert "class: EXEC" in t and "web-1 (ops@203.0.113.5)" in t and "expiry: expires in 5m" in t
     assert not ANSI.search(t) and "a;b\nc" not in t
 
 

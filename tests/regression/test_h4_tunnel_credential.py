@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import stat
 
 import httpx
@@ -162,7 +163,7 @@ async def test_h4_rotate_cert_fallback(tmp_path):
 
 async def test_h4_rotate_errors_and_abort(tmp_path):
     rot, *_ = _rotator(tmp_path)
-    with pytest.raises(TunnelError, match=MANUAL_STEPS[:20]):
+    with pytest.raises(TunnelError, match=re.escape(MANUAL_STEPS[:20])):
         await rot.rotate(method="auto", api=None, cert=tmp_path / "missing.pem", confirm=lambda _: True)
     with pytest.raises(ConfigError):
         await rot.rotate(method="api", api=None, cert=None, confirm=lambda _: True)

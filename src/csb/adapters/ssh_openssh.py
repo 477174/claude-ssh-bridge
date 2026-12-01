@@ -174,11 +174,11 @@ class OpenSshExecutor:
         ]
 
     async def run(self, req: SshRequest) -> SshResult:
+        self._check_alias(req.alias)
         if not req.agent_sock:  # H14: no agent => vault locked; never fall back to a key file
             raise BridgeLockedError("bridge is locked: no ssh agent")
         if req.ticket is None:  # H1: the gate refuses ticketless commands; fail before spawning ssh
             raise SshError("ticket required")
-        self._check_alias(req.alias)
         remote = encode_remote_command(req.argv, req.ticket)
         argv = self.build_argv(req.alias, remote, req.agent_sock)
         rc, out, err, trunc, ms = await run_capped(
@@ -192,6 +192,7 @@ class OpenSshExecutor:
         return SshResult(rc, out.decode(errors="replace"), stderr, trunc, ms)
 
     async def probe(self, alias: str) -> SshResult:
+        self._check_alias(alias)
         sock = self._agent_sock()
         if not sock:
             raise BridgeLockedError("bridge is locked: no ssh agent")
