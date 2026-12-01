@@ -129,6 +129,8 @@ Rotate later with `csb key rotate` (see SECURITY.md runbook).
 
 ## 6. Install the gate on each target
 
+> Order: `csb target install` needs the UNLOCKED daemon (it mints the ticket key through the running bridge). Do §7 and §8 (`csb on`) first, then come back here.
+
 Per alias:
 
 ```sh
@@ -175,7 +177,7 @@ Run once per hostname. No Cloudflare API token and no dashboard step is needed.
 csb tunnel status
 ```
 
-Next: `csb on` (§8).
+Next: `csb on` (§8), then install the gate on each target (§6).
 
 ## 8. Start
 
