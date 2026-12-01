@@ -8,7 +8,7 @@ from tests.unit.config.conftest import make_cfg
 
 
 def _store(tmp_path):
-    s = TomlConfigStore(tmp_path / "config.toml", tmp_path, file_mode=0o640)
+    s = TomlConfigStore(tmp_path / "config.toml", tmp_path, file_mode=0o640, owner_uid=None)
     s.save(make_cfg())
     return s
 
@@ -33,4 +33,13 @@ def test_t12_service_cannot_write_config(tmp_path):
     from csb.config.loader import load_config
     s = _store(tmp_path)
     with pytest.raises(InsecurePermissionsError):
-        load_config(s.path(), service_uid=os.geteuid())
+        load_config(s.path(), service_uid=os.geteuid(), owner_uid=None)
+
+
+def test_t12_config_must_be_root_owned(tmp_path):
+    """Amendment 13: the executor allowlist lives in the config; a config not owned by the required uid is refused."""
+    from csb.config.loader import load_config
+    s = _store(tmp_path)
+    with pytest.raises(InsecurePermissionsError, match="owned by uid"):
+        load_config(s.path(), owner_uid=os.geteuid() + 1)
+    load_config(s.path(), owner_uid=os.geteuid())

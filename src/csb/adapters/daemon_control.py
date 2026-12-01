@@ -1,10 +1,7 @@
 """`DaemonControl` adapter: the running (service-user) daemon over its control socket (root is an allowed peer).
 
-Passphrase / TOTP codes travel only in one JSON line on the 0600 socket; never logged, never in errors.
-`start_unlocked` (Amendment 11): vault absent -> `create_vault(config_path, passphrase)` (the secrets_admin.create_vault use case, injected
-by composition; run in a child process AS THE SERVICE USER so the vault files are owned by it) -> start the unit -> unlock over the socket.
-Vault present -> start the unit when down, then unlock.
-"""
+TOTP codes travel only in one JSON line on the 0600 socket; never logged, never in errors. Amendment 13: no vault, no passphrase, no unlock.
+`enrol_totp` starts the daemon unit first when it is down (the seed file is written by the service user in its state dir, 0600)."""
 from __future__ import annotations
 
 import asyncio
@@ -14,17 +11,15 @@ import pwd
 import subprocess
 import time
 import tomllib
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from csb.adapters.control_socket import control_request, unlock_request
+from csb.adapters.control_socket import control_request
 from csb.errors import CsbError, SetupBlockedError
-from csb.ports import PendingConsent
 
 CONTROL_SOCKET_NAME = "control.sock"  # == composition.CONTROL_SOCKET_NAME (adapters cannot import composition)
 START_WAIT_S = 15.0
-CreateVault = Callable[[Path, str], None]  # (config_path, passphrase); idempotent (no-op when the vault exists); raises CsbError
 
 
 def run_sync[T](coro: Awaitable[T]) -> T:
@@ -88,9 +83,8 @@ def socket_for_config(config_path: Path) -> Path:
 
 
 class SocketDaemonControl:
-    def __init__(self, config_path: Path, *, timeout_s: float = 10.0, socket_path: Path | None = None,
-                 create_vault: CreateVault | None = None) -> None:
-        self._cfg, self._sock, self._timeout, self._create = Path(config_path), socket_path, timeout_s, create_vault
+    def __init__(self, config_path: Path, *, timeout_s: float = 10.0, socket_path: Path | None = None) -> None:
+        self._cfg, self._sock, self._timeout = Path(config_path), socket_path, timeout_s
 
     @property
     def _path(self) -> Path:
@@ -100,7 +94,7 @@ class SocketDaemonControl:
         try:
             reply = await control_request(self._path, op, args, timeout_s=self._timeout)
         except (OSError, TimeoutError) as e:
-            raise SetupBlockedError("daemon not reachable", step="daemon", fix_hint="start it: sudo -u csb systemctl --user start csb") from e
+            raise SetupBlockedError("daemon not reachable", step="daemon", fix_hint="start it: sudo -u csb systemctl --user start csb.service") from e
         return self._data(reply)
 
     async def op(self, name: str, args: dict[str, Any] | None = None) -> Any:
@@ -123,10 +117,6 @@ class SocketDaemonControl:
             return True
         return run_sync(go())
 
-    def locked(self) -> bool:
-        st = run_sync(self._call("status"))
-        return (st or {}).get("vault") != "UNLOCKED"
-
     def _start_unit(self) -> None:
         user = service_user_of(self._cfg)
         pw = pwd.getpwnam(user)
@@ -138,32 +128,36 @@ class SocketDaemonControl:
             raise SetupBlockedError("could not start the csb unit: " + r.stderr.decode(errors="replace").strip()[-200:], step="daemon",
                                     fix_hint=f"as {user}: systemctl --user start csb.service")
 
-    async def start_unlocked(self, passphrase: str) -> None:
-        """No vault -> create it (first-run use case) first; start the unit when down; unlock. Idempotent."""
-        if self._create is not None:
-            await asyncio.to_thread(self._create, self._cfg, passphrase)  # no-op when the vault exists
-        if not await asyncio.to_thread(self.reachable):
-            await asyncio.to_thread(self._start_unit)
-            end = time.monotonic() + START_WAIT_S
-            while not await asyncio.to_thread(self.reachable):
-                if time.monotonic() > end:
-                    raise SetupBlockedError("daemon did not come up", step="daemon", fix_hint="journalctl --user -u csb (as the service user)")
-                await asyncio.sleep(0.3)
-        st = await self._call("status")
-        if st.get("vault_present") is False:
-            raise SetupBlockedError("no vault yet", step="daemon", fix_hint="run `csb secrets encrypt` as the service user")
-        self._data(await unlock_request(self._path, passphrase))
+    def _systemctl(self, verb: str) -> None:
+        user = service_user_of(self._cfg)
+        pw = pwd.getpwnam(user)
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pw.pw_dir, "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}"}
+        argv = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "--inh-caps=-all", "--bounding-set=-all",
+                "--no-new-privs", "systemctl", "--user", verb, "csb.service"]
+        r = subprocess.run(argv, env=env, capture_output=True, timeout=60, check=False)
+        if r.returncode != 0:
+            raise SetupBlockedError(f"could not {verb} the csb unit: " + r.stderr.decode(errors="replace").strip()[-200:], step="totp",
+                                    fix_hint=f"as {user}: systemctl --user {verb} csb.service")
+
+    async def stop(self) -> None:
+        """Migration step 1: stop the daemon (and with it the tunnel). No-op when it is not running."""
+        if await asyncio.to_thread(self.reachable):
+            await asyncio.to_thread(self._systemctl, "stop")
+
+    async def ensure_up(self) -> None:
+        if await asyncio.to_thread(self.reachable):
+            return
+        await asyncio.to_thread(self._systemctl, "start")
+        end = time.monotonic() + START_WAIT_S
+        while not await asyncio.to_thread(self.reachable):
+            if time.monotonic() > end:
+                raise SetupBlockedError("daemon did not come up", step="totp", fix_hint="journalctl --user -u csb (as the service user)")
+            await asyncio.sleep(0.3)
 
     async def enrol_totp(self) -> str:
+        await self.ensure_up()
         return str((await self._call("totp_enroll"))["otpauth_uri"])
 
     async def confirm_totp(self, code: str) -> None:
         if not (await self._call("totp_confirm", {"code": code}) or {}).get("confirmed"):
             raise CsbError("TOTP code rejected", daemon_code="totp_invalid")
-
-    async def pending_consents(self) -> Sequence[PendingConsent]:
-        rows = await self._call("consents") or []
-        return [PendingConsent(str(r["code"]), str(r.get("client_name") or r.get("client_id", "")), r.get("remote_addr")) for r in rows]
-
-    async def decide_consent(self, consent_request_id: str, approve: bool) -> None:
-        await self._call("consent" if approve else "consent_deny", {"code": consent_request_id})

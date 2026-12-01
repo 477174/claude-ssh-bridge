@@ -17,5 +17,5 @@ def test_t15_config_drift_detected(tmp_path):
 
 def test_t15_config_change_without_apply_is_drift(tmp_path):
     drift.apply(make_cfg(), tmp_path)
-    changed = make_cfg(aliases={})
+    changed = make_cfg(tunnel=make_cfg().tunnel.model_copy(update={"name": "other"}))
     assert drift.detect_drift(changed, tmp_path)

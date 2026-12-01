@@ -8,12 +8,11 @@ import re
 import sys
 from collections.abc import Awaitable, Callable
 
-from csb.adapters.ssh_openssh import run_capped
+from csb.adapters.process_supervisor import run_argv
 from csb.errors import CsbError, UserAbortError
 
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _TIMEOUT_S = 60
-_MAX_OUT = 65536
 
 
 def create_argv(name: str, platform: str = sys.platform, uid: int | None = None) -> list[str]:
@@ -47,8 +46,8 @@ class OsServiceUserManager:
         if not await self._confirm(self.plan_create(name)):
             raise UserAbortError("service user creation declined")
         try:
-            rc, _out, err, _t, _ms = await run_capped(argv, timeout_s=_TIMEOUT_S, max_bytes=_MAX_OUT)
+            rc, _out, err = await run_argv(argv, _TIMEOUT_S)
         except (TimeoutError, FileNotFoundError, OSError) as e:
             raise CsbError(f"cannot create service user {name!r}: {type(e).__name__}") from None
         if rc != 0:
-            raise CsbError(f"creating service user {name!r} failed (rc={rc}): {err.decode(errors='replace').strip()[:200]}")
+            raise CsbError(f"creating service user {name!r} failed (rc={rc}): {err.strip()[:200]}")

@@ -1,4 +1,4 @@
-"""Prompters for `csb setup`. Secrets/codes: /dev/tty only (never argv/env/stdin/log). QR: terminal only, never a file."""
+"""Prompters for `csb setup`. TOTP codes: /dev/tty only (never argv/env/stdin/log). QR: terminal only, never a file."""
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +14,7 @@ from rich.text import Text
 from csb.cli.ui.console import Ui
 from csb.cli.ui.theme import STYLES
 from csb.errors import ConfigError
-from csb.ports import PendingConsent, SetupOptions
+from csb.ports import SetupOptions
 
 POLL_S = 2.0
 CODE_RE = re.compile(r"^\d{6}$")
@@ -40,7 +40,7 @@ class TtyPrompter:
     def __init__(self, ui: Ui, *, ask: Callable[[str], str] | None = None, secret: Callable[[str], str] = _tty_secret,
                  poll_s: float = POLL_S, opts: SetupOptions | None = None) -> None:
         self.ui, self._ask, self._secret, self._poll = ui, ask or input, secret, poll_s
-        # `--yes` on a terminal: passphrase and TOTP code are still asked on the tty; every y/n and text question answers like NonInteractivePrompter
+        # `--yes` on a terminal: the TOTP code is still asked on the tty; every y/n and text question answers like NonInteractivePrompter
         self._auto = NonInteractivePrompter(opts) if opts is not None and opts.assume_yes else None
 
     def _say(self, text: str, style: str = "") -> None:
@@ -48,27 +48,6 @@ class TtyPrompter:
 
     def _why(self, why: str) -> None:
         self._say(f"  {why}", "dim")
-
-    def secret_twice(self, prompt: str, why: str) -> str:
-        self._why(why)
-        for _ in range(3):
-            a = self._secret(f"{prompt}: ")
-            if not a:
-                self._say("empty value, try again", "warn")
-                continue
-            if a == self._secret(f"{prompt} (again): "):
-                return a
-            self._say("entries differ, try again", "warn")
-        raise ConfigError("passphrase not confirmed")
-
-    def secret(self, prompt: str, why: str) -> str:
-        self._why(why)
-        for _ in range(3):
-            a = self._secret(f"{prompt}: ")
-            if a:
-                return a
-            self._say("empty value, try again", "warn")
-        raise ConfigError("no passphrase entered")
 
     def notice(self, title: str, lines: Sequence[str]) -> None:
         self._say(title, "info")
@@ -128,34 +107,29 @@ class TtyPrompter:
         self.ui.console.print(Text(qr_text(uri)), soft_wrap=False)  # terminal only; nothing is written to disk
         self._say("Scan with your authenticator app (shown once).")
 
-    async def wait_consent(self, poll: Callable[[], Awaitable[PendingConsent | None]], timeout_s: int) -> PendingConsent | None:
+    async def wait_first_grant(self, poll: Callable[[], Awaitable[bool]], timeout_s: int) -> bool:
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout_s
-        self._say(f"Waiting for the MCP client to connect (up to {timeout_s}s, Ctrl-C skips) ...", "info")
+        self._say(f"Waiting for Claude to connect (up to {timeout_s}s, Ctrl-C skips) ...", "info")
         try:
             while True:
-                p = await poll()
-                if p is not None:
-                    return p
+                if await poll():
+                    self._say("Connected: a client is authorized.", "ok")
+                    return True
                 if loop.time() >= end:
-                    return None
+                    self._say("No client connected yet: use the steps above any time.", "warn")
+                    return False
                 await asyncio.sleep(self._poll)
         except (KeyboardInterrupt, asyncio.CancelledError):
-            self._say("skipped: later run `csb pending` / `csb approve <id>`", "warn")
-            return None
+            self._say("skipped: connect later with the steps above", "warn")
+            return False
 
 
 class NonInteractivePrompter:
-    """Defaults or ConfigError("--<flag> is required"). Never auto-approves consent / host-key pins / WSL automount."""
+    """Defaults or ConfigError("--<flag> is required"). Never auto-approves the WSL automount change."""
 
     def __init__(self, opts: SetupOptions) -> None:
         self.opts = opts
-
-    def secret_twice(self, prompt: str, why: str) -> str:
-        raise ConfigError("the unlock passphrase needs an interactive terminal (TTY); it is never read from flags/env/stdin")
-
-    def secret(self, prompt: str, why: str) -> str:
-        raise ConfigError("the unlock passphrase needs an interactive terminal (TTY); it is never read from flags/env/stdin")
 
     def notice(self, title: str, lines: Sequence[str]) -> None:
         print("\n".join([title, *(f"  {ln}" for ln in lines)]), file=sys.stderr)  # informational only: never prompts, never fails
@@ -184,8 +158,8 @@ class NonInteractivePrompter:
     def show_qr(self, uri: str) -> None:
         raise ConfigError("the TOTP QR needs an interactive terminal (TTY)")
 
-    async def wait_consent(self, poll: Callable[[], Awaitable[PendingConsent | None]], timeout_s: int) -> PendingConsent | None:
-        return None  # consent is never auto-approved: `csb pending` / `csb approve <id>`
+    async def wait_first_grant(self, poll: Callable[[], Awaitable[bool]], timeout_s: int) -> bool:
+        return await poll()  # non-interactive: report the current state, never block waiting for a human
 
 
 def _flag(question: str) -> str:

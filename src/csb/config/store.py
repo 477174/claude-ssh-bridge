@@ -12,7 +12,7 @@ from typing import Any
 
 import tomli_w
 
-from csb.config.loader import expand, load_config, validate_semantics
+from csb.config.loader import load_config, validate_semantics
 from csb.config.schema import Config
 from csb.errors import ConfigError
 
@@ -57,30 +57,32 @@ def forbid_root_state(state_dir: Path, service_user: str) -> None:
 
 class TomlConfigStore:
     def __init__(self, path: Path, state_dir: Path | None = None, *,
-                 file_mode: int = 0o600, check_perms: bool = True) -> None:
+                 file_mode: int = 0o600, check_perms: bool = True, owner_uid: int | None = 0) -> None:
         self._path = path
         self._state_dir = state_dir
         self._mode = file_mode
         self._check = check_perms
+        self._owner_uid = owner_uid
 
     def path(self) -> Path:
         return self._path
 
     def state_dir(self) -> Path:
-        """Explicit > dir implied by config ssh.key_path (if non-default) > $XDG_STATE_HOME/csb > ~/.local/state/csb."""
+        """Explicit > the SERVICE USER's state dir (<home>/.local/state/csb; secrets live there, never under the root-owned config dir)
+        when that account exists and is not the current user > $XDG_STATE_HOME/csb > ~/.local/state/csb."""
         if self._state_dir is not None:
             return self._state_dir
-        default_key = Config.model_fields["ssh"].default.key_path
         try:
-            key = self.load().ssh.key_path
-        except (ConfigError, OSError):
-            key = default_key
-        if key != default_key:
-            return expand(key).parent.parent
+            user = self.load().server.service_user
+            pw = pwd.getpwnam(user)
+            if pw.pw_uid != os.geteuid():
+                return Path(pw.pw_dir) / ".local" / "state" / "csb"
+        except (ConfigError, OSError, KeyError):
+            pass
         return Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "csb"
 
     def load(self) -> Config:
-        return load_config(self._path, check_perms=self._check)
+        return load_config(self._path, check_perms=self._check, owner_uid=self._owner_uid)
 
     def save(self, cfg: Config) -> None:
         validate_semantics(cfg)

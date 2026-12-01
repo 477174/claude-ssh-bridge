@@ -1,49 +1,18 @@
-"""Daemon-side steps: daemon, keys, totp, targets, aliastest, connector, doctor. Secrets (passphrase, TOTP code/URI) never leave locals."""
+"""Daemon-side steps: totp, connector, doctor. Secrets (TOTP code/URI) never leave locals."""
 from __future__ import annotations
 
+from csb.config.generators.connector import claude_steps
 from csb.config.schema import MCP_PATH
 from csb.errors import CsbError, SetupBlockedError
-from csb.ports import PendingConsent, SetupContext, StepState
+from csb.ports import SetupContext, StepState
 
-from .base import Step, done, pending
+from .base import Step, cfg_of, done, pending
 
 TOTP_ATTEMPTS = 3
-CLAUDE_STEPS = ("Claude Desktop: Settings > Connectors > Add custom connector, paste the URL, "
-                "sign in with your authenticator code, then come back here.")
-
-
-class Daemon(Step):
-    id, title, needs = "daemon", "Daemon unlocked", ("unit",)
-
-    async def detect(self, ctx: SetupContext) -> StepState:
-        dc = self.d.daemon
-        if not dc.reachable():
-            return pending("daemon not running")
-        return pending("locked") if dc.locked() else done()
-
-    async def run(self, ctx: SetupContext) -> None:
-        creating = not self.d.host.vault_exists()
-        p = self.d.prompter
-        pw = (p.secret_twice("Choose the unlock passphrase", "encrypts the vault; asked every time the bridge is switched on") if creating
-              else p.secret("Unlock passphrase", "unlocks the existing vault"))
-        try:
-            await self.d.daemon.start_unlocked(pw)
-        finally:
-            del pw
-
-
-class Keys(Step):
-    id, title, needs = "keys", "Bridge + ticket keys", ("daemon", "config")
-
-    async def detect(self, ctx: SetupContext) -> StepState:
-        return done() if self.d.host.keys_present() else pending("keys missing")
-
-    async def run(self, ctx: SetupContext) -> None:
-        await self.d.host.ensure_keys()
 
 
 class Totp(Step):
-    id, title, needs = "totp", "Authenticator (TOTP)", ("daemon",)
+    id, title, needs = "totp", "Authenticator (TOTP)", ("units",)
 
     async def detect(self, ctx: SetupContext) -> StepState:
         return done() if self.d.host.totp_confirmed() else pending("not confirmed")
@@ -65,51 +34,15 @@ class Totp(Step):
         raise SetupBlockedError("TOTP code rejected", step=self.id, fix_hint="re-run `sudo csb setup --reconfigure totp` and scan the new QR") from last
 
 
-class Targets(Step):
-    id, title, needs = "targets", "Target gates", ("daemon", "hostkeys", "aliases", "keys")
-
-    async def _missing(self, ctx: SetupContext) -> list[str]:
-        declined = set(ctx.answers.get("targets_declined", ()))
-        return [a for a in ctx.answers.get("aliases", ()) if a not in declined and not await self.d.host.target_installed(a)]
-
-    async def detect(self, ctx: SetupContext) -> StepState:
-        if not ctx.answers.get("aliases"):
-            return pending("no aliases")
-        m = await self._missing(ctx)
-        return pending("to install: " + ", ".join(m)) if m else done()
-
-    async def run(self, ctx: SetupContext) -> None:
-        declined: list[str] = ctx.answers.setdefault("targets_declined", [])
-        for a in await self._missing(ctx):
-            plan = await self.d.host.target_plan(a)
-            if not ctx.opts.assume_yes and not self.d.prompter.confirm(f"Install on {a}?", plan, True):
-                declined.append(a)
-                continue
-            await self.d.host.install_target(a)
-
-
-class AliasTest(Step):
-    id, title, needs = "aliastest", "Alias test", ("targets",)
-
-    async def _failing(self, ctx: SetupContext) -> list[str]:
-        declined = set(ctx.answers.get("targets_declined", ()))
-        return [a for a in ctx.answers.get("aliases", ()) if a not in declined and not await self.d.host.alias_test(a)]
-
-    async def detect(self, ctx: SetupContext) -> StepState:
-        f = await self._failing(ctx)
-        return pending("failing: " + ", ".join(f)) if f else done()
-
-    async def run(self, ctx: SetupContext) -> None:
-        f = await self._failing(ctx)
-        if f:
-            raise SetupBlockedError("alias test failed: " + ", ".join(f), step=self.id, fix_hint=f"csb alias test {f[0]}")
-
-
 class Connector(Step):
-    id, title, needs = "connector", "Connector + consent", ("totp", "dns")
+    """Prints the exact Claude instructions and waits for the first authorized grant. No consent prompt (TOTP alone authorizes)."""
+    id, title, needs = "connector", "Connector (Claude)", ("totp", "tunnel", "units")
 
     def _url(self, ctx: SetupContext) -> str | None:
         h = ctx.answers.get("hostname")
+        if not h:
+            cfg = cfg_of(self.d, ctx)
+            h = cfg.tunnel.hostname if cfg else None
         if h:
             ctx.answers["connector_url"] = f"https://{h}{MCP_PATH}"
         return ctx.answers.get("connector_url")
@@ -122,40 +55,48 @@ class Connector(Step):
         url = self._url(ctx)
         if not url:
             raise SetupBlockedError("no hostname", step=self.id, fix_hint="sudo csb setup --reconfigure tunnel")
-        p, dc = self.d.prompter, self.d.daemon
-        await self.d.host.bridge_on()  # the client can only reach us (and a doctor can only see the vault) while the bridge is ON
-        p.notice("Add the connector in Claude Desktop", [f"URL: {url}", *CLAUDE_STEPS.splitlines()])
-        if ctx.opts.skip_consent:
-            ctx.answers["consent"] = "skipped"
-            return
-
-        async def poll() -> PendingConsent | None:
-            pc = await dc.pending_consents()
-            return pc[0] if pc else None
-
-        pc = await p.wait_consent(poll, ctx.opts.consent_timeout_s)
-        if pc is None:
-            ctx.answers["consent"] = "skipped"  # later: csb pending / csb approve
-            return
-        ok = p.confirm(f"Approve {pc.client_name} from {pc.ip or 'unknown IP'}?", "authorizes this client to use the bridge", False)
-        await dc.decide_consent(pc.consent_request_id, ok)
-        ctx.answers["consent"] = "approved" if ok else "denied"
+        h, p = self.d.host, self.d.prompter
+        set_bridge = getattr(h, "set_bridge", None)  # optional adapter extension: tunnel + executor ON while waiting (see docs/contract-requests/SM-D.md)
+        was_on = await h.executor_on()
+        if set_bridge is not None and not was_on:
+            await set_bridge(True)
+        p.notice("Add the connector in Claude", claude_steps(url))
+        granted = False
+        try:
+            if ctx.opts.first_grant_timeout_s > 0:
+                granted = await p.wait_first_grant(h.has_grants, ctx.opts.first_grant_timeout_s)
+        finally:
+            if set_bridge is not None and not was_on and not granted:
+                await set_bridge(False)  # nothing was granted: nothing to lose by switching off
+        ctx.answers["first_grant"] = granted
+        p.notice("Connected" if granted else "No client connected yet",
+                 ["The bridge is ON; run `sudo csb off` when you are done." if granted and not was_on
+                  else "Connect later with the steps above, then `sudo csb on`."])
 
     async def verify(self, ctx: SetupContext) -> StepState:
-        return done(str(ctx.answers.get("consent", ""))) if ctx.answers.get("consent") else await self.detect(ctx)
+        return done("authorized" if ctx.answers["first_grant"] else "skipped") if "first_grant" in ctx.answers else await self.detect(ctx)
 
 
 class Doctor(Step):
-    id, title = "doctor", "Doctor"
-    needs = ("preflight", "service_user", "install", "cloudflared", "aliases", "tunnel", "hostkeys", "config", "creds", "dns", "egress",
-             "keys", "unit", "harden", "daemon", "totp", "targets", "aliastest", "connector")
+    id, title = "doctor", "Doctor + alias probes"
+    needs = ("preflight", "service_user", "install", "cloudflared", "aliases", "executor", "tunnel", "config", "units", "totp", "connector")
 
     async def detect(self, ctx: SetupContext) -> StepState:
-        f = await self.d.host.doctor_failures()
-        ctx.answers["doctor_failures"] = list(f)
-        return pending(f"{len(f)} failing: " + "; ".join(f)) if f else done()
+        f = list(await self.d.host.doctor_failures())
+        ctx.answers["doctor_failures"] = f
+        if f:
+            return pending(f"{len(f)} failing: " + "; ".join(f))
+        if not ctx.opts.check_only and not ctx.answers.get("aliases_probed"):
+            return pending("alias probes pending")
+        return done()
 
     async def run(self, ctx: SetupContext) -> None:
-        f = await self.d.host.doctor_failures()
+        owner = str(ctx.answers.get("owner") or self.d.host.owner_name())
+        bad = [a for a in ctx.answers.get("aliases", ()) if not await self.d.host.alias_test(a)]  # executor ON temporarily, restored
+        ctx.answers["aliases_probed"] = True
+        if bad:
+            raise SetupBlockedError("alias probe failed: " + ", ".join(bad), step=self.id,
+                                    fix_hint=f"as {owner}, run `ssh {bad[0]} true` once (accepts the host key, checks the key/agent)")
+        f = list(await self.d.host.doctor_failures())
         if f:
             raise SetupBlockedError("doctor reports failures: " + "; ".join(f), step=self.id, fix_hint="csb doctor")
