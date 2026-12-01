@@ -356,8 +356,9 @@ def default_config_path() -> Path:
 
 
 def control_socket_path(state_dir: Path) -> Path:
-    rt = os.environ.get("XDG_RUNTIME_DIR")
-    return (Path(rt) / "csb" if rt else state_dir / "run") / CONTROL_SOCKET_NAME
+    # Always under the state dir: the systemd unit sandbox (ProtectHome=tmpfs) hides /run/user, so a
+    # $XDG_RUNTIME_DIR socket would be invisible to the CLI; BindPaths shares the state dir.
+    return state_dir / "run" / CONTROL_SOCKET_NAME
 
 
 def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable[bool]] | None = None,
@@ -651,7 +652,7 @@ def oauth_doctor_probe(app: App) -> OAuthProbe | None:
     async def lockout_problems() -> list[str]:
         now = app.clock.now()
         out = []
-        for key in ("global", *(f"client:{c.client_id}" for c in await app.oauth.list_clients())):  # type: ignore[union-attr]
+        for key in ("global", *(f"client:{c.client_id}" for c in await app.oauth_store.list_clients())):  # type: ignore[union-attr]
             st = await app.oauth_store.get_lockout(key)  # type: ignore[union-attr]
             if st.locked_until is not None and st.locked_until > now:
                 out.append(f"login lockout active ({key}) until {st.locked_until.isoformat()} (`csb auth unlock` to clear)")

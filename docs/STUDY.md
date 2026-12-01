@@ -73,7 +73,7 @@ domain (pure): classification, policy, approval FSM, audit chain, ratelimit, has
 Rules (AST-enforced): `csb.domain` imports only stdlib + `csb.events/errors`; `csb.application` imports domain/ports/events/errors/config.schema only; `subprocess`/`create_subprocess_*`/`socket` only under `csb.adapters`; only `composition.py` (+ `cli/main.py` calling it) imports adapters.
 
 ### 4.1 Admin control channel
-`csb approve|deny|pending|off|on|status` talk to the running server over a **Unix socket** `$XDG_RUNTIME_DIR/csb/control.sock` (0660, service group, `SO_PEERCRED` uid ∈ {admin, service}). Pending approvals in memory + `pending.json` (restart safe). Server not running ⇒ `on/off/status` operate on `state.json` + tunnel directly.
+`csb approve|deny|pending|off|on|status` talk to the running server over a **Unix socket** `<state_dir>/run/control.sock` (0660, service group, `SO_PEERCRED` uid ∈ {admin, service}). Pending approvals in memory + `pending.json` (restart safe). Server not running ⇒ `on/off/status` operate on `state.json` + tunnel directly.
 
 ### 4.2 Execution flow (`ssh_exec`)
 1. MCP request → middleware verifies identity (S2) → `AccessClaims`.

@@ -75,7 +75,11 @@ def check_secret_perms(cfg: Config) -> None:
     if key.exists():
         if _mode(key) & 0o177:
             raise InsecurePermissionsError(f"key {key} must be 0600/0400", path=str(key))
-        if os.stat(key).st_uid != os.geteuid():
+        ok = {os.geteuid()}
+        if os.geteuid() == 0:  # root administers a service-user-owned key; ownership is enforced where it is used (ssh)
+            sid = _service_uid(cfg.server.service_user)
+            ok |= {sid} if sid is not None else set()
+        if os.stat(key).st_uid not in ok:
             raise InsecurePermissionsError(f"key {key} not owned by current user", path=str(key))
     for s in _secret_paths(cfg):
         p = expand(s)

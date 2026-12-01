@@ -62,3 +62,38 @@ def test_uninstall_requires_confirmation_and_status(cli, svc):
     assert cli("target", "uninstall", "web-1", input="n\n").exit_code == 130
     assert cli.js("target", "uninstall", "web-1", "--yes")[0] == 0
     assert cli.js("target", "status", "web-1")[1]["data"]["installed"] is False
+
+
+def test_refresh_source_noop_when_ip_unchanged(cli, svc):
+    code, out = cli.js("target", "refresh-source", "web-1", "--yes")
+    assert code == 0 and out["data"]["changed"] == [] and svc._installer.installed == {}
+
+
+def test_refresh_source_updates_config_reinstalls_and_probes(cli, svc):
+    svc.egress = "203.0.113.9"
+    code, out = cli.js("target", "refresh-source", "web-1", "--yes")
+    assert code == 0 and out["data"]["ok"] is True
+    assert svc.store_obj.load().aliases["web-1"].egress_cidrs == ("203.0.113.9/32",)
+    assert "web-1" in svc._installer.installed
+
+
+def test_refresh_source_keep_previous_and_all(cli, svc):
+    svc.egress = "203.0.113.9"
+    assert cli.js("target", "refresh-source", "--all", "--keep-previous", "--yes")[0] == 0
+    assert svc.store_obj.load().aliases["web-1"].egress_cidrs == ("203.0.113.9/32", "198.51.100.7/32")
+    assert "prod-db" in svc._installer.installed  # --all includes aliases whose cidrs were empty
+
+
+def test_refresh_source_needs_confirmation_and_alias_xor_all(cli, svc):
+    svc.egress = "203.0.113.9"
+    assert cli("target", "refresh-source", "web-1", input="n\n").exit_code == 130
+    assert svc.store_obj.load().aliases["web-1"].egress_cidrs == ("198.51.100.7/32",) and svc._installer.installed == {}
+    assert cli("target", "refresh-source").exit_code == 2
+    assert cli("target", "refresh-source", "web-1", "--all").exit_code == 2
+
+
+def test_refresh_source_reverts_config_when_install_fails(cli, svc):
+    svc.egress = "203.0.113.9"
+    r = cli("target", "refresh-source", "web-1")  # declined at the installer => config restored
+    assert r.exit_code == 130
+    assert svc.store_obj.load().aliases["web-1"].egress_cidrs == ("198.51.100.7/32",)

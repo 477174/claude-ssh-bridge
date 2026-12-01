@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -18,8 +19,12 @@ STATE_FILE = "state.json"
 DEFAULT_STATE: dict[str, Any] = {"enabled": False, "panic_locked": False}
 
 
-def atomic_write(path: Path, data: str, mode: int) -> None:
+def atomic_write(path: Path, data: str, mode: int, *, preserve: bool = False) -> None:
+    """`preserve`: when replacing an existing file keep its mode and (as root) owner/group, e.g. a root:csb 0640 config."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    old = os.stat(path) if preserve and path.exists() else None
+    if old is not None:
+        mode = stat.S_IMODE(old.st_mode)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -27,6 +32,8 @@ def atomic_write(path: Path, data: str, mode: int) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+            if old is not None and os.geteuid() == 0:
+                os.fchown(f.fileno(), old.st_uid, old.st_gid)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -66,7 +73,7 @@ class TomlConfigStore:
     def save(self, cfg: Config) -> None:
         validate_semantics(cfg)
         data = tomli_w.dumps(cfg.model_dump(mode="json", exclude_none=True))
-        atomic_write(self._path, data, self._mode)
+        atomic_write(self._path, data, self._mode, preserve=True)
 
     def read_state(self) -> Mapping[str, Any]:
         p = self.state_dir() / STATE_FILE
