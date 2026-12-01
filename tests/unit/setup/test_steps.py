@@ -55,8 +55,9 @@ async def test_legacy_requires_root_and_dry_run_is_passed_through():
     assert (await rig.step("legacy").detect(rig.ctx())).status == "blocked"
     rig.w.root = True
     ctx = rig.ctx({"dry_run": True})
-    assert (await rig.step("legacy").detect(ctx)).status == "done"
+    assert (await rig.step("legacy").detect(ctx)).status == "pending"  # pending, else the runner never calls run() and no plan is shown
     await rig.step("legacy").run(ctx)
+    assert (await rig.step("legacy").verify(ctx)).status == "done"
     assert rig.migrate.dry_runs == [True] and rig.w.legacy.targets == ("crm",)
 
 

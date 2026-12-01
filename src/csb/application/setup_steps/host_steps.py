@@ -18,11 +18,14 @@ class Legacy(Step):
         inv = self.d.host.legacy_found()
         if not (inv.targets or inv.local_paths or inv.old_config):
             return done("none found")
-        if self._dry(ctx):
-            return done("dry run")
+        if self._dry(ctx):  # must be PENDING: a "done" detect makes the runner skip run() and the plan is never printed
+            return pending(f"dry run: {len(inv.targets)} target(s), {len(inv.local_paths)} local artefact(s)")
         if not self.d.host.is_root():
             return blocked("old installation found; root needed to migrate", self.d.rerun_command)
         return pending(f"{len(inv.targets)} target(s), {len(inv.local_paths)} local artefact(s)")
+
+    async def verify(self, ctx: SetupContext) -> StepState:
+        return done("dry run") if self._dry(ctx) else await self.detect(ctx)
 
     async def run(self, ctx: SetupContext) -> None:
         if self.d.migrate is None:
