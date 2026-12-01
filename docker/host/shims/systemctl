@@ -30,10 +30,17 @@ def pid_of(unit):
 
 
 def kill(unit):
+    import time
     p = pid_of(unit)
     if p:
         try:
-            os.killpg(os.getpgid(p), signal.SIGTERM)
+            pg = os.getpgid(p)
+            os.killpg(pg, signal.SIGTERM)
+            for i in range(100):  # like systemd: `stop` returns when the unit is gone (SIGKILL after 10 s)
+                os.kill(p, 0)
+                if i == 99:
+                    os.killpg(pg, signal.SIGKILL)
+                time.sleep(0.1)
         except OSError:
             pass
         (run / f"{unit}.pid").unlink(missing_ok=True)
@@ -105,6 +112,12 @@ if user:
 
 # system units
 rc = 0
+if verb == "enable":
+    for u in rest:
+        w = SYSD / "sockets.target.wants"
+        w.mkdir(parents=True, exist_ok=True)
+        (w / u).unlink(missing_ok=True)
+        (w / u).symlink_to(f"../{u}")
 if verb in ("enable", "start") and (verb == "start" or now):
     for u in rest:
         rc = start_system(u) or rc

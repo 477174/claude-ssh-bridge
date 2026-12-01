@@ -109,3 +109,16 @@ def test_connector_generic_and_format_json(cli):
     d = json.loads(r.stdout)
     assert d["client"] == "generic" and "tools" in d
     assert cli("connector", "instructions", "--client", "bogus").exit_code == 2
+
+
+def test_service_harden_resolves_a_relative_audit_path_in_the_state_dir(cli, svc, monkeypatch):
+    """schema 2: audit.path is state-relative; `csb service harden` must seal the SERVICE user's audit file, not <cwd>/audit.jsonl."""
+    seen = {}
+
+    async def harden(audit, config_path, exe, **kw):
+        seen["audit"] = audit
+        return {"segments": {}}
+    svc.root_ops = lambda: type("Ops", (), {"harden": staticmethod(harden), "run_argv": None})()
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    assert cli("service", "harden").exit_code == 0
+    assert seen["audit"] == svc.store_obj.state_dir() / svc.store_obj.load().audit.path and seen["audit"].is_absolute()

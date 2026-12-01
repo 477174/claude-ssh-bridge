@@ -44,8 +44,12 @@ lsock.listen(64)
 pw = pwd.getpwnam(owner)
 
 
-def preexec():
+if lsock.fileno() != 3:
     os.dup2(lsock.fileno(), 3)
+os.set_inheritable(3, True)
+
+
+def preexec():
     os.initgroups(owner, pw.pw_gid)
     os.setgid(pw.pw_gid)
     os.setuid(pw.pw_uid)
@@ -53,7 +57,7 @@ def preexec():
 
 while True:
     select.select([lsock], [], [])  # a connection is waiting: activate
-    child = subprocess.Popen(["sh", "-c", f"LISTEN_PID=$$ LISTEN_FDS=1 exec {v['ExecStart']}"], preexec_fn=preexec, pass_fds=(),
+    child = subprocess.Popen(["sh", "-c", f"LISTEN_PID=$$ LISTEN_FDS=1 exec {v['ExecStart']}"], preexec_fn=preexec, pass_fds=(3,),
                              env={"PATH": os.environ["PATH"], "HOME": pw.pw_dir, "USER": owner, "LOGNAME": owner}, stdin=subprocess.DEVNULL)
     sys.stdout.flush()
     child.wait()

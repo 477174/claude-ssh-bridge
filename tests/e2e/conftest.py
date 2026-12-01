@@ -15,7 +15,8 @@ def run_stack(compose_file: str) -> str:
     compose = ["-f", str(ROOT / "docker" / compose_file)]
     env = {**os.environ, "COMPOSE_PARALLEL_LIMIT": "1"}
     try:
-        p = subprocess.run([docker, "compose", *compose, "up", "--build", "--abort-on-container-exit", "--exit-code-from", "host"],
+        subprocess.run([docker, "compose", *compose, "build"], capture_output=True, cwd=ROOT, timeout=1800, check=False, env=env)  # sequential: services share no image
+        p = subprocess.run([docker, "compose", *compose, "up", "--abort-on-container-exit", "--exit-code-from", "host"],
                            capture_output=True, text=True, cwd=ROOT, timeout=2400, check=False, env=env)
     finally:
         subprocess.run([docker, "compose", *compose, "down", "-v", "--rmi", "local", "--remove-orphans"],

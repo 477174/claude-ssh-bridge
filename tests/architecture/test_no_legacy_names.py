@@ -48,4 +48,4 @@ def test_control_deleted_name_caught(tmp_path):
     f = tmp_path / "src" / "x.py"
     f.parent.mkdir()
     f.write_text("from csb.adapters.ticket_minter import TicketMinter\n")
-    assert scan(tmp_path, [f]) == [f"src/x.py:1: TicketMinter"]
+    assert scan(tmp_path, [f]) == ["src/x.py:1: TicketMinter"]

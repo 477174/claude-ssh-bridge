@@ -158,3 +158,14 @@ async def test_executor_down_fails_closed_on_enable(tmp_path):
     with pytest.raises(ExecutorUnavailableError):
         await app.bridge.enable()
     assert app.state.view().enabled is False
+
+
+def test_cloudflared_ingress_written_by_the_controller_matches_drift_detection(tmp_path):
+    """The daemon rewrites cloudflared.yml on on/off: it must use the state-relative credential path like `config apply` (else config_drift at restart)."""
+    from csb.config import drift
+    from csb.config.loader import config_hash
+    cfg = sample_config()
+    cfg = cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"provider": "cloudflare", "name": "t", "credentials_file": "tunnel-credentials.json"})})
+    ctl = c._tunnel_cloudflare(cfg, tmp_path)
+    assert ctl._render(False) == drift.expected_artefacts(cfg, tmp_path, ingress_enabled=False)[tmp_path / "cloudflared.yml"]
+    assert config_hash(cfg) in ctl._render(True)

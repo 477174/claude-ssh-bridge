@@ -108,12 +108,14 @@ def restart_daemon() -> None:
 def set_config(key: str, value: str) -> None:
     p = simlib.csb("config", "set", key, value)
     assert p.returncode == 0, p.stderr + p.stdout
+    p = as_csb("csb", "--config", CFG, "config", "apply")  # regenerate the derived artefacts (the daemon refuses to start on config_drift)
+    assert p.returncode == 0, p.stderr + p.stdout
 
 
 async def fresh_on() -> str:
     """Daemon restarted with the current config, bridge ON, a new grant; returns the access token."""
+    restart_daemon()  # picks up the config just applied (a running daemon keeps the config it started with)
     simlib.csb("off")
-    restart_daemon()
     p = simlib.csb("on")
     assert p.returncode == 0, p.stdout + p.stderr
     TOK["v"] = (await simlib.dance())["access_token"]
@@ -121,7 +123,7 @@ async def fresh_on() -> str:
 
 
 def tunnel_running() -> bool:
-    return subprocess.run(["pgrep", "-f", "cloudflared.* run"], capture_output=True, check=False).returncode == 0
+    return bool(js("status")["tunnel"]["process_running"])
 
 
 def executor_call(code: str, user: str | None = None) -> subprocess.CompletedProcess:
@@ -166,10 +168,11 @@ async def s_on_and_oauth_totp_dance_no_consent():
     TOK["v"] = d["access_token"]
     assert await simlib.mcp_status(TOK["v"]) == 200
     assert js("status")["executor"]["on"] is True
-    assert js("sessions"), "no grant listed"
+    assert js("sessions")["sessions"], "no grant listed"
 
 
 async def s_setup_check_green_once_a_client_is_authorized():
+    simlib.csb("--yes", "service", "harden")  # the real host seals new audit segments with the csb-audit-seal.path unit; docker has no systemd
     p = simlib.csb("setup", "--check", "--service-user", "csb")
     assert p.returncode == 0, p.stdout[-800:] + p.stderr[-400:]
 
@@ -197,8 +200,8 @@ async def s_alias_outside_allowlist_refused():
 async def s_approval_mode_writes_needs_cli_approve():
     set_config("approval.mode", "writes")
     tok = await fresh_on()
-    r = await simlib.call_once(tok, "ssh_read", alias="web-1", argv=["echo", "plain-read"])
-    assert not r.is_error and "plain-read" in r.text, r.text  # reads need no approval in `writes`
+    r = await simlib.call_once(tok, "ssh_read", alias="web-1", argv=["uptime"])
+    assert not r.is_error and "load average" in r.text, r.text  # reads need no approval in `writes`
     r = await simlib.with_cli_approval(tok, "ssh_exec", alias="web-1", argv=["echo", "approved-write"], reason="e2e")
     assert not r.is_error and "approved-write" in r.text, r.text
     aid = r.data.get("approval_id")
@@ -210,8 +213,8 @@ async def s_approval_mode_writes_needs_cli_approve():
 async def s_approval_mode_all_gates_reads_too():
     set_config("approval.mode", "all")
     tok = await fresh_on()
-    r = await simlib.with_cli_approval(tok, "ssh_read", alias="web-1", argv=["echo", "gated-read"])
-    assert not r.is_error and "gated-read" in r.text, r.text
+    r = await simlib.with_cli_approval(tok, "ssh_read", alias="web-1", argv=["uptime"])
+    assert not r.is_error and "load average" in r.text, r.text
 
 
 async def s_approval_deny_runs_nothing():
@@ -223,7 +226,7 @@ async def s_approval_deny_runs_nothing():
                 break
             await asyncio.sleep(0.5)
         assert rows, "nothing pending"
-        p = simlib.csb("deny", rows[0]["approval_id"])
+        p = simlib.csb("--yes", "deny", rows[0]["approval_id"])
         assert p.returncode == 0, p.stderr + p.stdout
         r = await asyncio.wait_for(task, 60)
         assert r.is_error and r.has("approval_denied") and "never-ran\n" not in r.text.replace("argv", ""), r.text
@@ -233,7 +236,7 @@ async def s_approval_deny_runs_nothing():
 async def s_off_revokes_grants_and_takes_the_tunnel_down():
     tok = await fresh_on()
     assert await simlib.mcp_status(tok) == 200
-    assert tunnel_running() and js("status")["tunnel"]["process_running"], "tunnel not up while ON"
+    assert tunnel_running() and js("status")["tunnel"]["ingress_active"], "tunnel not up while ON"
     p = simlib.csb("off")
     assert p.returncode == 0, p.stdout + p.stderr
     assert await simlib.mcp_status(tok) in (401, 0), "grant must be revoked on off"
@@ -245,13 +248,13 @@ async def s_off_revokes_grants_and_takes_the_tunnel_down():
         await asyncio.sleep(0.5)
     else:
         raise AssertionError("tunnel process still running after off")
-    assert not js("sessions"), "grants survived off"
+    assert not js("sessions")["sessions"], "grants survived off"
 
 
 async def s_idle_auto_off_revokes():
     set_config("bridge.idle_auto_off_minutes", "1")
     tok = await fresh_on()
-    r = await simlib.call_once(tok, "ssh_read", alias="web-1", argv=["echo", "alive"])
+    r = await simlib.call_once(tok, "ssh_read", alias="web-1", argv=["uptime"])
     assert not r.is_error, r.text
     for _ in range(40):  # 1 min idle + check interval 5 s
         await asyncio.sleep(5)
@@ -279,7 +282,7 @@ async def s_daemon_user_cannot_read_the_owner_key_or_switch_the_executor_on():
 async def s_panic_revokes_stops_executor_and_locks():
     tok = await fresh_on()
     assert await simlib.mcp_status(tok) == 200
-    p = simlib.csb("panic", "--yes")
+    p = simlib.csb("panic", "--yes", "--keep-tunnel-credential")  # drills keep the credential (rotating it needs real Cloudflare)
     assert p.returncode == 0, p.stdout + p.stderr
     assert await simlib.mcp_status(tok) != 200, "token survived panic"
     assert executor_call(EXEC_PROBE).stdout.startswith("ERR"), "executor still answering after panic"

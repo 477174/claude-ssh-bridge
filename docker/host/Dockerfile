@@ -1,7 +1,7 @@
 # e2e host: the csb image + stand-ins for what docker lacks (systemd incl. the socket-activated executor unit, loginctl, cloudflared).
 # Build context = repo root.
 FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client util-linux procps passwd \
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client util-linux procps passwd e2fsprogs \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./

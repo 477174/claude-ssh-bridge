@@ -95,7 +95,7 @@ def _tunnel_cloudflare(cfg: Config, state_dir: Path) -> TunnelController:
     t = cfg.tunnel
     return CloudflaredController(
         bin=t.bin, tunnel_name=t.name or "", credentials_file=_under(t.credentials_file or "tunnel-credentials.json", state_dir),
-        state_dir=state_dir, render=lambda enabled: cloudflared_gen.render(cfg, config_hash(cfg), enabled=enabled))
+        state_dir=state_dir, render=lambda enabled: cloudflared_gen.render(cfg, config_hash(cfg), enabled=enabled, state_dir=state_dir))
 
 
 TUNNEL_PROVIDERS: dict[str, Callable[[Config, Path], TunnelController]] = {
