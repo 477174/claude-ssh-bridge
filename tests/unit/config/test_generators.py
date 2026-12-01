@@ -101,3 +101,10 @@ def test_gate_conf_and_script():
 def test_connector(cfg):
     out = connector.render(cfg, "claude")
     assert "https://csb.example.com/mcp" in out and "mcp__csb__ssh_exec" in out
+
+
+def test_unit_binds_tunnel_credentials_file_into_sandbox(cfg, tmp_path):
+    t = cfg.tunnel.model_copy(update={"credentials_file": str(tmp_path / "cred.json")})
+    u = service.systemd_unit(cfg.model_copy(update={"tunnel": t}), H, exec_path="/usr/bin/csb",
+                             config_path=tmp_path / "c.toml", state_dir=tmp_path)
+    assert f"BindReadOnlyPaths={tmp_path / 'c.toml'} {tmp_path / 'cred.json'}\n" in u
