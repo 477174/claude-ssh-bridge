@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Socket activation emulator for csb-executor.socket (reads /etc/systemd/system/csb-executor.{socket,service}): creates the dir + socket
+as SocketUser:SocketGroup with the unit's modes, then starts the service (User=, fd 3, LISTEN_FDS=1) when a connection waits; respawns on exit."""
+import grp
+import os
+import pwd
+import select
+import socket
+import subprocess
+import sys
+
+SYSD = "/etc/systemd/system"
+
+
+def unit(name):
+    out = {}
+    for ln in open(f"{SYSD}/{name}").read().splitlines():
+        if "=" in ln and not ln.startswith(("#", "[")):
+            k, v = ln.split("=", 1)
+            out.setdefault(k, v)
+    return out
+
+
+s, v = unit("csb-executor.socket"), unit("csb-executor.service")
+path, owner, group = s["ListenStream"], s["SocketUser"], s["SocketGroup"]
+uid, gid = pwd.getpwnam(owner).pw_uid, grp.getgrnam(group).gr_gid
+d = os.path.dirname(path)
+os.makedirs(d, exist_ok=True)
+os.chown(d, uid, gid)
+os.chmod(d, int(s["DirectoryMode"], 8))
+for sd in ("/var/lib/csb-executor", "/var/log/csb"):
+    os.makedirs(sd, exist_ok=True)
+    os.chown(sd, uid, pwd.getpwnam(owner).pw_gid)
+    os.chmod(sd, 0o755 if sd.endswith("csb") else 0o700)
+try:
+    os.unlink(path)
+except FileNotFoundError:
+    pass
+lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+lsock.bind(path)
+os.chown(path, uid, gid)
+os.chmod(path, int(s["SocketMode"], 8))
+lsock.listen(64)
+pw = pwd.getpwnam(owner)
+
+
+def preexec():
+    os.dup2(lsock.fileno(), 3)
+    os.initgroups(owner, pw.pw_gid)
+    os.setgid(pw.pw_gid)
+    os.setuid(pw.pw_uid)
+
+
+while True:
+    select.select([lsock], [], [])  # a connection is waiting: activate
+    child = subprocess.Popen(["sh", "-c", f"LISTEN_PID=$$ LISTEN_FDS=1 exec {v['ExecStart']}"], preexec_fn=preexec, pass_fds=(),
+                             env={"PATH": os.environ["PATH"], "HOME": pw.pw_dir, "USER": owner, "LOGNAME": owner}, stdin=subprocess.DEVNULL)
+    sys.stdout.flush()
+    child.wait()

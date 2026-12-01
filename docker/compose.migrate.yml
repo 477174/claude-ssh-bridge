@@ -1,0 +1,32 @@
+# e2e: `csb migrate` against a target left by the OLD gate/vault model + local vault/plaintext artefacts.
+# Run: docker compose -f docker/compose.migrate.yml up --build --abort-on-container-exit --exit-code-from host ; then `down -v --rmi local`.
+name: csb-migrate-e2e
+
+networks:
+  e2e:
+    ipam:
+      config:
+        - subnet: 198.51.100.0/24
+
+volumes:
+  shared: {}
+
+services:
+  sshd-legacy:
+    build: { context: .., dockerfile: docker/sshd-legacy/Dockerfile }
+    volumes: [ "shared:/shared" ]
+    networks: { e2e: { ipv4_address: 198.51.100.20 } }
+
+  host:
+    build: { context: .., dockerfile: docker/host/Dockerfile }
+    command: ["python", "/app/docker/host/migrate.py"]
+    depends_on: [ sshd-legacy ]
+    volumes: [ "shared:/shared" ]
+    networks: { e2e: { ipv4_address: 198.51.100.10 } }
+    cap_add: [ LINUX_IMMUTABLE ]
+    extra_hosts:
+      - "csb.e2e.test:127.0.0.1"
+      - "api.github.com:127.0.0.1"
+      - "api.cloudflare.com:127.0.0.1"
+    environment:
+      CSB_CONFIG: /etc/csb/config.toml

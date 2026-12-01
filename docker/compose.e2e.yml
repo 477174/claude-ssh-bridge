@@ -1,7 +1,5 @@
-# e2e: sshd target (csb-gate) + bridge + fake OIDC issuer + MCP client simulator.
-# Profiles via env (same services/images): CSB_E2E_PROFILE=oidc|builtin (default oidc).
-# Run: docker compose -f docker/compose.e2e.yml up --build --abort-on-container-exit --exit-code-from mcp-sim
-# Network uses RFC 5737 TEST-NET-2 so the bridge's egress address is stable for `from=`.
+# e2e (simple model): PRISTINE sshd target + the csb host (root = the owner; real `csb setup`, executor, daemon, OAuth+TOTP, CLI approvals).
+# Run: docker compose -f docker/compose.e2e.yml up --build --abort-on-container-exit --exit-code-from host ; then `down -v --rmi local`.
 name: csb-e2e
 
 networks:
@@ -12,71 +10,25 @@ networks:
 
 volumes:
   shared: {}
-  data: {}
 
 services:
   sshd-target:
     build: { context: .., dockerfile: docker/sshd-target/Dockerfile }
-    environment:
-      CSB_FROM: "198.51.100.10"
     volumes: [ "shared:/shared" ]
     networks: { e2e: { ipv4_address: 198.51.100.20 } }
-    healthcheck:
-      test: ["CMD-SHELL", "test -s /shared/host_key.pub"]
-      interval: 2s
-      retries: 60
 
-  sshd-strict:
-    build: { context: .., dockerfile: docker/sshd-target/Dockerfile }
-    environment:
-      CSB_FROM: "198.51.100.10"
-      CSB_ALIAS: web-strict
+  host:
+    build: { context: .., dockerfile: docker/host/Dockerfile }
+    command: ["python", "/app/docker/host/e2e.py"]
+    depends_on: [ sshd-target ]
     volumes: [ "shared:/shared" ]
-    networks: { e2e: { ipv4_address: 198.51.100.21 } }
-
-  sshd-inline:
-    build: { context: .., dockerfile: docker/sshd-target/Dockerfile }
-    environment:
-      CSB_FROM: "198.51.100.10"
-      CSB_ALIAS: web-inline
-    volumes: [ "shared:/shared" ]
-    networks: { e2e: { ipv4_address: 198.51.100.22 } }
-
-  fake-access:
-    build: { context: .., dockerfile: docker/csb/Dockerfile }
-    command: ["python", "/app/docker/fake-access/app.py"]
-    volumes: [ "shared:/shared" ]
-    networks: { e2e: { ipv4_address: 198.51.100.30 } }
-    healthcheck:
-      test: ["CMD", "python", "-c", "import ssl, urllib.request as u; c = ssl.create_default_context(cafile='/shared/ca.pem'); u.urlopen('https://fake-access:8080/health', timeout=2, context=c)"]
-      interval: 2s
-      retries: 30
-
-  csb:
-    build: { context: .., dockerfile: docker/csb/Dockerfile }
-    entrypoint: ["/app/docker/csb/entrypoint.sh"]
-    environment:
-      CSB_E2E_PROFILE: ${CSB_E2E_PROFILE:-oidc}   # oidc | builtin (selects config + sim scenarios)
-    depends_on:
-      sshd-target: { condition: service_started }
-      sshd-strict: { condition: service_started }
-      sshd-inline: { condition: service_started }
-      fake-access: { condition: service_healthy }
-    volumes: [ "shared:/shared", "data:/data" ]
     networks: { e2e: { ipv4_address: 198.51.100.10 } }
-    healthcheck:
-      test: ["CMD", "python", "/app/docker/csb/healthcheck.py"]
-      interval: 3s
-      retries: 60
-
-  mcp-sim:
-    build: { context: .., dockerfile: docker/csb/Dockerfile }
-    command: ["python", "/app/docker/mcp-sim/sim.py"]
-    network_mode: "service:csb"   # bridge listens on 127.0.0.1 only: share its network namespace
-    depends_on:
-      csb: { condition: service_healthy }
+    cap_add: [ LINUX_IMMUTABLE ]   # `csb service harden` seals the audit log (chattr +a)
+    extra_hosts:   # offline: GitHub/Cloudflare unreachable ("latest unknown"); the hostname resolves for the DNS step
+      - "csb.e2e.test:127.0.0.1"
+      - "api.github.com:127.0.0.1"
+      - "api.cloudflare.com:127.0.0.1"
     environment:
-      SSL_CERT_FILE: /shared/ca.pem
-      CSB_IDP: https://fake-access:8080
-      CSB_E2E_PROFILE: ${CSB_E2E_PROFILE:-oidc}
-    volumes: [ "data:/data", "shared:/shared:ro" ]
+      CSB_CONFIG: /etc/csb/config.toml
+      CSB_HOST: csb.e2e.test
+      CSB_CB: https://claude.ai/api/mcp/auth_callback
