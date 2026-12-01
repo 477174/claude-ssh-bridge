@@ -69,7 +69,10 @@ def verify(ctx: typer.Context) -> None:
         rep = st.run(st.app().audit.verify())
         if not rep.ok:
             raise AuditTamperedError(f"audit chain broken at seq {rep.first_bad_seq}", first_bad_seq=rep.first_bad_seq)
-        st.out({"ok": True, "records": rep.records}, f"audit OK ({rep.records} records)")
+        arch: list[tuple[str, int | None]] = getattr(st.app().audit, "archived", list)()
+        note = "".join(f"\narchived, known fork at seq {q}: {n}" for n, q in arch)
+        st.out({"ok": True, "records": rep.records, "archived": [{"file": n, "fork_seq": q} for n, q in arch]},
+               f"audit OK ({rep.records} records){note}")
 
 
 def register(app: typer.Typer) -> None:

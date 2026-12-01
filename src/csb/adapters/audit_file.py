@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import re
@@ -60,7 +61,7 @@ class FileAuditSink:
         self._rotate_bytes = rotate_mb * 1024 * 1024
         self._flag = append_only_flag
         self._lock = asyncio.Lock()
-        self._head: tuple[int, str] | None = None  # (last seq, last hash)
+        self._head: tuple[int, str] | None = None  # informational only
 
     # ---- files ----
     def _files(self) -> list[Path]:
@@ -75,14 +76,36 @@ class FileAuditSink:
             out.extend(ln for ln in p.read_text(encoding="utf-8").split("\n") if ln.strip())
         return out
 
+    @staticmethod
+    def _last_line(p: Path) -> str | None:
+        with p.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            n = 65536
+            while True:
+                f.seek(max(0, size - n))
+                lines = [x for x in f.read().split(b"\n") if x.strip()]
+                if size <= n or len(lines) > 1:
+                    return lines[-1].decode("utf-8") if lines else None
+                n *= 8
+
     def _load_head(self) -> tuple[int, str]:
-        files = self._files()
-        for p in reversed(files):
-            lines = [ln for ln in p.read_text(encoding="utf-8").split("\n") if ln.strip()]
-            if lines:
-                r = _from_line(lines[-1])
+        for p in reversed(self._files()):
+            ln = self._last_line(p)
+            if ln:
+                r = _from_line(ln)
                 return r.seq, r.hash
         return 0, GENESIS
+
+    def archived(self) -> list[tuple[str, int | None]]:
+        """Archived segments `<name>.forked-*` (never part of the live chain): (file, first bad seq)."""
+        out: list[tuple[str, int | None]] = []
+        for p in sorted(self._path.parent.glob(self._path.name + ".forked-*")):
+            try:
+                recs = [_from_line(x) for x in p.read_text(encoding="utf-8").split("\n") if x.strip()]
+                out.append((p.name, verify_chain(recs).first_bad_seq))
+            except (ValueError, KeyError, TypeError, OSError):
+                out.append((p.name, None))
+        return out
 
     def _clean(self, v: Any) -> Any:
         if isinstance(v, str):
@@ -111,8 +134,6 @@ class FileAuditSink:
             _flag(dest, True)
 
     def _write(self, line: str) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._rotate_if_needed()
         new = not self._path.exists()
         fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
@@ -126,13 +147,17 @@ class FileAuditSink:
             _flag(self._path, True)
 
     # ---- port ----
-    async def append(self, event_type: str, payload: Mapping[str, Any]) -> AuditRecord:
-        async with self._lock:
-            if self._head is None:
-                self._head = self._load_head()
-            seq, prev = self._head[0] + 1, self._head[1]
-            ts = datetime.now(UTC)
+    def _append_locked(self, event_type: str, payload: Mapping[str, Any]) -> AuditRecord:
+        """Exclusive flock across processes; head re-read from disk every time (never cached)."""
+        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lfd = os.open(self._path.with_name(self._path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            os.fchmod(lfd, 0o600)
+            fcntl.flock(lfd, fcntl.LOCK_EX)
             clean = self._clean(json.loads(json.dumps(payload, default=str)))
+            self._rotate_if_needed()
+            last, prev = self._load_head()
+            seq, ts = last + 1, datetime.now(UTC)
             rec = AuditRecord(
                 seq=seq, ts=ts, event_type=event_type, payload=clean, prev_hash=prev,
                 hash=compute_hash(prev, seq, ts, event_type, clean),
@@ -140,6 +165,12 @@ class FileAuditSink:
             self._write(_to_line(rec))
             self._head = (seq, rec.hash)
             return rec
+        finally:
+            os.close(lfd)  # releases the flock
+
+    async def append(self, event_type: str, payload: Mapping[str, Any]) -> AuditRecord:
+        async with self._lock:
+            return self._append_locked(event_type, payload)
 
     def _records(self) -> list[AuditRecord]:
         return [_from_line(ln) for ln in self._lines()]
@@ -160,4 +191,4 @@ class FileAuditSink:
 
     @property
     def head_hash(self) -> str:
-        return self._head[1] if self._head else self._load_head()[1]
+        return self._load_head()[1]
