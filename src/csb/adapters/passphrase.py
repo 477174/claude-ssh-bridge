@@ -1,4 +1,4 @@
-"""H14 passphrase handling: strength policy + TTY-only prompts (never args/env/file/stdin pipes)."""
+"""H14 passphrase handling: strength policy + TTY-only prompts."""
 from __future__ import annotations
 
 import getpass
