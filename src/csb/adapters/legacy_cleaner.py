@@ -56,11 +56,11 @@ def strip_csb_blocks(data: bytes) -> tuple[bytes, int]:
 
 
 def owner_ssh_run(owner: str, *, ssh_bin: str = "ssh", timeout_s: float = 60.0) -> SshRun:
-    """Real runner: `ssh <opts> -- <alias> <remote>` as the owner (privileges dropped with setpriv when root and owner != root)."""
+    """Real runner (host-key policy = the owner's own ssh config; BatchMode never prompts): `ssh <opts> -- <alias> <remote>` as the owner (privileges dropped with setpriv when root and owner != root)."""
     pw = pwd.getpwnam(owner)
 
     async def run(alias: str, remote: str) -> tuple[int, bytes, str]:
-        argv = [ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes",
+        argv = [ssh_bin, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes",
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-T", "--", alias, remote]
         if os.geteuid() == 0 and pw.pw_uid != 0:
             argv = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "--inh-caps=-all", "--bounding-set=-all",
