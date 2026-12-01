@@ -102,3 +102,18 @@ def test_d5_pending_json_keeps_state_dir_owner(tmp_path):
     CliApprovalChannel(tmp_path, _Clock())
     st = os.stat(tmp_path / "pending.json")
     assert (st.st_uid, st.st_gid) == (12345, 23456)
+
+
+async def test_shared_socket_is_world_connectable_only_inside_a_closed_dir(tmp_path):
+    closed, opened = tmp_path / "closed", tmp_path / "opened"
+    closed.mkdir(mode=0o750)
+    opened.mkdir()
+    opened.chmod(0o755)
+    for d, mode in ((closed, 0o666), (opened, 0o600)):
+        d.chmod(d.stat().st_mode)
+        srv = ControlSocketServer(d / "c.sock", {}, shared=True)
+        await srv.start()
+        try:
+            assert stat.S_IMODE((d / "c.sock").stat().st_mode) == mode
+        finally:
+            await srv.stop()

@@ -292,10 +292,11 @@ def root_ops() -> Any:
     return root_checks
 
 
-def control_socket_path(state_dir: Path) -> Path:
-    # Always under the state dir: the systemd unit sandbox (ProtectHome=tmpfs) hides /run/user, so a
-    # $XDG_RUNTIME_DIR socket would be invisible to the CLI; BindPaths shares the state dir.
-    return state_dir / "run" / CONTROL_SOCKET_NAME
+def control_socket_path(cfg: Config) -> Path:
+    """Next to the executor socket (<executor.socket_path dir>/control.sock): that dir is created by csb-executor.socket (owner:service group,
+    sticky 1770, not reachable by others) and bound into the daemon unit, so a NON-root executor owner reaches the daemon too (the state
+    dir is service-private)."""
+    return Path(cfg.executor.socket_path).parent / CONTROL_SOCKET_NAME
 
 
 def service_state_dir(cfg: Config, store: ConfigStore) -> Path:
@@ -578,7 +579,7 @@ def _raise_reply(reply: dict[str, Any]) -> Any:
 async def daemon_request(cfg: Config, store: ConfigStore, op: str, args: dict[str, Any] | None = None) -> Any:
     """CLI -> running daemon over its control socket WITHOUT building an App (used by `csb on|off|panic|status` as root/owner).
     Daemon not running => CsbError with the hint (no local fallback: the daemon owns the tunnel and the grants)."""
-    path = control_socket_path(service_state_dir(cfg, store))
+    path = control_socket_path(cfg)
     try:
         reply = await control_request(path, op, args)
     except (OSError, TimeoutError, ValueError):
@@ -588,7 +589,7 @@ async def daemon_request(cfg: Config, store: ConfigStore, op: str, args: dict[st
 
 async def run_op(app: App, op: str, args: dict[str, Any] | None = None) -> Any:
     """CLI helper: control socket first; status and builtin-OAuth admin ops fall back to the local use case when no server runs."""
-    path = control_socket_path(app.store.state_dir())
+    path = control_socket_path(app.cfg)
     try:
         reply = await control_request(path, op, args)
     except (OSError, TimeoutError, ValueError):
@@ -707,7 +708,7 @@ async def serve(config_path: Path | None = None, *, start_enabled: bool = False,
     asgi = build_asgi(app)
     srv = McpServer(asgi, cfg.server)
     uids = set(allowed_uids) if allowed_uids is not None else {os.getuid(), 0, *([u] if (u := owner_uid(cfg)) is not None else [])}
-    ctl = ControlSocketServer(control_socket_path(app.store.state_dir()), control_ops(app), allowed_uids=uids)
+    ctl = ControlSocketServer(control_socket_path(cfg), control_ops(app), allowed_uids=uids, shared=True)
     await ctl.start()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

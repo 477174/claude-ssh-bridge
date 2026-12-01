@@ -27,7 +27,7 @@ class Runtime:
     store: Callable[[Path | None], ConfigStore]  # config store for --config (no config required to exist)
     build: Callable[..., Any]  # (config_path, confirm=None) -> composition.App
     run_op: Callable[[Any, str, dict[str, Any] | None], Awaitable[Any]]  # control socket, local fallback for on/off/panic/status
-    control_socket_path: Callable[[Path], Path]  # state_dir -> socket path
+    control_socket_path: Callable[[Config], Path]  # cfg -> daemon control socket path (beside the executor socket)
     serve: Callable[[Path | None, bool, Collection[int] | None], Awaitable[None]]  # (config_path, start_enabled, allowed_uids; None = default {euid, 0})
     executor: Callable[[Config], ExecutorControl]  # (cfg) -> executor admin client (owner/root `csb on|off|panic|status`; no App is built)
     daemon_op: Callable[[Config, ConfigStore, str, dict[str, Any] | None], Awaitable[Any]]  # control socket of the daemon (service user's state dir), no fallback

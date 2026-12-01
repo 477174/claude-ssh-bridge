@@ -35,7 +35,7 @@ def test_daemon_unit(cfg, tmp_path):
 
 def test_executor_socket_unit(cfg):
     u = executor.socket_unit(cfg, H, owner="alice", service_user="csb")
-    for s in ("ListenStream=/run/csb/executor.sock", "SocketUser=alice", "SocketGroup=csb", "SocketMode=0660", "DirectoryMode=0750"):
+    for s in ("ListenStream=/run/csb/executor.sock", "SocketUser=alice", "SocketGroup=csb", "SocketMode=0660", "DirectoryMode=1770"):
         assert s in u
     assert u.startswith(HDR) and "ListenStream=0" not in u and "TCP" not in u
 

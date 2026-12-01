@@ -47,8 +47,11 @@ def peer_uid(sock: socket.socket) -> int:
 
 
 class ControlSocketServer:
-    def __init__(self, path: Path, ops: Ops, *, allowed_uids: Collection[int] | None = None) -> None:
+    def __init__(self, path: Path, ops: Ops, *, allowed_uids: Collection[int] | None = None, shared: bool = False) -> None:
+        """`shared`: the socket dir is the barrier (not reachable by "other": systemd-created /run/csb, owner:service group), so the socket is
+        mode 0666 and the owner uid (not in the service group) can connect; SO_PEERCRED stays the authority. Ignored (0600) when the dir is open to others."""
         self._path = Path(path)
+        self._shared = shared
         self._ops = ops
         self._uids = frozenset(allowed_uids if allowed_uids is not None else {os.getuid()})
         self._root_is_overflow = _root_unmapped()
@@ -62,7 +65,8 @@ class ControlSocketServer:
             self._server = await asyncio.start_unix_server(self._handle, path=str(self._path))
         finally:
             os.umask(old)
-        os.chmod(self._path, 0o600)
+        open_dir = bool(self._path.parent.stat().st_mode & 0o007)
+        os.chmod(self._path, 0o666 if self._shared and not open_dir else 0o600)
 
     async def stop(self) -> None:
         if self._server:

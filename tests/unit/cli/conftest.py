@@ -139,7 +139,7 @@ class FakeRuntime(Runtime):
             return {"approval_id": hit[0]["approval_id"]}
         return {**(await app_.status.get()).as_dict(), "server": "running"}
 
-    def control_socket_path(self, state_dir: Path) -> Path:  # type: ignore[override]
+    def control_socket_path(self, cfg: Any) -> Path:  # type: ignore[override]
         return self.root / "control.sock"
 
     async def serve(self, path: Path | None, start_enabled: bool, allowed_uids: Any = None) -> None:  # type: ignore[override]

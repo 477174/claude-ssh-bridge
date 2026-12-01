@@ -5,3 +5,5 @@
 4. `domain/consent.py` unused by C now (G deletes); its test `tests/unit/domain/test_oauth_consent.py` removed by C.
 5. `cli/cmd_sessions.py`: `csb consent` removed; `csb sessions` no longer shows pending consents. `tests/regression/test_h14_totp_vault.py` is G's (delete).
 6. Sqlite store: SCHEMA_VERSION 2; v1 pending txns are discarded, `clients.data.consented` stripped, other tables untouched.
+
+**Status: resolved at integration (see CONTRACT-AMENDMENT-13 addendum).**

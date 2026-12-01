@@ -21,3 +21,5 @@ No frozen-contract change requested. Cross-WP requests / facts:
 * `tests/fakes/__init__.py` (exports), `adapters/mcp_server.py` (no `approval_elicitation` ContextVars).
 * `tests/unit/application/test_oauth_{service,lockout,world}.py` are WP-C (consent removal) and untouched; `test_oauth_hooks.py` was rewritten without them.
 * `tests/unit/test_{execute_command_h1,request_approval_h2,ticket_vectors,gate_v2_vectors}.py`, `tests/unit/adapters/{test_approval_elicitation_stream,test_egress_ip_reason,test_gate_probe,test_install_gaps}.py`, `tests/contract/test_{notifier,secret_vault,ssh_agent,ssh_config_resolver,ssh_openssh,target_installer}.py`, `tests/integration/test_ssh_openssh_sshd.py`: WP-G deletions (still collection errors on the merged tree until G lands).
+
+**Status: resolved at integration (see CONTRACT-AMENDMENT-13 addendum).**

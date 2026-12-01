@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from csb.adapters.control_socket import control_request
+from csb.config.schema import EXECUTOR_SOCKET_PATH
 from csb.errors import CsbError, SetupBlockedError
 
 CONTROL_SOCKET_NAME = "control.sock"  # == composition.CONTROL_SOCKET_NAME (adapters cannot import composition)
@@ -74,12 +75,12 @@ def run_as_user(user: str, fn: Callable[..., None], *args: Any) -> None:
 
 
 def socket_for_config(config_path: Path) -> Path:
-    """<service user home>/.local/state/csb/run/control.sock (same layout as composition.control_socket_path); never root's home."""
-    user = service_user_of(config_path)
+    """<executor.socket_path dir>/control.sock (same rule as composition.control_socket_path; the dir is reachable by root, the owner and the service user)."""
     try:
-        return service_state_dir(user) / "run" / CONTROL_SOCKET_NAME
-    except KeyError:
-        raise SetupBlockedError(f"service user {user!r} does not exist", step="daemon", fix_hint="run the service_user step first") from None
+        raw = tomllib.loads(Path(config_path).read_text()).get("executor", {}).get("socket_path", EXECUTOR_SOCKET_PATH)
+    except (OSError, ValueError):
+        raw = EXECUTOR_SOCKET_PATH
+    return Path(str(raw)).parent / CONTROL_SOCKET_NAME
 
 
 class SocketDaemonControl:

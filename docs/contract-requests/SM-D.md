@@ -33,3 +33,5 @@ MigrateLegacy(host=host, cleaner=cleaner, prov=prov, files=files, bus=bus, clock
 * `main.py`: `cmd_setup.register` now registers `setup` AND `migrate` (`--dry-run --yes --owner`); `cmd_init.register` registers a stub `init` that only points to `sudo csb setup`.
 * `sshconf.py` and `cli/cmd_alias.py` (B) still use the old per-alias `host/user/port` ssh-config fallback; `AliasCfg` no longer has them (B/G to drop).
 * G: nothing of mine imports `adapters/{ssh_openssh,ssh_config_resolver,egress_ip,...}` or `config/generators/{authorized_keys,gate,known_hosts,ssh_config}` any more. `tests/unit/config/test_egress_cfg.py` was removed here.
+
+**Status: resolved at integration (see CONTRACT-AMENDMENT-13 addendum).**

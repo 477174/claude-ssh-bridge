@@ -20,7 +20,7 @@ def systemd_unit(cfg: Config, cfg_hash: str, *, exec_path: str, config_path: Pat
         header(cfg_hash), "[Unit]", "Description=csb MCP SSH bridge", "After=network-online.target", "",
         "[Service]", f"ExecStart={exec_path} serve --config {config_path}",
         "Restart=on-failure", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=tmpfs",
-        f"BindReadOnlyPaths={config_path}", f"BindPaths={state_dir}", "BindPaths=/run/csb", f"ReadWritePaths={state_dir}",
+        f"BindReadOnlyPaths={config_path}", f"BindPaths={state_dir}", f"BindPaths={Path(cfg.executor.socket_path).parent}", f"ReadWritePaths={state_dir}",
         "PrivateTmp=yes", "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "CapabilityBoundingSet=",
         "", "[Install]", "WantedBy=default.target", ""])
 

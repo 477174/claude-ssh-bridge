@@ -120,7 +120,7 @@ async def test_daemon_ops_against_the_executor_socket(tmp_path, monkeypatch):
             st["on"] = req["on"]
         return {"ok": True}
     app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
-    sock = c.control_socket_path(app.store.state_dir())
+    sock = c.control_socket_path(app.cfg)
     async with FakeExecutorServer(tmp_path / "ex.sock", handler):
         ctl = ControlSocketServer(sock, c.control_ops(app))
         await ctl.start()
