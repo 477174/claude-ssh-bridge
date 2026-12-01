@@ -31,9 +31,10 @@ class Runner:
 
 
 def test_build_options_flags():
-    o = cmd_setup.build_options(yes=True, check=False, reconfigure=["dns"], aliases="a, b", hostname="h", tunnel_name=None,
-                                service_user="csb", allow_wsl_automount=False, consent_timeout=9, skip_consent=True)
-    assert o.aliases == ("a", "b") and o.reconfigure == ("dns",) and o.skip_consent and o.consent_timeout_s == 9
+    o = cmd_setup.build_options(yes=True, check=False, reconfigure=["tunnel"], aliases="a, b", hostname="h", tunnel_name=None,
+                                service_user="csb", allow_wsl_automount=False, first_grant_timeout=9, owner="alice", migrate_only=True)
+    assert o.aliases == ("a", "b") and o.reconfigure == ("tunnel",) and o.first_grant_timeout_s == 9 and o.owner == "alice" and o.migrate_only
+    assert not hasattr(o, "consent_timeout_s") and not hasattr(o, "skip_consent")
 
 
 def test_non_root_refuses_with_sudo(capsys):
@@ -57,19 +58,21 @@ def test_checklist_and_check_exit(colour):
 def test_summary_lists_next_commands():
     u, buf = mk(False)
     rs.render_summary(u, [("A", True)], "https://h/mcp")
-    for c in ("csb on", "csb off", "csb status", "csb pending --watch", "csb approve"):
+    for c in ("csb on", "csb off", "csb status", "csb panic"):
         assert c in buf.getvalue()
 
 
 def test_noninteractive_refusals():
     p = NonInteractivePrompter(SetupOptions())
-    for f in (lambda: p.secret_twice("p", "w"), lambda: p.code("c", "w"), lambda: p.text("Public hostname", "w", None),
+    for f in (lambda: p.code("c", "w"), lambda: p.text("Public hostname", "w", None),
               lambda: p.checklist("q", "w", [("a", "")], []), lambda: p.confirm("Install?", "w", True)):
         with pytest.raises(ConfigError):
             f()
     assert p.confirm("Pin?", "w", False) is False
     assert NonInteractivePrompter(SetupOptions(assume_yes=True)).confirm("Install?", "w", True) is True
-    assert asyncio.run(p.wait_consent(None, 1)) is None
+    async def now() -> bool:
+        return True
+    assert asyncio.run(p.wait_first_grant(now, 1)) is True  # reports the current state, never blocks
 
 
 def test_tty_prompter_defaults_and_why():
@@ -81,7 +84,6 @@ def test_tty_prompter_defaults_and_why():
     assert p.checklist("q", "w", [("a", ""), ("b", "")], []) == ["b", "a"]
     assert p.confirm("Approve c from 203.0.113.9?", "w", False) is True
     assert "because" in buf.getvalue()
-    assert p.secret_twice("Pass", "w") == "x"
 
 
 def test_tty_code_rejects_non_digits():
@@ -90,30 +92,66 @@ def test_tty_code_rejects_non_digits():
     assert TtyPrompter(u, secret=lambda _: next(seq)).code("Code", "w") == "123456"
 
 
-def test_consent_timeout_returns_none():
-    u, _ = mk(False)
-    async def poll():
-        return None
-    assert asyncio.run(TtyPrompter(u, poll_s=0.01).wait_consent(poll, 0)) is None
-
-
-def test_tty_prompter_secret_once_and_notice():
+def test_first_grant_wait_times_out_false_and_returns_true_when_granted():
     u, buf = mk(False)
-    p = TtyPrompter(u, secret=lambda _q: "pw")
-    assert p.secret("Unlock", "w") == "pw"
+
+    async def never():
+        return False
+
+    async def yes():
+        return True
+    assert asyncio.run(TtyPrompter(u, poll_s=0.01).wait_first_grant(never, 0)) is False
+    assert asyncio.run(TtyPrompter(u, poll_s=0.01).wait_first_grant(yes, 5)) is True
+    assert "Connected" in buf.getvalue()
+
+
+def test_tty_prompter_has_no_passphrase_or_consent_methods_and_notice_prints():
+    u, buf = mk(False)
+    p = TtyPrompter(u, secret=lambda _q: "x")
     p.notice("Add the connector", ["URL: https://h/mcp"])
     assert "URL: https://h/mcp" in buf.getvalue()
-    with pytest.raises(ConfigError):
-        NonInteractivePrompter(SetupOptions()).secret("Unlock", "w")
+    for gone in ("secret", "secret_twice", "wait_consent"):
+        assert not hasattr(p, gone) and not hasattr(NonInteractivePrompter(SetupOptions()), gone)
 
 
-def test_default_config_follows_the_pointer(tmp_path, monkeypatch):
+def test_default_config_follows_the_pointer_when_its_dir_is_root_owned(tmp_path, monkeypatch):
     cfg = tmp_path / "c.toml"
     cfg.write_text("x = 1\n")
     monkeypatch.delenv("CSB_CONFIG", raising=False)
     monkeypatch.setattr(cmd_setup, "read_config_pointer", lambda: cfg)
+    monkeypatch.setattr(cmd_setup, "_root_dir", lambda p: True)
     assert cmd_setup._default_config() == cfg
+    monkeypatch.setattr(cmd_setup, "_root_dir", lambda p: False)  # old install under the service user's home: relocated to /etc/csb
+    assert cmd_setup._default_config() == Path("/etc/csb/config.toml")
     monkeypatch.setattr(cmd_setup, "read_config_pointer", lambda: None)
     assert cmd_setup._default_config() == Path("/etc/csb/config.toml")
     monkeypatch.setenv("CSB_CONFIG", "/x/y.toml")
     assert cmd_setup._default_config() == Path("/x/y.toml")
+
+
+def test_migrate_command_is_dry_run_capable_and_passes_the_flag(monkeypatch):
+    from typer.testing import CliRunner
+
+    import typer
+    seen = {}
+    monkeypatch.setattr(cmd_setup, "run_setup", lambda st, opts, **kw: seen.update(opts=opts, kw=kw) or 0)
+    monkeypatch.setattr(cmd_setup, "S", lambda ctx: SimpleNamespace(yes=False))
+    app = typer.Typer()
+    cmd_setup.register(app)
+    r = CliRunner().invoke(app, ["migrate", "--dry-run", "--owner", "alice"])
+    assert r.exit_code == 0 and seen["opts"].migrate_only and seen["opts"].owner == "alice" and seen["kw"] == {"dry_run": True}
+    r = CliRunner().invoke(app, ["setup", "--check", "--first-grant-timeout", "0"])
+    assert r.exit_code == 0 and seen["opts"].check_only and seen["opts"].first_grant_timeout_s == 0 and not seen["opts"].migrate_only
+
+
+async def test_drive_passes_dry_run_answer_to_the_context():
+    u, _ = mk(False)
+    got = {}
+
+    class R(Runner):
+        async def plan(self, ctx):
+            got["answers"] = dict(ctx.answers)
+            return await super().plan(ctx)
+    st = SimpleNamespace(view=lambda err=False: u, config=None)
+    await cmd_setup._drive(st, SetupOptions(check_only=True), None, Path("/x"), u, R([("a", StepState("done"))]), {"dry_run": True})
+    assert got["answers"] == {"dry_run": True}

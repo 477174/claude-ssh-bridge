@@ -1,74 +1,21 @@
-"""H4/H14 (WP-D): panic destroys the credential copy; rotation via API / cert.pem; doctor findings; tmpfs lifecycle."""
+"""H4 (WP-D): Cloudflare API rotate requests, doctor credential findings, and (Amendment 13) the tunnel credential in the service user's STATE dir."""
 from __future__ import annotations
 
-import base64
 import json
 import os
-import re
 import stat
+from pathlib import Path
 
 import httpx
 import pytest
 
 from csb.adapters.cf_api import CloudflareApiClient
-from csb.adapters.cloudflared import CloudflaredController
 from csb.adapters.tunnel_probe import credential_findings
-from csb.application.tunnel_admin import MANUAL_STEPS, TunnelRotator
-from csb.errors import BridgeLockedError, ConfigError, TunnelError, UserAbortError
-from tests.fakes.ports import FakeAuditSink, FakeClock, FakeConfigStore
-from tests.fakes.samples import sample_config
-from tests.unit.application.world import make_world
 
 CRED = json.dumps({"AccountTag": "a", "TunnelSecret": "c2VjcmV0", "TunnelID": "t1"}).encode()
 
 
 # ---- panic -------------------------------------------------------------------------------------------------------
-def _panic_world(tmp_path, **kw):
-    w = make_world(tmp_path)
-    cred = tmp_path / "cred.json"
-    cred.write_bytes(CRED)
-    calls: list[str] = []
-    w.panic._destroy_cred = lambda: (calls.append("cred"), cred.unlink())
-    w.panic._destroy_tickets = lambda: calls.append("tickets")
-    w.panic._stop_agent = lambda: calls.append("agent")
-    w.panic._lock_vault = lambda r: calls.append(f"lock:{r}")
-    return w, cred, calls
-
-
-async def test_h4_panic_deletes_credential_and_blocks_on(tmp_path):
-    w, cred, calls = _panic_world(tmp_path)
-    rep = await w.panic.trigger()
-    assert not cred.exists() and rep.tunnel_credential_destroyed
-    assert w.tunnel.running is False  # cloudflared stopped, not just ingress disabled
-    assert w.store.read_state()["tunnel_credential_destroyed"] is True
-    assert any("rotate-credential" in s for s in rep.revocation_steps)
-    assert calls == ["cred", "tickets", "agent", "lock:panic"]
-
-
-async def test_h1_panic_destroys_ticket_keys(tmp_path):
-    w, _, calls = _panic_world(tmp_path)
-    await w.panic.trigger()
-    assert "tickets" in calls and "lock:panic" in calls
-
-
-async def test_h4_panic_keep_flag(tmp_path):
-    w, cred, _ = _panic_world(tmp_path)
-    rep = await w.panic.trigger(keep_tunnel_credential=True)
-    assert cred.exists() and not rep.tunnel_credential_destroyed
-    assert "tunnel_credential_destroyed" not in w.store.read_state()
-
-
-async def test_h4_panic_survives_credential_delete_failure(tmp_path):
-    w, _, calls = _panic_world(tmp_path)
-
-    def boom():
-        raise OSError("ro")
-    w.panic._destroy_cred = boom
-    rep = await w.panic.trigger()
-    assert any("credential" in x for x in rep.warnings) and not rep.tunnel_credential_destroyed
-    assert "lock:panic" in calls and w.store.read_state()["panic_locked"]
-
-
 # ---- rotation ----------------------------------------------------------------------------------------------------
 class FakeApi:
     def __init__(self):
@@ -98,79 +45,6 @@ class FakeCert:
 
     async def delete_tunnel(self, name, cert):
         self.calls.append(("delete", name))
-
-
-class FakeVault:
-    def __init__(self, unlocked=True):
-        self.unlocked, self.put_calls = unlocked, []
-
-    def put(self, name, secret):
-        self.put_calls.append((name, secret))
-
-
-def _rotator(tmp_path, *, vault=None, cert_ops=None, state=None, store_cls=FakeConfigStore):
-    cfg = sample_config()
-    cfg = cfg.model_copy(update={"tunnel": cfg.tunnel.model_copy(update={"name": "csbtun"})})
-    store = store_cls(cfg, tmp_path)
-    store.write_state(state or {"enabled": False, "panic_locked": True, "tunnel_credential_destroyed": True})
-    from tests.fakes.ports import FakeTunnelController
-    tunnel, audit = FakeTunnelController(), FakeAuditSink(FakeClock())
-    path = tmp_path / "run" / "cred.json"
-    rot = TunnelRotator(cfg=cfg, store=store, audit=audit, clock=FakeClock(), tunnel=tunnel, cert_ops=cert_ops,
-                        vault=vault, credentials_file=None if vault else path)
-    return rot, store, audit, tunnel, path
-
-
-async def test_h4_rotate_api(tmp_path):
-    rot, store, audit, _, path = _rotator(tmp_path)
-    api = FakeApi()
-    rep = await rot.rotate(method="auto", api=api, cert=None, confirm=lambda _: True)
-    assert rep.method == "api" and [c[0] for c in api.calls] == ["find", "rotate", "cut"]
-    secret = base64.b64decode(api.calls[1][2])
-    assert len(secret) >= 32  # Cloudflare: tunnel_secret must be >= 32 bytes, base64
-    got = json.loads(path.read_text())
-    assert got == {"AccountTag": "acct", "TunnelSecret": api.calls[1][2], "TunnelID": "tid"}
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert "tunnel_credential_destroyed" not in store.read_state()
-    assert store.read_state()["panic_locked"] is True  # rotate does not lift the panic lock
-    rec = audit.records[-1]
-    assert rec.event_type == "TunnelCredentialRotated" and api.calls[1][2] not in json.dumps(rec.payload)
-
-
-async def test_h4_rotate_api_into_vault_and_locked(tmp_path):
-    v = FakeVault()
-    rot, *_ = _rotator(tmp_path, vault=v)
-    await rot.rotate(method="api", api=FakeApi(), cert=None, confirm=lambda _: True)
-    assert v.put_calls and v.put_calls[0][0] == "tunnel_credential"
-    rot2, *_ = _rotator(tmp_path, vault=FakeVault(unlocked=False))
-    api = FakeApi()
-    with pytest.raises(BridgeLockedError):
-        await rot2.rotate(method="api", api=api, cert=None, confirm=lambda _: True)
-    assert api.calls == []  # preflight before the irreversible PATCH
-
-
-async def test_h4_rotate_cert_fallback(tmp_path):
-    cert = tmp_path / "cert.pem"
-    cert.write_text("x")
-    ops = FakeCert()
-    rot, store, _audit, tunnel, path = _rotator(tmp_path, cert_ops=ops, state={"enabled": True, "panic_locked": False})
-    rep = await rot.rotate(method="auto", api=None, cert=cert, confirm=lambda _: True)
-    assert rep.method == "cert" and rep.tunnel.startswith("csbtun-")
-    assert [c[0] for c in ops.calls] == ["create", "route", "delete"] and ops.calls[2][1] == "csbtun"
-    assert store.load().tunnel.name == rep.tunnel and rep.restarted and tunnel.ingress
-    assert path.read_bytes() == CRED
-
-
-async def test_h4_rotate_errors_and_abort(tmp_path):
-    rot, *_ = _rotator(tmp_path)
-    with pytest.raises(TunnelError, match=re.escape(MANUAL_STEPS[:20])):
-        await rot.rotate(method="auto", api=None, cert=tmp_path / "missing.pem", confirm=lambda _: True)
-    with pytest.raises(ConfigError):
-        await rot.rotate(method="api", api=None, cert=None, confirm=lambda _: True)
-    api = FakeApi()
-    with pytest.raises(UserAbortError):
-        await rot.rotate(method="api", api=api, cert=None, confirm=lambda _: False)
-    assert api.calls == []
 
 
 async def test_h4_cf_api_rotate_requests():
@@ -232,44 +106,96 @@ def test_h4_doctor_unreadable_dir_is_skip(tmp_path):
 
 
 # ---- H14 tmpfs lifecycle -----------------------------------------------------------------------------------------
-async def test_h14_tunnel_credential_tmpfs_lifecycle(tmp_path):
-    run = tmp_path / "rt" / "csb"
-    cred = run / "tunnel-credentials.json"
-    state = tmp_path / "st"
-    state.mkdir()
-    locked = [False]
-
-    def source() -> bytes:
-        if locked[0]:
-            raise BridgeLockedError("locked")
-        return CRED
-
-    async def runner(argv):
-        return 0, "cloudflared version 2026.11.2", ""
-
-    c = CloudflaredController(bin="/bin/sleep", tunnel_name="t", credentials_file=cred, state_dir=state,
-                              render=lambda e: "x", runner=runner, credential_source=source)
-    assert not cred.exists()  # OFF/boot: nothing on disk
-    # start() spawns `/bin/sleep tunnel ...` which exits at once; we only assert the file lifecycle around it
-    with pytest.raises(TunnelError):
-        await c.start()
-    assert not cred.exists()  # removed again when the process dies
-    cred.parent.mkdir(parents=True, exist_ok=True)
-    cred.write_bytes(CRED)
-    await c.disable_ingress("h")  # off / idle
-    assert not cred.exists()
-    cred.write_bytes(CRED)
-    assert c.destroy_credential() and not cred.exists()  # panic
-    locked[0] = True
-    with pytest.raises(BridgeLockedError):
-        await c.start()
-    assert not cred.exists()
 
 
-def test_h14_materialize_perms(tmp_path):
-    cred = tmp_path / "rt" / "csb" / "tunnel-credentials.json"
-    c = CloudflaredController(bin="x", tunnel_name="t", credentials_file=cred, state_dir=tmp_path,
-                              render=lambda e: "", credential_source=lambda: CRED)
-    c._materialize()
-    assert stat.S_IMODE(cred.stat().st_mode) == 0o600 and stat.S_IMODE(cred.parent.stat().st_mode) == 0o700
-    assert cred.read_bytes() == CRED
+# ---- simple model (Amendment 13): the tunnel credential lives in the SERVICE USER's state dir, never in the root-owned config dir ----
+def _state_prov(tmp_path):
+    import pwd
+    import types
+
+    from csb.adapters.host_provisioner import SystemHostProvisioner
+    pw = pwd.getpwnam("nobody")
+    import atexit
+    import shutil
+    import tempfile
+    base = Path(tempfile.mkdtemp(prefix="csb-h4-"))  # pytest's tmp root is 0700 root: `nobody` could not enter it
+    atexit.register(shutil.rmtree, base, True)
+    os.chmod(base, 0o755)
+    home = base / "home"
+    home.mkdir()
+    os.chmod(home, 0o755)
+    os.chown(home, pw.pw_uid, pw.pw_gid)
+
+    async def run(argv):
+        return 0, "", ""
+    p = SystemHostProvisioner(run=run, require_root=False, root_home=tmp_path / "roothome", meta=tmp_path / "m", pointer=tmp_path / "p")
+    p._pw = lambda u, s: types.SimpleNamespace(pw_name=pw.pw_name, pw_uid=pw.pw_uid, pw_gid=pw.pw_gid, pw_dir=str(home))  # type: ignore[method-assign]
+    return p, pw, home
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="N/A: needs root (chown)")
+def test_h4_credential_goes_to_state_dir_owned_by_service_user_not_the_config_dir(tmp_path):
+    p, pw, home = _state_prov(tmp_path)
+    old_dir = home / ".config" / "csb"  # the OLD location: a root-owned dir inside the service user's home (real machine history)
+    old_dir.mkdir(parents=True)
+    src = old_dir / "tunnel-credentials.json"
+    src.write_bytes(CRED)
+    os.chown(old_dir, 0, 0)
+    dest = p.copy_tunnel_credentials(src, "nobody")
+    st = dest.stat()
+    assert dest == home / ".local" / "state" / "csb" / "tunnel-credentials.json"
+    assert (st.st_uid, stat.S_IMODE(st.st_mode)) == (pw.pw_uid, 0o600) and dest.parent.stat().st_uid == pw.pw_uid
+    assert src.read_bytes() == CRED  # source untouched (the migration removes it later, as root)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="N/A: needs root (chown/setuid)")
+def test_h4_service_user_can_delete_its_credential_regression_permission_error(tmp_path):
+    """Real failure: the service user could not unlink /home/csb/.config/csb/tunnel-credentials.json (root-owned dir): PermissionError."""
+    from csb.adapters.daemon_control import run_as_user
+    p, pw, home = _state_prov(tmp_path)
+    src = tmp_path / "src.json"
+    src.write_bytes(CRED)
+    dest = p.copy_tunnel_credentials(src, "nobody")
+    run_as_user("nobody", lambda path: __import__("pathlib").Path(path).unlink(), str(dest))  # raises CsbError on PermissionError
+    assert not dest.exists()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="N/A: needs root (chown)")
+def test_h4_copy_replaces_a_root_owned_copy_and_is_idempotent(tmp_path):
+    p, pw, home = _state_prov(tmp_path)
+    state = home / ".local" / "state" / "csb"
+    state.mkdir(parents=True)
+    dest = state / "tunnel-credentials.json"
+    dest.write_bytes(CRED)  # root-owned copy from the failed first run
+    os.chmod(dest, 0o644)
+    src = tmp_path / "src.json"
+    src.write_bytes(CRED)
+    p.copy_tunnel_credentials(src, "nobody")
+    p.copy_tunnel_credentials(src, "nobody")
+    st = dest.stat()
+    assert (st.st_uid, stat.S_IMODE(st.st_mode)) == (pw.pw_uid, 0o600) and dest.read_bytes() == CRED
+
+
+def test_h4_credential_refuses_root_home_and_unreadable_source(tmp_path):
+    import types
+
+    from csb.adapters.host_provisioner import SystemHostProvisioner
+    from csb.errors import SetupBlockedError
+
+    async def run(argv):
+        return 0, "", ""
+    p = SystemHostProvisioner(run=run, require_root=False, root_home=tmp_path / "rh")
+    p._pw = lambda u, s: types.SimpleNamespace(pw_name="x", pw_uid=os.geteuid(), pw_gid=os.getegid(), pw_dir=str(tmp_path / "rh"))  # type: ignore[method-assign]
+    good = tmp_path / "g.json"
+    good.write_bytes(CRED)
+    with pytest.raises(SetupBlockedError):
+        p.copy_tunnel_credentials(good, "x")  # would land under root's HOME
+    with pytest.raises(SetupBlockedError):
+        p.copy_tunnel_credentials(tmp_path / "missing.json", "x")
+
+
+def test_h4_unit_text_has_no_credential_bind_the_state_dir_is_writable(tmp_path):
+    from csb.config.generators.service import systemd_unit
+    from tests.unit.config.conftest import make_cfg
+    u = systemd_unit(make_cfg(), "h", exec_path="/opt/csb/bin/csb", config_path=tmp_path / "c.toml", state_dir=tmp_path / "st")
+    assert f"BindPaths={tmp_path / 'st'}" in u and "BindPaths=/run/csb" in u and "tunnel-credentials" not in u

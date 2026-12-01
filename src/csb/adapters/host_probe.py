@@ -223,10 +223,11 @@ class SystemSetupHost:
 
     def __init__(self, config_path: Path, *, probe: SystemHostProbe, daemon: SocketDaemonControl, executor: ExecutorControl,
                  ssh: SshExecutor, owner: str | None = None, meta: Path = Path(SYSTEM_INSTALL_META),
-                 pointer: Path = Path(SYSTEM_CONFIG_POINTER), systemd_dir: Path = Path("/etc/systemd/system"), run: Run = _run,
-                 cli_timeout_s: float = 300.0) -> None:
+                 pointer: Path = Path(SYSTEM_CONFIG_POINTER), systemd_dir: Path = Path("/etc/systemd/system"),
+                 linger_dir: Path = Path("/var/lib/systemd/linger"), run: Run = _run, cli_timeout_s: float = 300.0) -> None:
         self._cfgp, self._probe, self._dc, self._meta, self._ptr, self._run = Path(config_path), probe, daemon, meta, pointer, run
         self._cli_t, self._ex, self._ssh, self._owner, self._sysd = cli_timeout_s, executor, ssh, owner, systemd_dir
+        self._linger = linger_dir
 
     # ---- helpers
     def _cfg_dict(self) -> dict[str, object]:
@@ -354,7 +355,7 @@ class SystemSetupHost:
             return False
         unit = home / ".config/systemd/user"
         daemon = ((unit / "csb.service").is_file() and (unit / "default.target.wants/csb.service").exists()
-                  and Path(f"/var/lib/systemd/linger/{user}").exists())
+                  and (self._linger / user).exists())
         executor = ((self._sysd / "csb-executor.socket").is_file() and (self._sysd / "csb-executor.service").is_file()
                     and (self._sysd / "sockets.target.wants/csb-executor.socket").exists())
         return daemon and executor
