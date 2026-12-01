@@ -148,7 +148,7 @@ def real_runtime() -> Runtime:
 DELEGATED_ENV = "CSB_DELEGATED"
 # in-process as root (target ...: the owner's own ssh via root + ticket keys from the unlocked daemon, D4): they touch root-owned things only (config, /etc, units) or merge root checks (doctor); every other command is
 # delegated to the service user. `service install` does its root steps, then re-execs itself as the service user (force=True).
-ROOT_ONLY = {("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"), ("config", "edit"),
+ROOT_ONLY = {("setup", None), ("service", "install"), ("service", "harden"), ("doctor", None), ("config", "set"), ("config", "edit"),
              ("target", "plan"), ("target", "install"), ("target", "uninstall"), ("target", "status"), ("target", "rotate-ticket-key"),
              ("target", "prune-backups")}
 _VALUE_OPTS = {"--config"}

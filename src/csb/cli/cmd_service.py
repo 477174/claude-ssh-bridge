@@ -10,7 +10,7 @@ from typing import Annotated
 
 import typer
 
-from csb.cli.helpers import ensure_service_user
+from csb.cli.helpers import ensure_service_user, install_for_service_user
 from csb.cli.runtime import maybe_delegate
 from csb.cli.state import S
 from csb.errors import ConfigError
@@ -44,8 +44,7 @@ def install(ctx: typer.Context, supervisor: Sup = None,
         if ops is not None and os.geteuid() == 0 and user != "root" and st.rt.service_users(_no).exists(user):
             # root steps: csb installed under /opt/csb for the service user + /etc/csb/{install.json,config-path}; then the rest
             # (unit install) runs AS the service user, so root never creates csb state under /root.
-            ops.write_install_meta(st.run(ops.install_tool(ops.run_argv, ops.tool_spec())))
-            ops.write_pointer(st.store.path().resolve())
+            install_for_service_user(st, ops)
             if st.injected is None:
                 maybe_delegate([a for a in sys.argv[1:] if a != "--create-user"], user, force=True)
         app = st.app()
