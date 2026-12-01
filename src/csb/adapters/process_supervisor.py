@@ -37,6 +37,31 @@ async def run_argv(argv: list[str], timeout_s: float = 30.0) -> tuple[int, str, 
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
 
 
+HARDEN_LINES = (
+    "InaccessiblePaths=-/mnt -/media -/usr/lib/wsl -/run/WSL -/proc/sys/fs/binfmt_misc",
+    "UMask=0077", "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~@privileged @resources @mount @swap @reboot @raw-io @cpu-emulation @debug @obsolete",
+    "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes", "PrivateDevices=yes",
+    "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "LockPersonality=yes",
+    "ProtectProc=invisible", "ProcSubset=pid", "MemoryMax=512M", "TasksMax=256",
+    "RuntimeDirectory=csb", "RuntimeDirectoryMode=0700",
+    # H14: no stale agent socket / tmpfs credential survives a stop or crash
+    "ExecStopPost=-/usr/bin/find %t/csb -mindepth 1 -delete",
+)
+MDWE_LINE = "MemoryDenyWriteExecute=yes"
+
+
+def harden_systemd_unit(text: str, *, mdwe: bool = True) -> str:
+    """Idempotently add the H3 sandbox directives right after `[Service]` (existing keys are never duplicated)."""
+    have = {ln for ln in text.splitlines()}
+    add = [ln for ln in (*HARDEN_LINES, *((MDWE_LINE,) if mdwe else ())) if ln not in have]
+    if not add or "[Service]" not in have:
+        return text
+    return text.replace("[Service]\n", "[Service]\n" + "\n".join(add) + "\n", 1)
+
+
 def _check_name(name: str) -> str:
     if not _NAME_RE.fullmatch(name):
         raise ConfigError("invalid service name", name=name)
@@ -55,7 +80,8 @@ def pid_alive(pid: int) -> bool:
 
 class SystemdUserSupervisor:
     def __init__(self, unit_dir: Path | None = None, runner: Runner = run_argv,
-                 systemctl: str = "systemctl") -> None:
+                 systemctl: str = "systemctl", mdwe: bool = True) -> None:
+        self._mdwe = mdwe
         self._dir = unit_dir or Path.home() / ".config" / "systemd" / "user"
         self._run = runner
         self._ctl = systemctl
@@ -72,7 +98,7 @@ class SystemdUserSupervisor:
     def install(self, name: str, unit_text: str) -> Path:
         path = self._dir / self._unit(name)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(unit_text, encoding="utf-8")
+        path.write_text(harden_systemd_unit(unit_text, mdwe=self._mdwe), encoding="utf-8")
         path.chmod(0o644)
         return path
 

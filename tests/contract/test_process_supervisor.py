@@ -43,7 +43,7 @@ def test_conforms(sup) -> None:
 
 def test_install_uninstall_roundtrip(sup) -> None:
     p = sup.install("csb", UNIT)
-    assert p.read_text() == UNIT and p.parent.is_dir()
+    assert UNIT.splitlines()[-1] in p.read_text() and p.parent.is_dir()
     sup.uninstall("csb")
     assert not p.exists()
     sup.uninstall("csb")  # idempotent
@@ -86,3 +86,10 @@ async def test_foreground_status_via_pidfile(tmp_path: Path) -> None:
     (tmp_path / "csb.pid").write_text(str(os.getpid()))
     st = await s.status("csb")
     assert st.running and st.pid == os.getpid()
+
+
+def test_systemd_install_is_hardened_and_idempotent(tmp_path: Path) -> None:
+    s = SystemdUserSupervisor(tmp_path, Recorder())
+    t1 = s.install("csb", UNIT).read_text()
+    assert t1.index("[Service]") < t1.index("InaccessiblePaths=") < t1.index("ExecStart")
+    assert s.install("csb", t1).read_text() == t1

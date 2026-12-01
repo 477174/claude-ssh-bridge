@@ -173,7 +173,7 @@ def event_usage(src: Path) -> tuple[set[str], set[str]]:
         if f.name == "events.py" and f.parent.name == PKG:
             continue
         for n in ast.walk(ast.parse(f.read_text())):
-            if isinstance(n, ast.Call) and _name(n.func) == "publish" and n.args:
+            if isinstance(n, ast.Call) and _name(n.func).lstrip("_") in ("publish", "emit") and n.args:  # emit = the vault's sync event hook (BridgeUnlocked/BridgeLocked)
                 a = n.args[0]
                 if isinstance(a, ast.Call):
                     produced.add(_name(a.func))

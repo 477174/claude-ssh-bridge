@@ -85,6 +85,8 @@ def wire(rt: Any) -> FakeOAuth:
                 return [{"grant_id": v.grant.grant_id, "client_id": v.grant.client_id, "client_name": v.client_name, "client_kind": v.client_kind,
                          "created_at": iso(v.grant.created_at), "expires_at": iso(v.grant.expires_at),
                          "last_used_at": iso(v.grant.last_used_at), "revoked_at": iso(v.grant.revoked_at)} for v in await o.list_sessions()]
+            case "clients":
+                return []
             case "revoke":
                 return {"revoked": await o.revoke(str(a.get("target", "")), actor="t")}
             case "unlock":

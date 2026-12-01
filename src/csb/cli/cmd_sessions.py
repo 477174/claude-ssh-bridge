@@ -29,19 +29,41 @@ def register(app: typer.Typer) -> None:
         with st.guard():
             rows = [r for r in op(st, "sessions") if not r.get("revoked_at")]
             pend = [_pending(t, with_code=False) for t in op(st, "consents")]
+            clients = [c for c in op(st, "clients", {}) if not c["grants"]]  # H12: registered clients without any grant (kind=client, grants=0)
             text = st.table([(r["grant_id"][:8], r["client_name"], r["created_at"] or "-", r["last_used_at"] or "never", r["expires_at"] or "-")
                              for r in rows], ("ID", "CLIENT", "CREATED", "LAST USED", "EXPIRES")) if rows else "no sessions"
+            if clients:
+                text += "\n" + st.table([(c["client_id"][:8], c["client_name"], "client", c["created_at"] or "-", "0") for c in clients],
+                                        ("ID", "CLIENT", "KIND", "CREATED", "GRANTS"))
             if pend:
                 text += "\npending consents: " + str(len(pend)) + " (csb consent)"
-            st.out({"sessions": rows, "pending_consents": pend}, text)
+            st.out({"sessions": rows, "pending_consents": pend, "clients": clients}, text, kind=None if pend or clients else "sessions")
 
-    @app.command("revoke")
-    def revoke(ctx: typer.Context, kind: Annotated[str, typer.Argument(help="client <id> | grant <id> | all")],
-               target: Annotated[str | None, typer.Argument()] = None,
-               yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
-        """Revoke sessions: `revoke all`, `revoke client <id>`, `revoke grant <id|prefix>`."""
+    @app.command("clients")
+    def clients(ctx: typer.Context, stale: Annotated[bool, typer.Option("--stale", help="only clients with no grant ever and older than 1 h")] = False) -> None:
+        """Registered OAuth clients (id, name, kind, created, last grant, grants)."""
         st = S(ctx)
         with st.guard():
+            rows = [c for c in op(st, "clients", {}) if not stale or c["stale"]]
+            text = st.table([(c["client_id"][:8], c["client_name"], c["kind"], c["created_at"] or "-", c["last_grant_at"] or "never",
+                              str(c["grants"]), "stale" if c["stale"] else "") for c in rows],
+                            ("ID", "CLIENT", "KIND", "CREATED", "LAST GRANT", "GRANTS", "")) if rows else "no clients"
+            st.out({"clients": rows}, text, kind="clients")
+
+    @app.command("revoke")
+    def revoke(ctx: typer.Context, kind: Annotated[str, typer.Argument(help="client <id> | client --stale | grant <id> | all")],
+               target: Annotated[str | None, typer.Argument()] = None,
+               yes: Annotated[bool, typer.Option("--yes")] = False,
+               stale: Annotated[bool, typer.Option("--stale", help="with `client`: remove every stale client")] = False) -> None:
+        """Revoke sessions: `revoke all`, `revoke client <id>` (deletes the registration), `revoke client --stale --yes`, `revoke grant <id|prefix>`."""
+        st = S(ctx)
+        with st.guard():
+            if kind == "client" and stale and target is None:
+                if not st.confirm("Remove ALL stale clients (no grant ever, older than 1 h)?", assume_yes=yes or st.yes):
+                    raise typer.Abort()
+                n = op(st, "revoke_stale", {})["removed"]
+                st.out({"removed": n}, f"removed {n} stale client(s)")
+                return
             if kind == "all" and target is None:
                 what = "ALL sessions"
                 tgt = "all"

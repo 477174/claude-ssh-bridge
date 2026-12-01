@@ -1,0 +1,9 @@
+[Bridge]
+state: * OFF
+last call: never
+Pending approvals: none
+Security events: none
+Tunnel: not configured
+Auth: no data
+Sessions: no grants
+Egress: no data

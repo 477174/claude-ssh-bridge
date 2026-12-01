@@ -38,7 +38,7 @@ def ensure_service_user(st: State, name: str, *, interactive: bool = True) -> st
     """exists | created | degraded. Creation only after explicit confirmation (`--yes` or an interactive 'y');
     declined/unavailable => degraded same-user mode with a loud warning."""
     async def confirm(plan: str) -> bool:
-        typer.echo(plan, err=True)
+        st.show_plan("Service user", plan)
         return st.yes or (interactive and st.confirm(f"Create service user {name!r}?"))
 
     mgr = st.rt.service_users(confirm)

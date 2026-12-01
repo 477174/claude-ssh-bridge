@@ -12,11 +12,14 @@ dependencies = [
   "uvicorn>=0.30",
   "platformdirs>=4.2",
   "tomli-w>=1.0",
+  "cryptography>=42",  # H14 vault AES-GCM (already in uv.lock via pyjwt[crypto])
+  "rich>=13",  # H13 CLI presentation layer (already in uv.lock via typer)
   "segno>=1.6",  # terminal QR for TOTP enrolment (zero-dependency); TOTP itself = stdlib hmac (no pyotp)
 ]
 
 [project.scripts]
 csb = "csb.cli.main:app"
+csbu = "csb.cli.main:app"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-cov", "hypothesis", "ruff", "mypy", "testcontainers", "pytest-timeout"]

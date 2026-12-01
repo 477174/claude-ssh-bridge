@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 import typer
 
+from csb.cli import ui
 from csb.cli.helpers import check_prefix
 from csb.cli.state import S, State
 from csb.errors import ApprovalNotFoundError, AuditTamperedError, ConfigError
@@ -29,6 +30,12 @@ def _fmt(p: dict[str, Any]) -> str:
     return f'{p["approval_id"][:8]}  {p["alias"]}  expires {p["expires_at"]}\n    argv: {p["argv"]!r}'
 
 
+def _view(st: State, p: dict[str, Any]) -> dict[str, Any]:
+    """UI shape of a pending item (id, host/user of the alias)."""
+    a = st.app().cfg.aliases.get(str(p.get("alias")))
+    return {**p, "id": p["approval_id"], **({"host": a.host, "user": a.user} if a else {})}
+
+
 def _decide(ctx: typer.Context, op: str, prefix: str, yes: bool) -> None:
     st = S(ctx)
     with st.guard():
@@ -36,7 +43,10 @@ def _decide(ctx: typer.Context, op: str, prefix: str, yes: bool) -> None:
         items = [p for p in st.run(_pending(st)) if str(p["approval_id"]).startswith(prefix)]
         if len(items) != 1:
             raise ApprovalNotFoundError("no unique pending approval for prefix")
-        typer.echo(_fmt(items[0]))
+        if st.json or st.quiet:
+            typer.echo(_fmt(items[0]), err=True)
+        else:
+            ui.RENDERERS["approval"](st.view(), _view(st, items[0]), st.now())
         if not st.confirm(f"{op} this request?", assume_yes=yes or st.yes):
             raise typer.Abort()
         data = st.run(st.rt.run_op(st.app(), op, {"id": items[0]["approval_id"]}))
@@ -89,7 +99,10 @@ def register(app: typer.Typer) -> None:
             while wait and not items and time.monotonic() < deadline:
                 time.sleep(WAIT_POLL_S)
                 items = st.run(_pending(st))
-            st.out(items, "\n".join(_fmt(p) for p in items) or "no pending approvals")
+            if st.json:
+                st.out(items)
+            else:
+                st.out([_view(st, p) for p in items], "\n".join(_fmt(p) for p in items) or "no pending approvals", kind="pending")
 
     @app.command("approve")
     def approve(ctx: typer.Context, id: str, yes: Annotated[bool, typer.Option("--yes")] = False) -> None:

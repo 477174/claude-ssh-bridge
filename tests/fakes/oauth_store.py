@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from csb.adapters.oauth_store_sqlite import (
+    NEVER_USED_CLIENT_S,
     refresh_decision,  # WP1's domain fn when merged, frozen-spec fallback before
 )
 from csb.ports import (
@@ -44,6 +45,11 @@ class FakeOAuthStore:
         return sorted(self.clients.values(), key=lambda c: (c.registered_at, c.client_id))
 
     async def delete_client(self, client_id: str) -> bool:
+        """H12: also drops the client's pending txns and unconsumed codes (grants are left to the use case)."""
+        for k in [k for k, t in self.txns.items() if t.client_id == client_id]:
+            del self.txns[k]
+        for k in [k for k, c in self.codes.items() if c.client_id == client_id and not c.used]:
+            del self.codes[k]
         return self.clients.pop(client_id, None) is not None
 
     async def record_registration(self, at: datetime, window_s: int) -> int:
@@ -66,6 +72,15 @@ class FakeOAuthStore:
 
     async def delete_txn(self, txn_id: str) -> None:
         self.txns.pop(txn_id, None)
+
+    async def count_txns(self, now: datetime, client_id: str | None = None) -> int:
+        return sum(1 for t in self.txns.values() if t.expires_at > now and (client_id is None or t.client_id == client_id))
+
+    async def delete_expired_txns(self, now: datetime) -> int:
+        dead = [k for k, t in self.txns.items() if t.expires_at <= now]
+        for k in dead:
+            del self.txns[k]
+        return len(dead)
 
     async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]:
         return sorted((t for t in self.txns.values() if t.consent == "pending" and t.expires_at > now),
@@ -186,8 +201,10 @@ class FakeOAuthStore:
             n += len(dead)
         cut = now - timedelta(days=client_idle_days)
         used = {g.client_id for g in self.grants.values()}
+        never = now - timedelta(seconds=NEVER_USED_CLIENT_S)
         dead = [k for k, c in self.clients.items()
-                if c.kind == "dcr" and (c.last_used_at or c.registered_at) <= cut and k not in used]
+                if c.kind == "dcr" and k not in used
+                and ((c.last_used_at or c.registered_at) <= cut or (c.last_used_at is None and c.registered_at <= never))]
         for k in dead:
             del self.clients[k]
         self.registrations = [r for r in self.registrations if r > now - timedelta(days=1)]

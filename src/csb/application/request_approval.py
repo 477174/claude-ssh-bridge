@@ -4,12 +4,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal
 
-from csb.domain.approval import new_approval
+from csb.domain.approval import BUDGET_LOCKOUT_S, BUDGET_MAX, ApprovalBudget, new_approval
 from csb.errors import CsbError, RateLimitedError
-from csb.events import ApprovalRequested, RateLimitHit
+from csb.events import ApprovalRequested, InlineApprovalIgnored, RateLimitHit
 from csb.ports import ApprovalChannel, ApprovalDecision, ApprovalRequest, Clock, EventBus
 
 from .decide_approval import ApprovalBook, DecideApproval, Entry
@@ -21,9 +21,20 @@ GRACE_S = 1.0  # channel contract says it resolves at expires_at; this guards a 
 
 class RequestApproval:
     def __init__(self, *, ttl_s: int, channels: Sequence[ApprovalChannel], clock: Clock, bus: EventBus,
-                 book: ApprovalBook, decide: DecideApproval) -> None:
+                 book: ApprovalBook, decide: DecideApproval, grant_channels: Sequence[str] = ("cli",),
+                 allow_inline: Callable[[str], bool] = lambda alias: False,
+                 max_failures: int = BUDGET_MAX, failure_lockout_s: int = BUDGET_LOCKOUT_S) -> None:
+        """H2: `channels` = where the request is shown; only `grant_channels` can resolve it, and "elicitation" only
+        when `allow_inline(alias)` (AliasCfg.allow_inline_approval) is true as well. Deny is accepted from any channel."""
         self._ttl, self._channels, self._clock, self._bus = ttl_s, tuple(channels), clock, bus
         self._book, self._decide = book, decide
+        self._grant, self._inline = frozenset(grant_channels), allow_inline
+        self._budget = ApprovalBudget(max_failures, failure_lockout_s)
+
+    def _may_grant(self, ch: ApprovalChannel, alias: str) -> bool:
+        if ch.name not in self._grant:
+            return False
+        return ch.name != "elicitation" or self._inline(alias)
 
     async def open(self, *, request_id: str, alias: str, argv: tuple[str, ...],
                    tool: Literal["ssh_read", "ssh_exec"], caller_email: str, reason: str | None) -> Entry:
@@ -32,7 +43,11 @@ class RequestApproval:
         if self._book.pending_count() >= MAX_PENDING_APPROVALS:
             await self._bus.publish(RateLimitHit(at=self._clock.now(), request_id=request_id, caller_email=caller_email))
             raise RateLimitedError("too many pending approvals")
-        a = new_approval(secrets.token_urlsafe(16), request_id, alias, argv, self._clock.now(), self._ttl)
+        wait = self._budget.retry_after_s(caller_email, self._clock.now())
+        if wait:
+            await self._bus.publish(RateLimitHit(at=self._clock.now(), request_id=request_id, caller_email=caller_email))
+            raise RateLimitedError("too many denied/expired approvals; try later", retry_after_s=wait)
+        a = new_approval(secrets.token_hex(16), request_id, alias, argv, self._clock.now(), self._ttl)
         e = Entry(a, tool, caller_email, reason)
         self._book.add(e)
         await self._bus.publish(ApprovalRequested(
@@ -56,22 +71,37 @@ class RequestApproval:
 
     async def _resolve(self, e: Entry) -> None:
         a = e.approval
-        req = ApprovalRequest(a.approval_id, a.request_hash, a.request_id, a.alias, a.argv, a.expires_at)
+        req = ApprovalRequest(a.approval_id, a.request_hash, a.request_id, a.alias, a.argv, a.expires_at, reason=e.reason)
         decision: ApprovalDecision | None = None
         used: ApprovalChannel | None = None
+        tasks: dict[asyncio.Task[ApprovalDecision | None], ApprovalChannel] = {}
         try:
-            for ch in self._channels:
-                decision = await self._ask(ch, req)
-                if decision is not None:
-                    used = ch
-                    break
+            tasks = {asyncio.create_task(self._ask(ch, req)): ch for ch in self._channels}
+            waiting = set(tasks)
+            while waiting and decision is None:  # first_wins among grant channels; informational ones can only deny
+                done, waiting = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    ch, d = tasks[t], (None if t.cancelled() else t.result())
+                    if d is None or d.verdict == "unavailable":
+                        continue
+                    if d.verdict == "denied" or (d.verdict in ("granted", "expired") and self._may_grant(ch, a.alias)):
+                        if decision is None:
+                            decision, used = d, ch
+                    elif d.verdict == "granted":
+                        await self._bus.publish(InlineApprovalIgnored(
+                            at=self._clock.now(), request_id=a.request_id, approval_id=a.approval_id,
+                            alias=a.alias, channel=ch.name))
+            for t in tasks:
+                t.cancel()
             for ch in self._channels:
                 if ch is not used:
                     try:
                         await ch.cancel(a.approval_id)
                     except Exception:
                         log.exception("cancel failed on %s", ch.name)
-            await self._decide.apply(a.approval_id, decision)
+            new = await self._decide.apply(a.approval_id, decision)
+            if new.state in ("DENIED", "EXPIRED"):
+                self._budget.record_failure(e.caller_email, self._clock.now())
         except asyncio.CancelledError:
             raise
         except CsbError:
@@ -79,4 +109,6 @@ class RequestApproval:
         except Exception:
             log.exception("approval %s resolution crashed (fail closed)", a.approval_id)
         finally:
+            for t in tasks:
+                t.cancel()
             e.done.set()

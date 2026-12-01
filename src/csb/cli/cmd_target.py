@@ -1,4 +1,4 @@
-"""csb target authorized-key|plan|install|uninstall|status|refresh-source."""
+"""csb target authorized-key|plan|install|uninstall|status|refresh-source|rotate-ticket-key|prune-backups."""
 from __future__ import annotations
 
 from typing import Annotated, Any
@@ -16,7 +16,7 @@ Via = Annotated[str | None, typer.Option("--via", help="existing ssh alias with 
 
 def _confirm_cb(st: State, assume_yes: bool):  # type: ignore[no-untyped-def]
     async def confirm(plan: str) -> bool:
-        typer.echo(plan)
+        st.show_plan("Plan", plan)
         return st.confirm("Apply this plan to the target?", assume_yes=assume_yes)
     return confirm
 
@@ -44,11 +44,12 @@ def plan(ctx: typer.Context, alias: str, via: Via = None) -> None:
 @target_app.command("install")
 def install(ctx: typer.Context, alias: str, via: Via = None,
             dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+            new_key: Annotated[bool, typer.Option("--new-key", help="also replace an existing ticket key on the target")] = False,
             yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
     st = S(ctx)
     with st.guard():
         app = st.app(_confirm_cb(st, yes or st.yes))
-        text = st.run(app.targets.install(alias, via=via or alias, dry_run=dry_run))
+        text = st.run(app.targets.install(alias, via=via or alias, dry_run=dry_run, new_key=new_key))
         if dry_run:
             st.out({"alias": alias, "dry_run": True, "plan": text}, text)
         else:
@@ -70,6 +71,29 @@ def status(ctx: typer.Context, alias: str, via: Via = None) -> None:
     with st.guard():
         res = dict(st.run(st.app().targets.status(alias, via=via or alias)))
         st.out({"alias": alias, **res}, "\n".join(f"{k}: {v}" for k, v in res.items()))
+
+
+@target_app.command("rotate-ticket-key")
+def rotate_ticket_key(ctx: typer.Context, alias: str, via: Via = None,
+                      yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
+    """New ticket key: pushed to the target (root 0600, nonce store cleared), then used for new tickets. Needs your own ssh access (--via)."""
+    st = S(ctx)
+    with st.guard():
+        st.run(st.app(_confirm_cb(st, yes or st.yes)).targets.rotate_ticket_key(alias, via=via or alias))
+        st.out({"alias": alias, "rotated": True}, f"ticket key rotated on {alias}; verify: csb doctor")
+
+
+@target_app.command("prune-backups")
+def prune_backups(ctx: typer.Context, alias: str, via: Via = None,
+                  keep: Annotated[int, typer.Option("--keep", min=0, help="newest csb backups to keep per file")] = 1,
+                  dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+                  yes: Annotated[bool, typer.Option("--yes")] = False) -> None:
+    """Delete old csb-created *.csb-bak.<ts> backups (authorized_keys, gate.conf, csb-gate) on the target; nothing else is touched."""
+    st = S(ctx)
+    with st.guard():
+        paths = list(st.run(st.app(_confirm_cb(st, yes or st.yes)).targets.prune_backups(alias, via=via or alias, keep=keep, dry_run=dry_run)))
+        st.out({"alias": alias, "dry_run": dry_run, "paths": paths},
+               "\n".join(f"{'would remove' if dry_run else 'removed'} {p}" for p in paths) or "nothing to prune")
 
 
 @target_app.command("refresh-source")

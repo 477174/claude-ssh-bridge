@@ -265,6 +265,42 @@ class OAuthStoreContract:
         rs = await asyncio.gather(*(store.claim_totp_step(600 + i) for i in range(10)))
         assert rs.count(True) >= 1 and await store.claim_totp_step(600) is False  # monotonic: never accepts <= max claimed
 
+    # ---- H9 / H12 ----
+    async def test_count_txns_global_per_client_and_expiry(self, store):
+        await store.put_txn(txn("a", ttl=10))
+        await store.put_txn(txn("b", ttl=1000))
+        await store.put_txn(replace(txn("c", ttl=1000), client_id="c2"))
+        now = T0 + timedelta(seconds=5)
+        assert await store.count_txns(now) == 3
+        assert await store.count_txns(now, "c1") == 2 and await store.count_txns(now, "c2") == 1
+        assert await store.count_txns(T0 + timedelta(seconds=11)) == 2  # expired not counted
+
+    async def test_delete_expired_txns(self, store):
+        await store.put_txn(txn("a", ttl=10))
+        await store.put_txn(txn("b", ttl=1000))
+        assert await store.delete_expired_txns(T0 + timedelta(seconds=11)) == 1
+        assert await store.count_txns(T0) == 1 and await store.get_txn("b", T0) is not None
+
+    async def test_delete_client_cascades_txns_and_unconsumed_codes(self, store):
+        await store.put_client(client("c1"))
+        await store.put_client(client("c2"))
+        await store.put_txn(txn("t1"))
+        await store.put_txn(replace(txn("t2"), client_id="c2"))
+        await store.put_code(code("k1"))
+        await store.put_code(replace(code("k2"), client_id="c2"))
+        assert await store.delete_client("c1") is True
+        assert await store.get_txn("t1", T0) is None and await store.get_txn("t2", T0) is not None
+        assert await store.peek_code(h("k1"), T0) is None and await store.peek_code(h("k2"), T0) is not None
+
+    async def test_gc_drops_never_used_dcr_client_after_one_hour(self, store):
+        await store.put_client(client("fresh", at=T0 - timedelta(minutes=30)))
+        await store.put_client(client("stale", at=T0 - timedelta(hours=2)))
+        await store.put_client(client("stale-cimd", "cimd", at=T0 - timedelta(hours=2)))
+        await store.put_client(client("stale-granted", at=T0 - timedelta(hours=2)))
+        await store.put_grant(grant("gg", "stale-granted"))
+        await store.gc(T0, 30)
+        assert {c.client_id for c in await store.list_clients()} == {"fresh", "stale-cimd", "stale-granted"}
+
     # ---- gc ----
     async def test_gc_removes_only_expired_and_idle_dcr(self, store):
         await store.put_txn(txn("old", ttl=10))
@@ -273,7 +309,7 @@ class OAuthStoreContract:
         await store.put_code(code("c-live", ttl=10_000))
         await store.put_client(client("idle", at=T0 - timedelta(days=40)))
         await store.put_client(client("idle-cimd", "cimd", at=T0 - timedelta(days=40)))
-        await store.put_client(client("recent", at=T0 - timedelta(days=1)))
+        await store.put_client(client("recent", at=T0 - timedelta(seconds=10)))
         await store.put_client(client("used", at=T0 - timedelta(days=40), last_used_at=T0 - timedelta(days=1)))
         await store.put_client(client("withgrant", at=T0 - timedelta(days=40)))
         await store.put_grant(grant("gw", "withgrant", days=60))

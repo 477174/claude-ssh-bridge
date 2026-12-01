@@ -1,0 +1,2 @@
+ID        CLIENT  IP            CREATED  EXPIRES
+s1234567  claude  198.51.100.2  3h ago   expires in 30m

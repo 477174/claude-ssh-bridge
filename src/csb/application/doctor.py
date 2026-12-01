@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -60,6 +61,9 @@ class DoctorEnv:
     running_as_root: bool = False
     prod: bool = False
     oauth: OAuthProbe | None = None  # set for auth.provider=builtin
+    extra: Sequence[Callable[[], Awaitable[Sequence[tuple[str, str, str]]]]] = ()  # DoctorCheck=(name, "ok"|"warn"|"fail", detail); WPs A/D/E/K (gate, tunnel, service, vault probes)
+    now: Callable[[], datetime] | None = None  # security_events window anchor (clock.now)
+    pending_consents: Callable[[], int] | None = None
 
 
 async def _safe(name: str, fn: Callable[[], Awaitable[Check]]) -> Check:
@@ -133,6 +137,40 @@ async def _builtin_checks(env: DoctorEnv) -> list[Check]:
     return out
 
 
+_EXTRA_STATUS: dict[str, Status] = {"ok": "PASS", "warn": "WARN", "fail": "FAIL"}
+SECURITY_WARN = ("LoginLockedOut", "InlineApprovalIgnored", "OAuthClientRegistered", "UnlockFailed")
+
+
+async def _security_events(env: DoctorEnv) -> Check:
+    """H6: WARN on lockout/ignored-inline/unknown client/failed unlock/pending consent in window; FAIL on token reuse or audit chain break."""
+    rep = await env.audit.verify()
+    since = (env.now() if env.now else datetime.now().astimezone()) - timedelta(hours=env.cfg.audit.security_window_h)
+    recs = env.audit.recent(("TokenReuseDetected", *SECURITY_WARN), since)
+    n: dict[str, int] = {}
+    for r in recs:
+        n[r.event_type] = n.get(r.event_type, 0) + 1
+    pc = env.pending_consents() if env.pending_consents else 0
+    txt = ", ".join(f"{k}={v}" for k, v in sorted(n.items())) + (f", pending_consents={pc}" if pc else "")
+    if not rep.ok:
+        return Check("security_events", "FAIL", f"audit chain broken at seq {rep.first_bad_seq}" + (f"; {txt}" if txt else ""))
+    if n.get("TokenReuseDetected"):
+        return Check("security_events", "FAIL", txt)
+    if n or pc:
+        return Check("security_events", "WARN", txt)
+    return Check("security_events", "PASS", f"none in last {env.cfg.audit.security_window_h}h")
+
+
+async def _audit_segments(env: DoctorEnv) -> Check:
+    segs = env.audit.segments()
+    bad = [s["path"] for s in segs if s.get("append_only") is False]
+    unk = [s["path"] for s in segs if s.get("append_only") is None]
+    if bad:
+        return Check("audit.append_only", "WARN", f"{len(bad)} segment(s) not append-only: run `sudo csb service harden`")
+    if unk:
+        return Check("audit.append_only", "WARN", f"append-only unsupported on {len(unk)} segment(s)")
+    return Check("audit.append_only", "PASS", f"{len(segs)} segment(s) append-only")
+
+
 async def run_doctor(env: DoctorEnv) -> list[Check]:
     cfg, out = env.cfg, []
 
@@ -199,6 +237,14 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
         return Check("audit.chain", "PASS" if r.ok else "FAIL",
                      f"{r.records} records" if r.ok else f"broken at seq {r.first_bad_seq}")
     add(await _safe("audit.chain", audit))
+    add(await _safe("audit.append_only", partial(_audit_segments, env)))
+    add(await _safe("security_events", partial(_security_events, env)))
+    for fn in env.extra:  # probes of other WPs; a crashing probe is a FAIL, never a crash
+        try:
+            for n, st, d in await fn():
+                add(Check(n, _EXTRA_STATUS.get(st, "FAIL"), d))
+        except Exception as e:  # noqa: BLE001
+            add(Check("extra", "FAIL", f"{type(e).__name__}: {e}"))
 
     async def service() -> Check:
         s = await env.service_status()

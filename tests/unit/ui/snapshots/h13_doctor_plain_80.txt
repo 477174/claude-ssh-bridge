@@ -1,0 +1,9 @@
+[Config]
+config.load: [ok] ok
+config.drift: [!] drifted
+-> next: csb config accept (or csb doctor --fix)
+[Tunnel]
+tunnel.cloudflared: [x] not found
+[Audit]
+audit.chain: [ok] intact
+[x] 2 ok, 1 warn, 1 fail  FAILING

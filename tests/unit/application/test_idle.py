@@ -16,7 +16,7 @@ async def test_idle_expiry_disables_with_actor_idle(tmp_path):
 async def test_activity_resets_window(tmp_path):
     w = make_world(tmp_path)
     w.clock.advance(MIN - 1)
-    await w.facade.status(caller=CALLER)  # any facade call is activity
+    w.idle.touch()  # execute/poll call this
     w.clock.advance(MIN - 1)
     assert await w.idle.check() is False
 

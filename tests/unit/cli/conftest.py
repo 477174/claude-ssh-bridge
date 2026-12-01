@@ -189,6 +189,12 @@ class FakeRuntime(Runtime):
         self.oauth_service = lambda app: getattr(app, "oauth", None)  # builtin OAuth seam defaults
         self.oauth_doctor = lambda app: None
         self.service_owner = lambda cfg: None
+        self.root_ops = lambda: None
+        self.unlocks: list[str] = []
+
+        async def unlock(app: Any, announce: Any) -> bool:
+            return False
+        self.unlock = unlock
         self.built: list[Any] = []
         self.egress: str | None = "198.51.100.7"
 

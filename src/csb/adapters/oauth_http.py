@@ -2,6 +2,7 @@
 /authorize, /token, /register, /revoke) + hand-built metadata documents (plain strings: no URL normalisation of `issuer`)."""
 from __future__ import annotations
 
+import contextvars
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlparse
 
@@ -34,10 +35,18 @@ from csb.config.schema import (
     OAUTH_TOKEN_PATH,
     Config,
 )
-from csb.errors import ClientRegistrationError, ConfigError, CsbError, OAuthStoreError
+from csb.errors import (
+    ClientRegistrationError,
+    ConfigError,
+    CsbError,
+    OAuthStoreError,
+    TooManyPendingError,
+)
 from csb.ports import ClientRegistrationRequest, IssuedTokens, OAuthClient, OAuthService
 
 _GRANTS = ["authorization_code", "refresh_token"]
+RETRY_AFTER_S = 30
+_THROTTLED: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar("csb_authorize_throttled", default=None)
 
 
 class CsbAuthProvider:
@@ -87,6 +96,11 @@ class CsbAuthProvider:
                 client=stored, redirect_uri=str(params.redirect_uri), explicit=params.redirect_uri_provided_explicitly,
                 code_challenge=params.code_challenge, scopes=params.scopes or [OAUTH_SCOPE], state=params.state,
                 resource=params.resource)
+        except TooManyPendingError as exc:  # H9: _Throttle429 turns the SDK's error redirect into a real 429
+            flag = _THROTTLED.get()
+            if flag is not None:
+                flag.append(int(exc.details.get("retry_after_s", RETRY_AFTER_S)))  # type: ignore[call-overload]
+            raise AuthorizeError("temporarily_unavailable", "too many pending authorizations") from exc
         except ClientRegistrationError as exc:
             raise AuthorizeError("invalid_request", "authorization request rejected") from exc
         return f"{self._svc.issuer()}{OAUTH_LOGIN_PATH}?txn={quote(txn.txn_id, safe='')}"
@@ -207,8 +221,36 @@ class _PublicClientRevoke:
         await self._inner(scope, replay, send)
 
 
+class _Throttle429:
+    """H9: when the provider reports TooManyPendingError the SDK answers with an error redirect; replace it by 429 + Retry-After + OAuth error body."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        flag: list[int] = []
+        tok = _THROTTLED.set(flag)
+        swallowing = False
+
+        async def out(msg: Any) -> None:
+            nonlocal swallowing
+            if msg["type"] == "http.response.start" and flag:
+                swallowing = True
+                body = b'{"error":"temporarily_unavailable","error_description":"too many pending authorizations"}'
+                await send({"type": "http.response.start", "status": 429, "headers": [
+                    (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                    (b"retry-after", str(flag[0]).encode()), (b"cache-control", b"no-store")]})
+                await send({"type": "http.response.body", "body": body})
+            elif not swallowing:
+                await send(msg)
+        try:
+            await self._inner(scope, receive, out)
+        finally:
+            _THROTTLED.reset(tok)
+
+
 def _require_s256(route: Route) -> Route:
-    return Route(route.path, endpoint=_RequireS256(route.endpoint), methods=sorted(route.methods or ()))
+    return Route(route.path, endpoint=_Throttle429(_RequireS256(route.endpoint)), methods=sorted(route.methods or ()))
 
 
 def _public_revoke(route: Route) -> Route:

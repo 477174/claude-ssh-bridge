@@ -15,6 +15,8 @@ from csb.events import (
     AuthorizationGranted,
     BridgeDisabled,
     BridgeEnabled,
+    BridgeLocked,
+    BridgeUnlocked,
     CommandClassified,
     CommandCompleted,
     CommandFailed,
@@ -25,15 +27,19 @@ from csb.events import (
     ConsentDenied,
     ConsentRequested,
     Event,
+    InlineApprovalIgnored,
     LoginFailed,
     LoginLockedOut,
     OAuthClientRegistered,
     PanicTriggered,
     RateLimitHit,
     SessionRevoked,
+    TicketIssued,
+    TicketKeyRotated,
     TokenIssued,
     TokenRefreshed,
     TokenReuseDetected,
+    UnlockFailed,
 )
 from csb.ports import AuditSink, Clock, EventBus, Handler, Notification, Notifier
 
@@ -200,6 +206,12 @@ def wire(bus: AuditedBus, *, notify: NotifySubscriber, metrics: Metrics, cache: 
     bus.subscribe(SessionRevoked, bus.on_audit)
     bus.subscribe(ConsentRequested, bus.on_audit)
     bus.subscribe(ConsentDenied, bus.on_audit)
+    bus.subscribe(TicketIssued, bus.on_audit)
+    bus.subscribe(TicketKeyRotated, bus.on_audit)
+    bus.subscribe(InlineApprovalIgnored, bus.on_audit)
+    bus.subscribe(BridgeUnlocked, bus.on_audit)
+    bus.subscribe(BridgeLocked, bus.on_audit)
+    bus.subscribe(UnlockFailed, bus.on_audit)
     bus.subscribe(OAuthClientRegistered, notify.on_oauth_client)  # type: ignore[arg-type]
     bus.subscribe(AuthorizationGranted, notify.on_authorization_granted)  # type: ignore[arg-type]
     bus.subscribe(LoginLockedOut, notify.on_login_lockout)  # type: ignore[arg-type]

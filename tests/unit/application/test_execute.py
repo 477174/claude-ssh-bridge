@@ -236,7 +236,7 @@ async def test_bridge_disable_cancels_pending_approval(tmp_path):
 
 async def test_approval_notification_pushed_and_cancel_called_on_other_channels(tmp_path):
     a, b = ScriptedChannel("elicitation", "granted"), ScriptedChannel("cli", "granted")
-    w = make_world(tmp_path, channels=[a, b])
+    w = make_world(tmp_path, channels=[a, b], grant_channels=("cli", "elicitation"), allow_inline=lambda alias: True)  # H2: inline grant is opt-in
     await ex(w, "ssh_exec", "web-1", ("echo", "x"))
     assert any(n.title.startswith("csb approval:") and n.approval_id for n in w.notifier.sent)
-    assert b.cancelled and not a.cancelled and not b.requests
+    assert bool(a.cancelled) != bool(b.cancelled)  # H2: channels are asked concurrently; exactly one (the loser) is cancelled

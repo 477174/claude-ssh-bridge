@@ -12,11 +12,14 @@ from tests.fakes.samples import HOST_FP, HOST_KEY
 
 A = AliasCfg(host="web.example.com", user="deploy", host_key_fingerprint=HOST_FP, host_key=HOST_KEY)
 
+TICKET = "1000000-1000060-" + "a" * 32 + "-" + "b" * 64 + "-" + "c" * 64  # v2 wire shape (never verified here: fake ssh)
+SOCK = "/run/csb/agent.sock"
+
 
 async def test_t13_host_key_mismatch_raises_and_strict(tmp_path):
-    e = OpenSshExecutor(SshCfg(ssh_bin=str(make_fake_ssh(tmp_path, "hostkey")), known_hosts_path=str(tmp_path / "kh")), {"web-1": A}, tmp_path / "c")
+    e = OpenSshExecutor(SshCfg(ssh_bin=str(make_fake_ssh(tmp_path, "hostkey")), known_hosts_path=str(tmp_path / "kh")), {"web-1": A}, tmp_path / "c", agent_sock=lambda: SOCK)
     with pytest.raises(HostKeyMismatchError):
-        await e.run(SshRequest("web-1", ("uptime",), 5, 1024))
+        await e.run(SshRequest("web-1", ("uptime",), 5, 1024, agent_sock=SOCK, ticket=TICKET))
     with pytest.raises(HostKeyMismatchError):
         await e.probe("web-1")
     argv = calls(tmp_path)[0]["argv"]

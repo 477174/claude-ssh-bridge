@@ -38,7 +38,21 @@ deny_patterns = ["rm -rf /*"]
 
 [approval]
 channels = ["elicitation", "cli"]
+grant_channels = ["cli", "elicitation"]   # elicitation grants ONLY for aliases with allow_inline_approval=true (web-inline); H2 needs both
 ttl_s = 10
+max_failures = 100   # A9: e2e denies/expires many approvals in one run (product default 3 within 10 min => 5 min lockout)
+
+[ticket]
+ttl_s = 30
+skew_s = 5
+key_dir = "/data/state/csb/tickets"
+
+[vault]
+dir = "/data/state/csb/vault"
+runtime_dir = "/data/run/csb"    # agent.sock lives here while ON (shared volume so mcp-sim can probe it; wiped on simulated reboot)
+scrypt_log2_n = 15               # e2e speed; production 17
+unlock_max_failures = 5
+unlock_lockout_s = 10            # schema minimum
 
 [audit]
 path = "/data/state/csb/audit.jsonl"
@@ -53,12 +67,20 @@ egress_cidrs = ["198.51.100.10/32"]
 read_patterns = ["uptime"]
 read_without_approval = true   # default false
 
-[aliases.web-strict]           # same target, default read policy: ssh_read still needs approval
-host = "sshd-target"
+[aliases.web-strict]           # own target container (tickets bind the alias name): default read policy, ssh_read needs approval
+host = "sshd-strict"
 user = "deploy"
-host_key_fingerprint = "__HOSTKEY_FP__"
-host_key = "__HOSTKEY__"
+host_key_fingerprint = "__STRICT_FP__"
+host_key = "__STRICT_HK__"
 egress_cidrs = ["198.51.100.10/32"]
+
+[aliases.web-inline]           # H2: the only alias where an elicitation approval may grant (allow_inline_approval + grant_channels)
+host = "sshd-inline"
+user = "deploy"
+host_key_fingerprint = "__INLINE_FP__"
+host_key = "__INLINE_HK__"
+egress_cidrs = ["198.51.100.10/32"]
+allow_inline_approval = true
 
 [aliases.web-badegress]        # declared egress differs from the real one => bridge must refuse
 host = "sshd-target"

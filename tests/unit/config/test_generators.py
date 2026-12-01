@@ -34,11 +34,11 @@ def test_cloudflared_disabled_is_catch_all_only(cfg):
 def test_ssh_config_hardening(cfg):
     out = ssh_config.render(cfg, H)
     assert out.startswith(HDR)
-    for opt in ("IdentitiesOnly yes", "StrictHostKeyChecking yes", "GlobalKnownHostsFile /dev/null",
+    for opt in ("IdentitiesOnly no", "IdentityAgent none", "StrictHostKeyChecking yes", "GlobalKnownHostsFile /dev/null",
                 "UpdateHostKeys no", "BatchMode yes", "ForwardAgent no", "ClearAllForwardings yes",
                 "ForwardX11 no", "PermitLocalCommand no", "ProxyJump prod-db", "Host web-1"):
         assert opt in out
-    assert "Include" not in out
+    assert "Include" not in out and "IdentityFile" not in out  # A9: keys only via the private agent
 
 
 def test_authorized_keys_line():

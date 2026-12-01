@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from csb.config.schema import AliasCfg, Config
 from csb.domain.approval import consume
-from csb.domain.classification import classify
+from csb.domain.classification import classify, redact
 from csb.domain.egress import egress_allowed
 from csb.domain.hashing import request_hash
 from csb.domain.ratelimit import TokenBucket
@@ -30,8 +32,9 @@ from csb.events import (
     CommandRequested,
     CommandStarted,
     RateLimitHit,
+    TicketIssued,
 )
-from csb.ports import AccessClaims, Clock, EventBus, SshExecutor, SshRequest
+from csb.ports import AccessClaims, Clock, EventBus, SshExecutor, SshRequest, TicketMinter
 
 from .bridge_state import BridgeStateService
 from .common import new_request_id
@@ -46,7 +49,11 @@ EgressResolver = Callable[[str, AliasCfg], Awaitable[str | None]]  # current egr
 class ExecuteCommand:
     def __init__(self, *, cfg: Config, clock: Clock, bus: EventBus, ssh: SshExecutor, state: BridgeStateService,
                  book: ApprovalBook, approvals: RequestApproval, decide: DecideApproval, idle: IdleMonitor,
-                 egress_ip: EgressResolver, wait_s: float = MCP_WAIT_S) -> None:
+                 egress_ip: EgressResolver, wait_s: float = MCP_WAIT_S, minter: TicketMinter | None = None,
+                 agent_sock: Callable[[], str | None] = lambda: None) -> None:
+        """`minter` (H1) + `agent_sock` (H14, SshAgent.socket_path) are wired by composition; without a minter no ticket
+        is sent and the executor refuses (fail closed)."""
+        self._minter, self._agent_sock = minter, agent_sock
         self._cfg, self._clock, self._bus, self._ssh, self._state = cfg, clock, bus, ssh, state
         self._book, self._approvals, self._decide, self._idle = book, approvals, decide, idle
         self._egress, self._wait_s = egress_ip, wait_s
@@ -59,7 +66,7 @@ class ExecuteCommand:
         rid = new_request_id()
         self._idle.touch()
         try:
-            return await self._execute(rid, tool, alias, argv, caller)
+            return await self._execute(rid, tool, alias, argv, reason, caller)
         except CsbError as e:
             await self._reject(rid, alias, e)
             raise
@@ -98,7 +105,7 @@ class ExecuteCommand:
             raise EgressMismatchError(f"egress address {ip} not allowed for alias {alias}", alias=alias, reason="mismatch")
 
     async def _execute(self, rid: str, tool: Literal["ssh_read", "ssh_exec"], alias: str, argv: tuple[str, ...],
-                       caller: AccessClaims) -> Mapping[str, Any]:
+                       reason: str | None, caller: AccessClaims) -> Mapping[str, Any]:
         self._state.ensure_serving()
         acfg = self._cfg.aliases.get(alias)
         if acfg is None:
@@ -119,7 +126,7 @@ class ExecuteCommand:
             raise PolicyDeniedError("ssh_read only accepts read-class commands; use ssh_exec", alias=alias)
         if tool == "ssh_read" and acfg.read_without_approval:
             return await self._run(rid, alias, argv, None)
-        e = await self._approvals.open(request_id=rid, alias=alias, argv=argv, tool=tool, caller_email=caller.email, reason=None)
+        e = await self._approvals.open(request_id=rid, alias=alias, argv=argv, tool=tool, caller_email=caller.email, reason=reason)
         return await self._await_and_run(e)
 
     async def _await_and_run(self, e: Entry) -> Mapping[str, Any]:
@@ -144,17 +151,26 @@ class ExecuteCommand:
         self._state.ensure_serving()  # off/panic may have happened while waiting for approval
         if self._sem.locked():  # before consuming: a refused call must not burn the approval
             raise await self._hit(rid, e.caller_email if e else "", "too many concurrent commands")
+        ticket: str | None = None
+        if self._minter is not None:  # H1: only here, after approval is GRANTED (or read_without_approval); mint failure => fail closed
+            ticket = self._minter.mint(alias, argv, hashlib.sha256((e.approval.approval_id if e else rid).encode()).hexdigest())
         if e is not None:
             try:  # re-hash the REAL argv right before spawn; one-time; sync between check and store
                 self._book.set(consume(e.approval, request_hash(alias, argv, e.approval.request_id), self._clock.now()))
             except ApprovalExpiredError:
                 await self._decide.expire_if_due(e.approval.approval_id)
                 raise
+        if ticket is not None:
+            _iat, exp, nonce, *_ = ticket.split("-")
+            await self._bus.publish(TicketIssued(
+                at=self._clock.now(), request_id=rid, alias=alias, nonce=nonce,
+                expires_at=datetime.fromtimestamp(int(exp), UTC), approval_id=e.approval.approval_id if e else None))
         t0 = self._clock.monotonic()
         async with self._sem:
             await self._bus.publish(CommandStarted(at=self._clock.now(), request_id=rid, alias=alias, argv=argv))
             try:
-                res = await self._ssh.run(SshRequest(alias, argv, self._cfg.ssh.exec_timeout_s, self._cfg.ssh.max_output_bytes))
+                res = await self._ssh.run(SshRequest(alias, argv, self._cfg.ssh.exec_timeout_s, self._cfg.ssh.max_output_bytes,
+                                                  agent_sock=self._agent_sock(), ticket=ticket))
             except Exception as err:
                 ce = err if isinstance(err, CsbError) else CsbError("ssh execution failed")
                 ce.details["reported"] = True
@@ -167,8 +183,11 @@ class ExecuteCommand:
         await self._bus.publish(CommandCompleted(
             at=self._clock.now(), request_id=rid, alias=alias, exit_status=res.exit_status, duration_ms=res.duration_ms,
             stdout_bytes=len(res.stdout.encode()), stderr_bytes=len(res.stderr.encode()), truncated=res.truncated))
-        out: dict[str, Any] = {"stdout": res.stdout, "stderr": res.stderr, "exit_status": res.exit_status,
-                               "truncated": res.truncated, "duration_ms": res.duration_ms}
+        pats, cap = self._cfg.policy.redact_patterns, self._cfg.ssh.max_output_bytes + 1  # no truncation here, only redaction
+        so, se = redact(res.stdout, pats, cap), redact(res.stderr, pats, cap)
+        out: dict[str, Any] = {"stdout": so, "stderr": se, "exit_status": res.exit_status,
+                               "truncated": res.truncated, "duration_ms": res.duration_ms,
+                               "redacted": so != res.stdout or se != res.stderr}
         if e is not None:
             out["approval_id"] = e.approval.approval_id
         return out

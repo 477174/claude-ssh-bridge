@@ -70,3 +70,35 @@ def consume(a: Approval, actual_request_hash: str, now: datetime) -> Approval:
     if not hashes_equal(a.request_hash, actual_request_hash):
         raise ApprovalDeniedError("request hash mismatch", approval_id=a.approval_id)
     return replace(a, state="CONSUMED")
+
+
+# H2/F6 approval budget: BUDGET_MAX denials/timeouts within BUDGET_WINDOW_S => new requests refused for BUDGET_LOCKOUT_S.
+BUDGET_MAX = 3
+BUDGET_WINDOW_S = 600
+BUDGET_LOCKOUT_S = 300
+
+
+class ApprovalBudget:
+    """Per-caller failure budget (pure, in-memory)."""
+
+    def __init__(self, max_failures: int = BUDGET_MAX, lockout_s: int = BUDGET_LOCKOUT_S) -> None:
+        self._max, self._lockout = max_failures, lockout_s
+        self._fails: dict[str, list[datetime]] = {}
+        self._locked_until: dict[str, datetime] = {}
+
+    def retry_after_s(self, caller: str, now: datetime) -> int:
+        """0 = allowed; otherwise seconds until the lockout ends."""
+        until = self._locked_until.get(caller)
+        if until is None or now >= until:
+            self._locked_until.pop(caller, None)
+            return 0
+        return max(1, int((until - now).total_seconds()))
+
+    def record_failure(self, caller: str, now: datetime) -> None:
+        cut = now - timedelta(seconds=BUDGET_WINDOW_S)
+        fails = [t for t in self._fails.get(caller, []) if t > cut]
+        fails.append(now)
+        if len(fails) >= self._max:
+            self._locked_until[caller] = now + timedelta(seconds=self._lockout)
+            fails = []
+        self._fails[caller] = fails

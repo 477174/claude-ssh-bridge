@@ -8,7 +8,7 @@ import logging
 import secrets
 import uuid
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -22,6 +22,8 @@ from csb.errors import (
     ConsentNotFoundError,
     InvalidTokenError,
     SessionNotFoundError,
+    TooManyPendingError,
+    TotpNotEnrolledError,
 )
 from csb.events import (
     AuthorizationGranted,
@@ -60,6 +62,21 @@ SUBJECT = "owner"
 INVALID_GRANT = "invalid_grant"
 MAX_NAME = 100
 DCR_WINDOW_S = 3600
+STALE_CLIENT_S = 3600  # H12: a client with no grant ever and older than this is "stale"
+GC_PRESSURE = 0.8  # H9: fast-GC expired txns once count reaches this fraction of the global cap
+RETRY_AFTER_PENDING_S = 30
+
+
+@dataclass(frozen=True, slots=True)
+class ClientRow:
+    """H12: row of `csb clients` / grantless rows of `csb sessions` (no secrets)."""
+    client_id: str
+    client_name: str
+    kind: str
+    created_at: datetime
+    last_grant_at: datetime | None
+    grants: int
+    stale: bool
 
 
 def _clean_name(name: str, fallback: str) -> str:
@@ -157,6 +174,7 @@ class OAuthServiceImpl:
         now = self._now()
         if len(await self._store.list_grants(active_only=True, now=now)) >= self._b.max_active_grants:
             raise ClientRegistrationError("too many active sessions")
+        await self._check_pending_caps(client.client_id, now)
         pending = self._consent_required(client)
         txn = AuthTxn(
             txn_id=secrets.token_urlsafe(32), csrf=secrets.token_urlsafe(16), client_id=client.client_id,
@@ -170,6 +188,16 @@ class OAuthServiceImpl:
             await self._bus.publish(ConsentRequested(at=now, consent_request_id=uuid.uuid4().hex, client_name=client.client_name,
                                                      created_at=txn.created_at, expires_at=txn.expires_at))
         return txn
+
+    async def _check_pending_caps(self, client_id: str, now: datetime) -> None:
+        """H9: refuse (TooManyPendingError, details retry_after_s) before any txn/event is created."""
+        mx, per = self._b.max_pending_txns, self._b.max_pending_txns_per_client
+        n = await self._store.count_txns(now)
+        if n >= mx * GC_PRESSURE:
+            await self._store.delete_expired_txns(now)
+            n = await self._store.count_txns(now)
+        if n >= mx or await self._store.count_txns(now, client_id) >= per:
+            raise TooManyPendingError("too many pending authorizations", retry_after_s=RETRY_AFTER_PENDING_S)
 
     async def get_login(self, txn_id: str) -> AuthTxn | None:
         return await self._store.get_txn(txn_id, self._now())
@@ -207,6 +235,8 @@ class OAuthServiceImpl:
         if not _eq(csrf, txn.csrf):
             await self._failed(now, txn.client_id, "bad_csrf", remote_addr)
             return LoginResult("bad_csrf")
+        if not self._totp.confirmed():  # H8: no TOTP evaluation, no lockout accounting, no event; BridgeLockedError propagates when vault locked
+            raise TotpNotEnrolledError("TOTP not confirmed: run `csb auth totp confirm <code>` on the host")
         wait = await self._retry_after(txn.client_id, now)
         if wait is not None:  # locked: TOTP is never evaluated (no oracle)
             await self._failed(now, txn.client_id, "locked", remote_addr)
@@ -438,17 +468,37 @@ class OAuthServiceImpl:
             if len(gp) + len(cp) != 1 or not target:
                 raise SessionNotFoundError("no unique session matches")
             gids, cid = gp, (cp[0] if cp else None)
-        if cid is not None:
-            n = await self._store.revoke_client(cid, "cli", now)
-            if n == 0:
-                raise SessionNotFoundError("no active sessions for client")
-            await self._bus.publish(SessionRevoked(at=now, grant_id=None, client_id=cid, count=n, reason="cli", actor=actor))
+        if cid is not None:  # H12: grants may be 0; always delete the registration (+ its txns/codes)
+            n = await self._store.revoke_client(cid, "client_deleted", now)
+            await self._store.delete_client(cid)
+            await self._bus.publish(SessionRevoked(at=now, grant_id=None, client_id=cid, count=n, reason="client_deleted", actor=actor))
             return n
         g = gids[0]
         if not await self._store.revoke_grant(g.grant_id, "cli", now):
             raise SessionNotFoundError("session already revoked")
         await self._bus.publish(SessionRevoked(at=now, grant_id=g.grant_id, client_id=g.client_id, count=1, reason="cli", actor=actor))
         return 1
+
+    async def list_clients(self, *, stale_only: bool = False) -> Sequence[ClientRow]:
+        """H12: every registered client (grants incl. revoked/expired counted as "ever")."""
+        now = self._now()
+        grants = await self._store.list_grants(active_only=False, now=now)
+        out = []
+        for c in await self._store.list_clients():
+            mine = [g for g in grants if g.client_id == c.client_id]
+            stale = not mine and (now - c.registered_at).total_seconds() > STALE_CLIENT_S
+            if stale_only and not stale:
+                continue
+            out.append(ClientRow(c.client_id, c.client_name, c.kind, c.registered_at,
+                                 max((g.created_at for g in mine), default=None), len(mine), stale))
+        return out
+
+    async def revoke_stale_clients(self, *, actor: str) -> int:
+        """H12: `csb revoke client --stale --yes`: delete every stale client; returns how many."""
+        rows = await self.list_clients(stale_only=True)
+        for r in rows:
+            await self.revoke(r.client_id, actor=actor)
+        return len(rows)
 
     async def revoke_all(self, reason: RevokeReason, *, actor: str) -> int:
         now = self._now()
@@ -458,7 +508,7 @@ class OAuthServiceImpl:
         return n
 
     async def totp_enrol(self, *, reset: bool, actor: str) -> TotpEnrolment:
-        if not reset and self._totp.confirmed():
+        if not reset and self._totp.confirmed():  # TotpFileVerifier needs the unlocked vault (BridgeLockedError otherwise)
             raise ConfigError("TOTP already enrolled; use reset")
         enrolment = self._totp.enrol(label=self._b.totp_label, account=self._cfg.tunnel.hostname)
         if reset:
@@ -477,4 +527,5 @@ class OAuthServiceImpl:
         await self._store.clear_lockouts()
 
     async def gc(self) -> int:
-        return await self._store.gc(self._now(), self._b.client_idle_gc_days)
+        now = self._now()
+        return await self._store.delete_expired_txns(now) + await self._store.gc(now, self._b.client_idle_gc_days)

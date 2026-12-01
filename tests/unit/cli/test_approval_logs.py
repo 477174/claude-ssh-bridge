@@ -14,7 +14,7 @@ def test_pending_lists_alias_and_argv(cli, svc):
     svc.set_daemon()
     svc.pending = [P1]
     r = cli("pending")
-    assert r.exit_code == 0 and "web-1" in r.stdout and "'rm', 'x'" in r.stdout
+    assert r.exit_code == 0 and "web-1" in r.stdout and "command: rm x" in r.stdout and "argv[1]: x" in r.stdout  # v2 UI: exact argv rows
     assert cli.js("pending")[1]["data"][0]["approval_id"] == "abcdef123456"
 
 
@@ -22,7 +22,7 @@ def test_approve_prefix_shows_argv_and_confirms(cli, svc):
     svc.set_daemon()
     svc.pending = [P1]
     r = cli("approve", "abcdef", input="y\n")
-    assert r.exit_code == 0 and "'rm', 'x'" in r.stdout
+    assert r.exit_code == 0 and "command: rm x" in r.stdout and "argv[1]: x" in r.stdout  # v2 UI: exact argv rows
     assert svc.control_calls[-1] == ("approve", {"id": "abcdef123456"})
 
 

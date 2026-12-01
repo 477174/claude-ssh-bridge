@@ -110,7 +110,7 @@ def approval_ops(ch: CliApprovalChannel) -> Ops:
     """Control-socket ops for `csb pending|approve|deny`. Approver recorded as the verified peer uid."""
     def _view(r: ApprovalRequest) -> dict[str, Any]:
         return {"approval_id": r.approval_id, "request_id": r.request_id, "alias": r.alias,
-                "argv": list(r.argv), "expires_at": r.expires_at.isoformat()}
+                "argv": list(r.argv), "expires_at": r.expires_at.isoformat(), "reason": r.reason}
 
     async def pending(_: dict[str, Any], __: int) -> Sequence[dict[str, Any]]:
         return [_view(r) for r in ch.pending()]

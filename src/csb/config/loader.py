@@ -8,11 +8,12 @@ import pwd
 import re
 import stat
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from csb.config.schema import Config
+from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
 from csb.errors import ConfigError, InsecurePermissionsError
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -118,3 +119,55 @@ def load_config(path: Path, *, check_perms: bool = True, service_uid: int | None
             if sid is not None:
                 check_config_perms(path, sid)
     return cfg
+
+
+def read_config_pointer(pointer: Path = Path(SYSTEM_CONFIG_POINTER), *, owner_uid: int = 0) -> Path | None:
+    """Validated system pointer (H11): regular non-symlink file owned by `owner_uid`, not group/world-writable, one absolute
+    line naming a regular, non-symlink file. Absent pointer => None; present-but-invalid => InsecurePermissionsError/ConfigError."""
+    try:
+        st = os.lstat(pointer)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise InsecurePermissionsError(f"{pointer} is not a regular file", path=str(pointer))
+    if st.st_uid != owner_uid or st.st_mode & 0o022:
+        raise InsecurePermissionsError(f"{pointer} must be root-owned and not group/world-writable", path=str(pointer))
+    lines = [ln for ln in pointer.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if len(lines) != 1 or not lines[0].startswith("/") or _BAD_VALUE_RE.search(lines[0].strip()):
+        raise ConfigError(f"{pointer} must hold exactly one absolute path", path=str(pointer))
+    target = Path(lines[0].strip())
+    if target.is_symlink() or not target.is_file():
+        raise ConfigError(f"{pointer} points to a missing/non-regular/symlink file: {target}", path=str(pointer))
+    return target
+
+
+def config_candidates(explicit: Path | None, env: Mapping[str, str], home: Path | None = None) -> list[Path]:
+    """Ordered candidates: --config > $CSB_CONFIG > ~/.config/csb/config.toml (the pointer comes last, see discover)."""
+    out: list[Path] = []
+    if explicit is not None:
+        out.append(explicit)
+    if env.get("CSB_CONFIG"):
+        out.append(expand(env["CSB_CONFIG"]))
+    base = Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else (home or Path.home()) / ".config"
+    out.append(base / "csb" / "config.toml")
+    return out
+
+
+def discover_config_path(explicit: Path | None = None, env: Mapping[str, str] | None = None, *, home: Path | None = None,
+                         pointer: Path = Path(SYSTEM_CONFIG_POINTER), pointer_owner_uid: int = 0,
+                         require: bool = False) -> Path:
+    """--config > $CSB_CONFIG > user config (if it exists) > validated system pointer. Explicit/env paths win even if absent.
+    Nothing found: the user default path (`require=False`) or ConfigError listing every path tried."""
+    env = os.environ if env is None else env
+    cands = config_candidates(explicit, env, home)
+    for c in cands[:-1]:
+        return c  # explicit or env: honoured as given (load reports "not found")
+    user = cands[-1]
+    if user.is_file():
+        return user
+    ptr = read_config_pointer(pointer, owner_uid=pointer_owner_uid)
+    if ptr is not None:
+        return ptr
+    if require:
+        raise ConfigError("no config found; tried: " + ", ".join(str(p) for p in [user, pointer]))
+    return user

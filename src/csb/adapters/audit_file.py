@@ -1,12 +1,12 @@
 """JSONL append-only audit sink with sha256 hash chain, redaction, fsync, 0600 perms."""
 from __future__ import annotations
 
+import array
 import asyncio
 import fcntl
 import json
 import os
 import re
-import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -20,17 +20,26 @@ from csb.ports import AuditRecord, AuditVerifyReport
 _ROT = re.compile(r"\.(\d{6})$")
 
 
-def _flag(path: Path, on: bool) -> None:
-    """Best-effort append-only attribute (Linux chattr +a / macOS chflags sappnd)."""
-    cmd = (
-        ["chflags", "sappnd" if on else "nosappnd", str(path)]
-        if sys.platform == "darwin"
-        else ["chattr", "+a" if on else "-a", str(path)]
-    )
+FS_IOC_GETFLAGS = 0x80086601  # linux generic; read-only probe (no subprocess)
+FS_APPEND_FL = 0x20
+
+
+def _append_only(path: Path) -> bool | None:
+    """True/False = `a` attribute set/unset; None = unknown (non-linux, tmpfs/9p without attrs, unreadable)."""
+    if sys.platform != "linux":
+        return None
     try:
-        subprocess.run(cmd, capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        buf = array.array("i", [0])
+        fcntl.ioctl(fd, FS_IOC_GETFLAGS, buf, True)
+        return bool(buf[0] & FS_APPEND_FL)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def _to_line(r: AuditRecord) -> str:
@@ -59,16 +68,26 @@ class FileAuditSink:
         self._max = max_arg_chars
         self._fsync = fsync
         self._rotate_bytes = rotate_mb * 1024 * 1024
-        self._flag = append_only_flag
+        self._flag = append_only_flag  # kept for compatibility; csb cannot set +a itself (`csb service harden` seals segments)
         self._lock = asyncio.Lock()
         self._head: tuple[int, str] | None = None  # informational only
 
     # ---- files ----
+    def _first_seq(self, p: Path) -> float:
+        try:
+            with p.open("rb") as f:
+                ln = f.readline()
+            return int(json.loads(ln)["seq"]) if ln.strip() else float("inf")
+        except (OSError, ValueError, KeyError, TypeError):
+            return float("inf")
+
     def _files(self) -> list[Path]:
-        rot = sorted(
-            p for p in self._path.parent.glob(self._path.name + ".*") if _ROT.search(p.name)
-        )
-        return [*rot, *([self._path] if self._path.exists() else [])]
+        """Segments oldest first: `<name>` (first segment) then `<name>.<n>`; legacy renamed layouts ordered by first seq.
+        The active segment is the last one."""
+        cand = [p for p in self._path.parent.glob(self._path.name + ".*") if _ROT.search(p.name)]
+        if self._path.exists():
+            cand.append(self._path)
+        return sorted(cand, key=lambda p: (self._first_seq(p), p.name))
 
     def _lines(self) -> list[str]:
         out: list[str] = []
@@ -118,33 +137,44 @@ class FileAuditSink:
             return v
         return redact(str(v), self._patterns, self._max)
 
-    def _rotate_if_needed(self) -> None:
+    def _next_segment(self, files: list[Path]) -> Path:
+        nums = [int(m.group(1)) for p in files if (m := _ROT.search(p.name))]
+        return self._path.with_name(f"{self._path.name}.{(max(nums, default=0) + 1):06d}")
+
+    def _active(self) -> Path:
+        """Active segment; rotation (H7) only ever starts a NEW file: nothing is renamed, truncated or rewritten, so
+        sealed segments (chattr +a / +i) stay valid and the chain continues via prev_hash."""
+        files = self._files()
+        if not files:
+            return self._path
+        last = files[-1]
         try:
-            size = self._path.stat().st_size
+            if last.stat().st_size >= self._rotate_bytes:
+                return self._next_segment(files)
         except FileNotFoundError:
-            return
-        if size < self._rotate_bytes:
-            return
-        nums = [int(m.group(1)) for p in self._files() if (m := _ROT.search(p.name))]
-        dest = self._path.with_name(f"{self._path.name}.{(max(nums, default=0) + 1):06d}")
-        if self._flag:
-            _flag(self._path, False)
-        os.rename(self._path, dest)
-        if self._flag:
-            _flag(dest, True)
+            pass
+        return last
 
     def _write(self, line: str) -> None:
-        new = not self._path.exists()
-        fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        target = self._active()
+        for attempt in (0, 1):
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                break
+            except PermissionError:  # sealed (e.g. immutable) active segment: continue in a new segment
+                if attempt:
+                    raise
+                target = self._next_segment(self._files())
         try:
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except PermissionError:  # +a segment: owner cannot chmod; mode is already set
+                pass
             os.write(fd, (line + "\n").encode("utf-8"))
             if self._fsync:
                 os.fsync(fd)
         finally:
             os.close(fd)
-        if new and self._flag:
-            _flag(self._path, True)
 
     # ---- port ----
     def _append_locked(self, event_type: str, payload: Mapping[str, Any]) -> AuditRecord:
@@ -155,7 +185,6 @@ class FileAuditSink:
             os.fchmod(lfd, 0o600)
             fcntl.flock(lfd, fcntl.LOCK_EX)
             clean = self._clean(json.loads(json.dumps(payload, default=str)))
-            self._rotate_if_needed()
             last, prev = self._load_head()
             seq, ts = last + 1, datetime.now(UTC)
             rec = AuditRecord(
@@ -192,3 +221,19 @@ class FileAuditSink:
     @property
     def head_hash(self) -> str:
         return self._load_head()[1]
+
+    def segments(self) -> Sequence[Mapping[str, Any]]:
+        files = self._files()
+        return [{"path": str(p), "append_only": _append_only(p), "active": i == len(files) - 1} for i, p in enumerate(files)]
+
+    def recent(self, event_types: Sequence[str], since: datetime) -> Sequence[AuditRecord]:
+        want = set(event_types)
+        out = []
+        for ln in self._lines():
+            try:
+                r = _from_line(ln)
+            except (ValueError, KeyError, TypeError):
+                continue
+            if r.event_type in want and r.ts >= since:
+                out.append(r)
+        return out

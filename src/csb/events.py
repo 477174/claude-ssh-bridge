@@ -113,6 +113,7 @@ class AccessDenied(Event):
     reason_code: str  # invalid_token | access_denied
     remote_addr: str | None = None
     email: str | None = None
+    suppressed: int = 0  # A9: rate-suppressed lines aggregated into this one
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -161,6 +162,7 @@ class TokenReuseDetected(Event):  # presented a used code or already-rotated ref
     grant_id: str
     client_id: str
     token_kind: Literal["authorization_code", "refresh_token"]
+    remote_addr: str | None = None  # H7
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -171,11 +173,51 @@ class LoginFailed(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class TicketIssued(Event):  # H1: one-time gate ticket minted; NEVER carries mac/key. producer=ExecuteCommand, consumer=audit
+    alias: str
+    nonce: str
+    expires_at: datetime
+    approval_id: str | None  # None => ssh_read on an alias with read_without_approval
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TicketKeyRotated(Event):  # H1/H4: key rotated or destroyed (panic). producer=TargetAdmin/Panic, consumer=audit
+    alias: str | None  # None = all
+    action: Literal["rotated", "destroyed"]
+    actor: str = "cli"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InlineApprovalIgnored(Event):  # H2: a non-grant channel (elicitation) answered "approve" and was ignored. producer=RequestApproval, consumer=audit
+    approval_id: str
+    alias: str
+    channel: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BridgeUnlocked(Event):  # H14: vault decrypted into memory, agent started. NEVER carries passphrase/key material. producer=Vault/Facade.on, consumer=audit
+    actor: str = "cli"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BridgeLocked(Event):  # H14: in-memory secrets wiped, agent killed, tmpfs credential deleted. producer=Vault/Facade/Panic/Idle, consumer=audit
+    reason: Literal["off", "idle", "panic", "stop", "cli"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UnlockFailed(Event):  # H14: wrong passphrase / refused while rate-limited. NEVER carries the attempt. producer=Vault, consumer=audit
+    attempt: int  # consecutive failures
+    locked_until: datetime | None = None
+    peer_uid: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LoginLockedOut(Event):
     scope: Literal["client", "global"]
     client_id: str | None
     locked_until: datetime
     level: int  # consecutive lockouts (duration = base_s * 2**(level-1), capped)
+    remote_addr: str | None = None  # H7
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -193,6 +235,7 @@ class ConsentRequested(Event):  # a login awaits CLI consent; NEVER carries the 
     client_name: str
     created_at: datetime
     expires_at: datetime
+    remote_addr: str | None = None  # H7 (requester IP, shown by `csb consent`)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -206,5 +249,6 @@ ALL_EVENTS: tuple[type[Event], ...] = (
     ApprovalDenied, ApprovalExpired, CommandStarted, CommandCompleted, CommandFailed,
     BridgeEnabled, BridgeDisabled, PanicTriggered, AccessDenied, ConfigDriftDetected, RateLimitHit,
     OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
-    LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested, ConsentDenied,
+    LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested, ConsentDenied, TicketIssued, TicketKeyRotated,
+    InlineApprovalIgnored, BridgeUnlocked, BridgeLocked, UnlockFailed,
 )

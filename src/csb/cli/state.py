@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import Awaitable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
 import click
 import typer
 
+from csb.cli import ui
 from csb.cli.runtime import Confirm, Runtime, real_runtime
+from csb.cli.ui.tables import render_table
 from csb.config.schema import Config
 from csb.errors import CsbError, UserAbortError
 
@@ -61,11 +65,21 @@ class State:
         return asyncio.run(_await())
 
     # ---- output ----
-    def out(self, data: Any, text: str | None = None) -> None:
+    def view(self, *, err: bool = False) -> ui.Ui:
+        return ui.make_console(sys.stderr if err else sys.stdout)
+
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+    def out(self, data: Any, text: str | None = None, *, kind: str | None = None) -> None:
         if self.json:
             typer.echo(json.dumps({"ok": True, "data": data}, default=str, sort_keys=True))
-        elif text is not None and not self.quiet:
-            typer.echo(text.rstrip("\n"))
+        elif self.quiet:
+            return
+        elif kind in ui.RENDERERS:
+            ui.RENDERERS[kind](self.view(), data, self.now())
+        elif text is not None:
+            ui.render_generic(self.view(), text)
 
     def info(self, msg: str) -> None:
         if not self.json and not self.quiet:
@@ -76,9 +90,7 @@ class State:
             typer.echo(msg, err=True)
 
     def table(self, rows: Sequence[Sequence[str]], header: Sequence[str]) -> str:
-        allrows = [list(header), *[[str(c) for c in r] for r in rows]]
-        w = [max(len(r[i]) for r in allrows) for i in range(len(header))]
-        return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in allrows)
+        return render_table(self.view(), rows, header)
 
     def confirm(self, prompt: str, *, assume_yes: bool = False) -> bool:
         """Default-no confirmation. `assume_yes` (only where the spec allows) short-circuits."""
@@ -86,11 +98,16 @@ class State:
             return True
         return bool(typer.confirm(prompt, default=False))
 
+    def show_plan(self, title: str, text: str) -> None:
+        """Plan/preview shown before a confirmation (panel on TTY, plain lines otherwise) on stderr."""
+        u = self.view(err=True)
+        ui.panels.draw_section(u, ui.panels.Section(title, [ui.panels.Row("", ln) for ln in text.splitlines()], empty="-"))
+
     def fail(self, e: CsbError) -> typer.Exit:
         if self.json:
             typer.echo(json.dumps({"ok": False, "error": {"code": e.code, "message": str(e)}}, sort_keys=True))
         else:
-            typer.echo(f"error[{e.code}]: {e}", err=True)
+            ui.render_failure(self.view(err=True), e.code, str(e))
         return typer.Exit(e.exit_code)
 
     @contextmanager

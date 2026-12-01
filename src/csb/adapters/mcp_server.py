@@ -2,8 +2,11 @@
 Tools delegate to the ToolFacade port (csb.ports; implemented by the application layer); no use-case logic here."""
 from __future__ import annotations
 
+import ipaddress
 import json
+import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
+from datetime import datetime
 from typing import Any
 
 import uvicorn
@@ -22,7 +25,24 @@ from csb.events import AccessDenied
 from csb.ports import AccessClaims, AccessVerifier, Clock, ToolFacade
 
 CLAIMS_KEY = "csb.claims"
+REMOTE_ADDR_KEY = "csb.remote_addr"  # resolved client IP (H7); read by the login adapter
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
+LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
+CF_IP_HEADER = "cf-connecting-ip"
+DENY_401_INTERVAL_S = 10  # H9: at most one audited unauthenticated-401 line per remote_addr per interval
+MAX_THROTTLE_KEYS = 1024
+log = logging.getLogger("csb.mcp")
+
+
+def resolve_remote_addr(peer: str | None, headers: Mapping[str, str], *, trust_cf_connecting_ip: bool, tunnel_provider: str) -> str | None:
+    """H7: `cf-connecting-ip` is honoured ONLY from a loopback TCP peer (the local cloudflared) with provider cloudflare and the flag set,
+    and only when it parses as an IP; every other case yields the TCP peer."""
+    if not (trust_cf_connecting_ip and tunnel_provider == "cloudflare" and peer in LOOPBACK_PEERS):
+        return peer
+    try:
+        return str(ipaddress.ip_address(headers.get(CF_IP_HEADER, "").strip()))
+    except ValueError:
+        return peer
 
 
 Publish = Callable[[AccessDenied], Awaitable[None]]
@@ -41,7 +61,10 @@ class AuthMiddleware:
     def __init__(self, app: ASGIApp, *, verifier: AccessVerifier,
                  extract: Callable[[Mapping[str, str]], str | None], public_hostname: str,
                  clock: Clock, publish: Publish | None = None, public_paths: Collection[str] = (),
-                 resource_metadata_url: str | None = None) -> None:
+                 resource_metadata_url: str | None = None, trust_cf_connecting_ip: bool = False,
+                 tunnel_provider: str = "none") -> None:
+        self.trust_cf, self.provider = trust_cf_connecting_ip, tunnel_provider
+        self._last401: dict[str, tuple[datetime | None, int]] = {}  # remote_addr -> (last audited at, suppressed since)
         self.app, self.verifier, self.extract = app, verifier, extract
         self.public_paths = frozenset(public_paths)  # exact paths served without a bearer (OAuth endpoints); Host check still applies
         self.challenge = (f'Bearer resource_metadata="{resource_metadata_url}", scope="{OAUTH_SCOPE}"'
@@ -57,6 +80,9 @@ class AuthMiddleware:
             await _respond(send, 403, "forbidden")
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        client = scope.get("client")
+        scope[REMOTE_ADDR_KEY] = resolve_remote_addr(client[0] if client else None, headers, trust_cf_connecting_ip=self.trust_cf,
+                                                     tunnel_provider=self.provider)
         if _host_only(headers.get("host", "")) not in self.hosts:
             await self._deny(scope, send, 421, "access_denied", None, "misdirected")
             return
@@ -81,13 +107,30 @@ class AuthMiddleware:
         scope[CLAIMS_KEY] = claims
         await self.app(scope, receive, send)
 
+    def _audit_401(self, remote: str | None) -> int | None:
+        """H9: None while the 401 line for `remote` is throttled (counted); otherwise the number of lines suppressed since the
+        last audited one (carried by AccessDenied.suppressed, A9)."""
+        now = self.clock.now()
+        key = remote or "-"
+        last, suppressed = self._last401.get(key, (None, 0))
+        if last is not None and (now - last).total_seconds() < DENY_401_INTERVAL_S:
+            self._last401[key] = (last, suppressed + 1)
+            return None
+        if suppressed:
+            log.warning("suppressed %d unauthenticated 401 audit lines for %s", suppressed, key)
+        if len(self._last401) >= MAX_THROTTLE_KEYS:
+            self._last401.clear()
+        self._last401[key] = (now, 0)
+        return suppressed
+
     async def _deny(self, scope: Scope, send: Send, status: int, code: str,
                     email: str | None, msg: str) -> None:
-        if self.publish is not None:
-            client = scope.get("client")
+        remote = scope.get(REMOTE_ADDR_KEY)
+        skipped = 0 if status != 401 else self._audit_401(remote)
+        if self.publish is not None and skipped is not None:
             try:
-                await self.publish(AccessDenied(at=self.clock.now(), reason_code=code,
-                                                remote_addr=client[0] if client else None, email=email))
+                await self.publish(AccessDenied(at=self.clock.now(), reason_code=code, remote_addr=remote, email=email,
+                                                suppressed=skipped))
             except Exception:  # noqa: BLE001, S110  # fail-closed: audit/notify failure must not open the gate
                 pass  # audit/notify failure must not open the gate
         www = None
@@ -171,7 +214,8 @@ def build_mcp(facade: ToolFacade, server: ServerCfg, public_hostname: str) -> Fa
 def build_app(facade: ToolFacade, *, server: ServerCfg, auth: AuthCfg, verifier: AccessVerifier,
               extract: Callable[[Mapping[str, str]], str | None], public_hostname: str,
               clock: Clock, publish: Publish | None = None, oauth_routes: list[Route] | None = None,
-              public_paths: Collection[str] | None = None, resource_metadata_url: str | None = None) -> Starlette:
+              public_paths: Collection[str] | None = None, resource_metadata_url: str | None = None,
+              trust_cf_connecting_ip: bool = False, tunnel_provider: str = "none") -> Starlette:
     app = build_mcp(facade, server, public_hostname).streamable_http_app()
     if oauth_routes:
         app.router.routes.extend(oauth_routes)
@@ -179,7 +223,8 @@ def build_app(facade: ToolFacade, *, server: ServerCfg, auth: AuthCfg, verifier:
             public_paths = {r.path for r in oauth_routes}
     app.add_middleware(AuthMiddleware, verifier=verifier, extract=extract,
                        public_hostname=public_hostname, clock=clock, publish=publish,
-                       public_paths=public_paths or (), resource_metadata_url=resource_metadata_url)
+                       public_paths=public_paths or (), resource_metadata_url=resource_metadata_url,
+                       trust_cf_connecting_ip=trust_cf_connecting_ip, tunnel_provider=tunnel_provider)
     return app
 
 

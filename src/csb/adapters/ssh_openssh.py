@@ -10,11 +10,17 @@ import re
 import shlex
 import signal
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from csb.config.schema import GATE_WIRE_VERSION, AliasCfg, SshCfg
-from csb.errors import AliasNotAllowedError, HostKeyMismatchError, SshError, SshTimeoutError
+from csb.errors import (
+    AliasNotAllowedError,
+    BridgeLockedError,
+    HostKeyMismatchError,
+    SshError,
+    SshTimeoutError,
+)
 from csb.ports import SshRequest, SshResult
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -30,22 +36,33 @@ _HOSTKEY_MARKERS = (
 _KILL_GRACE_S = 2.0
 
 
-def encode_remote_command(argv: tuple[str, ...] | list[str]) -> str:
-    """Wire format: `csb-gate v1 <hex(arg)>...` (only [0-9a-f ] reaches the remote login shell), shlex-joined."""
+_TICKET_RE = re.compile(r"^[0-9a-f-]+$")
+
+
+def encode_remote_command(argv: tuple[str, ...] | list[str], ticket: str) -> str:
+    """Wire v2: `csb-gate v2 <ticket> <hex(arg)>...` (only [0-9a-f -] reaches the remote login shell), shlex-joined."""
     if not argv:
         raise SshError("empty argv")
+    if not ticket or not _TICKET_RE.fullmatch(ticket):
+        raise SshError("ticket missing or malformed")
     for a in argv:
         if a == "" or "\0" in a:
             raise SshError("argv items must be non-empty and NUL-free")
-    return shlex.join([GATE_CMD, GATE_VERSION, *(a.encode().hex() for a in argv)])
+    return shlex.join([GATE_CMD, GATE_VERSION, ticket, *(a.encode().hex() for a in argv)])
 
 
-def scrubbed_env() -> dict[str, str]:
-    return {
+PING_COMMAND = shlex.join([GATE_CMD, GATE_VERSION, "ping"])
+
+
+def scrubbed_env(agent_sock: str | None = None) -> dict[str, str]:
+    env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", "/"),
         "LANG": os.environ.get("LANG", "C"),
     }
+    if agent_sock:
+        env["SSH_AUTH_SOCK"] = agent_sock
+    return env
 
 
 def kill_group(pid: int) -> None:
@@ -54,7 +71,8 @@ def kill_group(pid: int) -> None:
 
 
 async def run_capped(
-    argv: list[str], *, timeout_s: float, max_bytes: int, stdin_data: bytes | None = None
+    argv: list[str], *, timeout_s: float, max_bytes: int, stdin_data: bytes | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes, bytes, bool, int]:
     """Spawn argv (no shell) in its own session; stream-cap combined output; kill the whole group on timeout/cap.
     Returns (rc, stdout, stderr, truncated, duration_ms). Raises SshTimeoutError."""
@@ -64,7 +82,7 @@ async def run_capped(
         stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=scrubbed_env(),
+        env=dict(env) if env is not None else scrubbed_env(),
         start_new_session=True,
     )
     out = bytearray()
@@ -122,7 +140,10 @@ def fingerprint_sha256(key_b64: str) -> str:
 class OpenSshExecutor:
     """`ssh_config_path` = csb-generated fragment (Host <alias> blocks), used with -F; user's ~/.ssh/config never read."""
 
-    def __init__(self, ssh: SshCfg, aliases: Mapping[str, AliasCfg], ssh_config_path: Path) -> None:
+    def __init__(self, ssh: SshCfg, aliases: Mapping[str, AliasCfg], ssh_config_path: Path,
+                 agent_sock: Callable[[], str | None] = lambda: None) -> None:
+        """`agent_sock`: current private-agent socket (probe has no SshRequest; SshAgent.socket_path)."""
+        self._agent_sock = agent_sock
         self._ssh = ssh
         self._aliases = aliases
         self._config = Path(ssh_config_path)
@@ -132,7 +153,7 @@ class OpenSshExecutor:
             raise AliasNotAllowedError(f"alias not allowed: {alias!r}")
         return self._aliases[alias]
 
-    def build_argv(self, alias: str, remote_command: str) -> list[str]:
+    def build_argv(self, alias: str, remote_command: str, agent_sock: str | None = None) -> list[str]:
         self._check_alias(alias)
         known = str(Path(self._ssh.known_hosts_path).expanduser())
         return [
@@ -140,7 +161,7 @@ class OpenSshExecutor:
             "-F", str(self._config),
             "-a", "-x", "-T",
             "-o", "BatchMode=yes",
-            "-o", "IdentitiesOnly=yes",
+            *(["-o", f"IdentityAgent={agent_sock}", "-o", "IdentitiesOnly=no"] if agent_sock else ["-o", "IdentitiesOnly=yes"]),
             "-o", "StrictHostKeyChecking=yes",
             "-o", f"UserKnownHostsFile={known}",
             "-o", "GlobalKnownHostsFile=/dev/null",
@@ -153,9 +174,15 @@ class OpenSshExecutor:
         ]
 
     async def run(self, req: SshRequest) -> SshResult:
-        remote = encode_remote_command(req.argv)
-        argv = self.build_argv(req.alias, remote)
-        rc, out, err, trunc, ms = await run_capped(argv, timeout_s=req.timeout_s, max_bytes=req.max_output_bytes)
+        self._check_alias(req.alias)
+        if not req.agent_sock:  # H14: no agent => vault locked; never fall back to a key file
+            raise BridgeLockedError("bridge is locked: no ssh agent")
+        if req.ticket is None:  # H1: the gate refuses ticketless commands; fail before spawning ssh
+            raise SshError("ticket required")
+        remote = encode_remote_command(req.argv, req.ticket)
+        argv = self.build_argv(req.alias, remote, req.agent_sock)
+        rc, out, err, trunc, ms = await run_capped(
+            argv, timeout_s=req.timeout_s, max_bytes=req.max_output_bytes, env=scrubbed_env(req.agent_sock))
         stderr = err.decode(errors="replace")
         if rc == 255:
             if any(m in stderr for m in _HOSTKEY_MARKERS):
@@ -165,9 +192,13 @@ class OpenSshExecutor:
         return SshResult(rc, out.decode(errors="replace"), stderr, trunc, ms)
 
     async def probe(self, alias: str) -> SshResult:
-        argv = self.build_argv(alias, shlex.join([GATE_CMD, GATE_VERSION]))
+        self._check_alias(alias)
+        sock = self._agent_sock()
+        if not sock:
+            raise BridgeLockedError("bridge is locked: no ssh agent")
+        argv = self.build_argv(alias, PING_COMMAND, sock)
         rc, out, err, trunc, ms = await run_capped(
-            argv, timeout_s=self._ssh.connect_timeout_s + 10, max_bytes=4096
+            argv, timeout_s=self._ssh.connect_timeout_s + 10, max_bytes=4096, env=scrubbed_env(sock)
         )
         stderr = err.decode(errors="replace")
         if rc == 255 and any(m in stderr for m in _HOSTKEY_MARKERS):
