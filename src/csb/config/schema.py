@@ -219,6 +219,18 @@ class TicketCfg(_M):
     key_dir: str = "~/.local/state/csb/tickets"  # <alias>.key, 64 hex chars, 0600, dir 0700 (service user)
 
 
+class VaultCfg(_M):
+    """H14: secrets at rest are AES-256-GCM encrypted under a DEK wrapped by scrypt(passphrase). Passphrase never in config/env/args."""
+    dir: str = "~/.local/state/csb/vault"  # vault.json (salt, kdf params, wrapped DEK) + <name>.enc, dir 0700, files 0600
+    runtime_dir: str = ""  # "" => $XDG_RUNTIME_DIR/csb (tmpfs, 0700); holds agent.sock + tunnel credential only while ON
+    scrypt_log2_n: int = Field(17, ge=15, le=22)  # N=2**17, r=8, p=1 (~128 MiB, ~0.5 s); params stored in vault.json, read from there on unlock
+    min_passphrase_len: int = Field(12, ge=10)
+    min_entropy_bits: int = Field(50, ge=40)  # estimated (length x charset-class + banned list); violation => WeakPassphraseError
+    unlock_max_failures: int = Field(5, ge=1, le=20)  # consecutive wrong passphrases before lockout
+    unlock_lockout_s: int = Field(60, ge=10)  # doubles per consecutive lockout, capped at 3600; in-memory + audited
+    agent_bin: str = "ssh-agent"
+
+
 class AuditCfg(_M):
     path: str = "~/.local/state/csb/audit.jsonl"
     fsync: bool = True
@@ -238,6 +250,7 @@ class Config(_M):
     policy: PolicyCfg = PolicyCfg()
     approval: ApprovalCfg = ApprovalCfg()
     ticket: TicketCfg = TicketCfg()
+    vault: VaultCfg = VaultCfg()
     audit: AuditCfg = AuditCfg()
     aliases: dict[str, AliasCfg] = Field(default_factory=dict)  # key = ssh alias name (allowlist)
 

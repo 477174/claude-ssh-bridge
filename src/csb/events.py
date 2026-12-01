@@ -194,6 +194,23 @@ class InlineApprovalIgnored(Event):  # H2: a non-grant channel (elicitation) ans
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class BridgeUnlocked(Event):  # H14: vault decrypted into memory, agent started. NEVER carries passphrase/key material. producer=Vault/Facade.on, consumer=audit
+    actor: str = "cli"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BridgeLocked(Event):  # H14: in-memory secrets wiped, agent killed, tmpfs credential deleted. producer=Vault/Facade/Panic/Idle, consumer=audit
+    reason: Literal["off", "idle", "panic", "stop", "cli"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UnlockFailed(Event):  # H14: wrong passphrase / refused while rate-limited. NEVER carries the attempt. producer=Vault, consumer=audit
+    attempt: int  # consecutive failures
+    locked_until: datetime | None = None
+    peer_uid: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LoginLockedOut(Event):
     scope: Literal["client", "global"]
     client_id: str | None
@@ -232,5 +249,5 @@ ALL_EVENTS: tuple[type[Event], ...] = (
     BridgeEnabled, BridgeDisabled, PanicTriggered, AccessDenied, ConfigDriftDetected, RateLimitHit,
     OAuthClientRegistered, AuthorizationGranted, TokenIssued, TokenRefreshed, TokenReuseDetected,
     LoginFailed, LoginLockedOut, SessionRevoked, ConsentRequested, ConsentDenied, TicketIssued, TicketKeyRotated,
-    InlineApprovalIgnored,
+    InlineApprovalIgnored, BridgeUnlocked, BridgeLocked, UnlockFailed,
 )

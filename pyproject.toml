@@ -12,6 +12,7 @@ dependencies = [
   "uvicorn>=0.30",
   "platformdirs>=4.2",
   "tomli-w>=1.0",
+  "cryptography>=42",  # H14 vault AES-GCM (already in uv.lock via pyjwt[crypto])
   "segno>=1.6",  # terminal QR for TOTP enrolment (zero-dependency); TOTP itself = stdlib hmac (no pyotp)
 ]
 

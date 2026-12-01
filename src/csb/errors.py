@@ -32,6 +32,9 @@ class ConsentNotFoundError(CsbError): code = "consent_not_found"; exit_code = 18
 class SessionNotFoundError(CsbError): code = "session_not_found"; exit_code = 19
 class TicketError(CsbError): code = "ticket_error"; exit_code = 25  # H1: ticket key missing/unreadable on the bridge side => no command can be sent (fail closed)
 class TooManyPendingError(CsbError): code = "too_many_pending"; exit_code = 26  # H9: pending authorization transactions cap (per client / global) => 429 temporarily_unavailable
+class BridgeLockedError(CsbError): code = "bridge_locked"; exit_code = 27  # H14: vault locked (boot/off/panic); `csb on` with the passphrase required
+class UnlockFailedError(CsbError): code = "unlock_failed"; exit_code = 28  # H14: wrong passphrase or rate-limited; details: retry_after_s; never says which secret/why
+class WeakPassphraseError(CsbError): code = "weak_passphrase"; exit_code = 29  # H14: set-passphrase below min length/entropy
 class SshError(CsbError): code = "ssh_error"; exit_code = 20
 class SshTimeoutError(SshError): code = "ssh_timeout"; exit_code = 21
 class HostKeyMismatchError(SshError): code = "host_key_mismatch"; exit_code = 22

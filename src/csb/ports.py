@@ -17,6 +17,7 @@ class SshRequest:
     argv: tuple[str, ...]
     timeout_s: int
     max_output_bytes: int
+    agent_sock: str | None = None  # H14: SshExecutor sets SSH_AUTH_SOCK=<this>, IdentitiesOnly, no IdentityFile; None while locked => BridgeLockedError
     ticket: str | None = None  # H1: wire ticket from TicketMinter.mint; None only for ping. The adapter sends `csb-gate v2 <ticket> <hex>...`
 
 
@@ -152,7 +153,7 @@ class TicketMinter(Protocol):
     """H1. Mints one-time execution tickets for the target gate. Per-alias secret in cfg.ticket.key_dir (0600). Wire contract: docs/CONTRACT-AMENDMENT-7.md §1.
     ticket = "<iat>-<exp>-<nonce32>-<reqhash64>-<mac64>" ([0-9a-f-] only; iat/exp decimal epoch seconds; reqhash = sha256 hex of the approval/request id; mac = HMAC-SHA256 hex)."""
     def mint(self, alias: str, argv: tuple[str, ...], request_hash: str) -> str:
-        """Raises TicketError when the key is missing/unreadable (fail closed). Never logs key or ticket MAC."""
+        """H14: key comes from SecretVault.get("ticket/<alias>") (BridgeLockedError when locked). Raises TicketError when the key is missing/unreadable (fail closed). Never logs key or ticket MAC."""
         ...
 
     def rotate(self, alias: str) -> str:
@@ -162,6 +163,62 @@ class TicketMinter(Protocol):
     def destroy(self, alias: str | None = None) -> None:
         """Delete bridge-side key(s) (panic). After this no ticket can be minted: fail closed."""
         ...
+
+
+@runtime_checkable
+class SecretVault(Protocol):
+    """H14. Encrypted-at-rest secrets (bridge SSH key, per-alias ticket keys, TOTP secret, tunnel credential).
+    Crypto: scrypt (stdlib hashlib) derives KEK from passphrase; KEK wraps a random 32-byte DEK; each secret = AES-256-GCM(DEK, nonce12, AAD=name) via `cryptography` (AESGCM). No homemade primitives.
+    Plaintext only in process memory (bytearray, best-effort zeroed on lock) or the 0600 tmpfs credential file. Never logged/serialised."""
+    @property
+    def unlocked(self) -> bool: ...
+
+    def init(self, passphrase: str) -> None:
+        """Create vault.json. Raises WeakPassphraseError (len/entropy/banned) or CsbError if it exists."""
+        ...
+
+    def unlock(self, passphrase: str, *, peer_uid: int | None = None) -> None:
+        """Derive KEK, unwrap DEK, load every secret into memory. Raises UnlockFailedError (details retry_after_s) on wrong passphrase/rate limit (publishes UnlockFailed); constant-time-ish, same error for all causes. Publishes BridgeUnlocked."""
+        ...
+
+    def lock(self, reason: Literal["off", "idle", "panic", "stop", "cli"]) -> None:
+        """Idempotent. Wipe DEK + secrets, publish BridgeLocked. Callers also stop SshAgent and delete the tmpfs credential."""
+        ...
+
+    def get(self, name: str) -> bytes:
+        """Names: "ssh_key", "ticket/<alias>", "totp", "tunnel_credential". Raises BridgeLockedError when locked, CsbError when absent."""
+        ...
+
+    def put(self, name: str, secret: bytes) -> None:
+        """Encrypt + atomically write <dir>/<name>.enc (0600). Requires unlocked (or init flow)."""
+        ...
+
+    def change_passphrase(self, old: str, new: str) -> None:
+        """Rewrap DEK only (secrets untouched). Applies the same strength rules."""
+        ...
+
+    def migrate_plaintext(self, paths: dict[str, str]) -> list[str]:
+        """`csb secrets encrypt`: name->plaintext path; encrypt, fsync, verify decrypt, then overwrite-and-unlink the plaintext (best-effort secure delete; documented as not guaranteed on CoW/SSD). Returns names migrated."""
+        ...
+
+    def plaintext_leftovers(self) -> list[str]:
+        """Doctor: configured secret paths that still exist unencrypted (=> FAIL)."""
+        ...
+
+
+@runtime_checkable
+class SshAgent(Protocol):
+    """H14. Private ssh-agent spawned by the bridge (never the user's agent). Socket <vault.runtime_dir>/agent.sock (dir 0700, sock 0600). `ssh-agent -a <sock> -t <idle_window_s> -D`."""
+    def start(self, key: bytes, lifetime_s: int) -> str:
+        """Spawn agent, load key via stdin-fed ssh-add (no key file on disk), return socket path. Raises SshError on failure."""
+        ...
+
+    def stop(self) -> None:
+        """Kill agent, remove socket. Idempotent."""
+        ...
+
+    @property
+    def socket_path(self) -> str | None: ...
 
 
 @runtime_checkable
