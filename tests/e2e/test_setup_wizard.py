@@ -1,5 +1,5 @@
 """`csb setup` end to end. (a) pty run of the real wizard (run_setup + TtyPrompter + SetupRunner) against the fake host world;
-(b) docker: `csb setup --yes ...` in the csb container against the sshd targets (scenario `setup_wizard`, tests/e2e/setup_scenario.sh)."""
+(b) docker: `csb setup --yes ...` in the csb container against the sshd targets (docker/compose.setup.yml, docker/setup-sim/scenario.py)."""
 from __future__ import annotations
 
 import os
@@ -177,12 +177,12 @@ def test_non_root_refused(tmp_path):
 
 
 # ---- (b) docker -------------------------------------------------------------------------------------------------------------------
-SETUP_COMPOSE = ["-f", str(ROOT / "docker/compose.e2e.yml"), "-f", str(ROOT / "docker/compose.setup.yml")]
+SETUP_COMPOSE = ["-f", str(ROOT / "docker/compose.setup.yml")]
 
 
 def test_docker_setup_wizard_reaches_done_and_exec_works():
     docker = require_bin("docker")
-    env = {**os.environ, "CSB_E2E_PROFILE": "builtin"}
+    env = dict(os.environ)
     try:
         p = subprocess.run([docker, "compose", *SETUP_COMPOSE, "up", "--build", "--abort-on-container-exit", "--exit-code-from", "setup-sim"],
                            capture_output=True, text=True, cwd=ROOT, timeout=1500, check=False, env=env)
@@ -191,5 +191,6 @@ def test_docker_setup_wizard_reaches_done_and_exec_works():
                        capture_output=True, cwd=ROOT, check=False, env=env)
     log = p.stdout + p.stderr
     require("SETUP_SCENARIO" in log, "setup scenario did not run:\n" + log[-3000:])
-    assert "SETUP_SCENARIO wizard_done PASS" in log, log[-4000:]
+    assert "SETUP_SCENARIO wizard_done PASS" in log, log[-6000:]
+    assert "SETUP_SCENARIO second_run_check PASS" in log, log[-4000:]
     assert "SETUP_SCENARIO exec_via_bridge PASS" in log, log[-4000:]

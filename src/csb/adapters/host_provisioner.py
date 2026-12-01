@@ -144,6 +144,16 @@ class SystemHostProvisioner:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        self._apply_artefacts(pw, config_path)
+
+    def _apply_artefacts(self, pw: pwd.struct_passwd, config_path: Path) -> None:
+        """`csb config apply` AS the service user: generated ssh config / known_hosts / tunnel yml. `serve` refuses to start on config_drift without it."""
+        exe = read_install_exe(self._meta)
+        if exe is None:  # no install tree yet (unit tests / partial host): nothing can run
+            return
+        rc, _o, err = self._as_user(pw, [exe, "--config", str(config_path), "config", "apply"])
+        if rc != 0:
+            raise _blocked("config", f"config apply failed: {err.strip()[-300:]}", f"as {pw.pw_name}: csb --config {config_path} config apply")
 
     def install_unit(self, user: str) -> None:
         self._root("unit")
@@ -184,8 +194,11 @@ class SystemHostProvisioner:
             raise _blocked("harden", "config pointer / install metadata missing", "run the install and config steps first")
         user = str(tomllib.loads(cfg.read_text()).get("server", {}).get("service_user", "csb"))
         pw = self._pw(user, "harden")
-        rep = run_sync(rc_mod.harden(self._audit_path(pw.pw_dir, cfg), cfg, exe, run=self._run, confirm=lambda _p: True,
-                                     wsl=None if allow_wsl_automount else False))  # False: never touch /etc/wsl.conf
+        try:
+            rep = run_sync(rc_mod.harden(self._audit_path(pw.pw_dir, cfg), cfg, exe, run=self._run, confirm=lambda _p: True,
+                                         wsl=None if allow_wsl_automount else False))  # False: never touch /etc/wsl.conf
+        except PermissionError as e:  # chattr +a without CAP_LINUX_IMMUTABLE (e.g. a container)
+            raise _blocked("harden", f"cannot seal the audit log: {e.strerror}", "needs root with CAP_LINUX_IMMUTABLE (not in a restricted container)") from e
         actions = [f"audit {n}: {s}" for n, s in dict(rep.get("segments") or {}).items()]  # type: ignore[call-overload]
         actions += [f"seal units: {'ok' if rep.get('seal_units') else 'installed'}", f"config pointer: {'ok' if rep.get('pointer') else 'written'}"]
         from csb.adapters import wsl

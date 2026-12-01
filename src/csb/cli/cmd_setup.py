@@ -57,7 +57,7 @@ def run_setup(st: Any, opts: SetupOptions, *, euid: int | None = None, interacti
         rs.render_not_root(u, _sudo_cmd(sys.argv))
         return 1
     tty = is_tty() if interactive is None else interactive
-    prompter = prompter or (TtyPrompter(u) if tty and not opts.assume_yes else NonInteractivePrompter(opts))
+    prompter = prompter or (TtyPrompter(u, opts=opts) if tty else NonInteractivePrompter(opts))
     cfg_path = st.config or Path(os.environ.get("CSB_CONFIG", "/etc/csb/config.toml"))
     if runner is None:
         from csb.composition import build_setup

@@ -38,8 +38,10 @@ def _tty_secret(prompt: str) -> str:
 
 class TtyPrompter:
     def __init__(self, ui: Ui, *, ask: Callable[[str], str] | None = None, secret: Callable[[str], str] = _tty_secret,
-                 poll_s: float = POLL_S) -> None:
+                 poll_s: float = POLL_S, opts: SetupOptions | None = None) -> None:
         self.ui, self._ask, self._secret, self._poll = ui, ask or input, secret, poll_s
+        # `--yes` on a terminal: passphrase and TOTP code are still asked on the tty; every y/n and text question answers like NonInteractivePrompter
+        self._auto = NonInteractivePrompter(opts) if opts is not None and opts.assume_yes else None
 
     def _say(self, text: str, style: str = "") -> None:
         self.ui.console.print(Text(text, style=STYLES.get(style, "") if self.ui.fancy else ""))
@@ -83,6 +85,8 @@ class TtyPrompter:
         raise ConfigError("no valid 6-digit code entered")
 
     def text(self, question: str, why: str, default: str | None) -> str:
+        if self._auto is not None:
+            return self._auto.text(question, why, default)
         self._why(why)
         r = self._ask(f"{question}" + (f" [{default}]" if default else "") + ": ").strip()
         if r:
@@ -92,6 +96,8 @@ class TtyPrompter:
         raise ConfigError(f"{question}: a value is required")
 
     def confirm(self, question: str, why: str, default: bool) -> bool:
+        if self._auto is not None:
+            return self._auto.confirm(question, why, default)
         self._why(why)
         r = self._ask(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
         return default if not r else r in ("y", "yes")

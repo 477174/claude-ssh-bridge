@@ -1,0 +1,9 @@
+#!/bin/sh
+# e2e stand-in for cloudflared: an existing named tunnel + credentials under /root/.cloudflared, DNS routing succeeds, `run` idles.
+case " $* " in
+  *" --version "*) echo "cloudflared version 2026.1.0 (built 2026-01-01-0000 UTC)";;
+  *" tunnel list "*) echo '[{"id":"5f1c1c1c-0000-4000-8000-000000000001","name":"csb-e2e"}]';;
+  *" route dns "*) :;;
+  *" run "*|*" run") exec sleep infinity;;
+  *) :;;
+esac

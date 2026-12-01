@@ -27,7 +27,7 @@ from csb.adapters.root_checks import setpriv_argv
 from csb.adapters.ssh_config_resolver import parse_g
 from csb.adapters.ssh_openssh import ALIAS_RE
 from csb.config.schema import DEFAULT_EGRESS_CHECK_URL
-from csb.errors import SetupBlockedError, SshError
+from csb.errors import CsbError, SetupBlockedError, SshError
 from csb.ports import CloudflaredInfo, HostKeyCheck
 
 from csb.adapters import root_checks as rc_mod
@@ -99,7 +99,9 @@ def ssh_host_names(config: Path, _seen: set[Path] | None = None) -> list[str]:
             continue
         kw = parts[0].lower()
         if kw == "host":
-            names += [h for h in parts[1:] if not re.search(r"[*?!]", h) and ALIAS_RE.fullmatch(h)]
+            if any(h.startswith("!") for h in parts[1:]):
+                continue  # `Host d !n`: conditional pattern list, not a plain alias to offer
+            names += [h for h in parts[1:] if not re.search(r"[*?]", h) and ALIAS_RE.fullmatch(h)]
         elif kw == "include":
             for pat in parts[1:]:
                 p = pat if os.path.isabs(pat) else str(config.parent / pat)
@@ -355,12 +357,16 @@ class SystemSetupHost:
         return True
 
     def install_ok(self, user: str) -> bool:
-        exe = read_install_exe(self._meta)
+        """Tree runnable by the service user + both pointers written. The pointer is checked by CONTENT, not via read_config_pointer:
+        on a fresh host the install step runs before the config exists (the loader rightly refuses a pointer to a missing file)."""
         try:
-            ptr = read_config_pointer(self._ptr)
-        except ConfigError:
+            exe = read_install_exe(self._meta)
+            st = os.lstat(self._ptr)
+            ptr_ok = (stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
+                      and self._ptr.read_text().strip() == str(self._cfgp))
+        except (OSError, CsbError):
             return False
-        if exe is None or ptr is None:
+        if exe is None or not ptr_ok:
             return False
         try:
             pw = pwd.getpwnam(user)

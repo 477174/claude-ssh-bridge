@@ -91,7 +91,7 @@ def test_p3_pointers_written_root_readable(tmp_path):
 @ROOT_ONLY
 def test_p4_p5_config_root_owned_primary_gid_0640(tmp_path):
     pw = pwd.getpwnam("nobody")
-    p = SystemHostProvisioner(require_root=False, root_home=tmp_path / "rh")
+    p = SystemHostProvisioner(require_root=False, root_home=tmp_path / "rh", meta=tmp_path / "no-install.json")
     cfg = tmp_path / "etc" / "csb" / "config.toml"
     cfg.parent.mkdir(parents=True)
     p.write_config("nobody", cfg, "schema_version = 1\n")
@@ -264,3 +264,25 @@ async def test_check_mode_mutates_nothing():
     rig = Rig()
     _, ok = await rig.runner.check(rig.ctx(check_only=True))
     assert not ok and mutations(rig.w) == [] and rig.w.config == ConfigState("absent")
+
+
+# Fresh host: detection runs BEFORE the service user exists; the daemon probe must say "not reachable", not raise (found by the docker e2e).
+def test_daemon_probe_without_service_user_is_unreachable(tmp_path):
+    from csb.adapters.daemon_control import SocketDaemonControl
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[server]\nservice_user = "csb-no-such-user"\n')
+    assert SocketDaemonControl(cfg).reachable() is False
+
+
+# `--yes` on a terminal must still ask the passphrase/TOTP on the tty (docker e2e), while y/n questions follow --yes and default-No stays No.
+def test_yes_on_a_tty_asks_secrets_but_not_confirms():
+    import io
+
+    from csb.cli import ui
+    from csb.cli.setup_prompter import TtyPrompter
+    secrets = iter(["pw-1", "pw-1"])
+    p = TtyPrompter(ui.make_console(io.StringIO(), width=80), ask=lambda q: pytest.fail(f"asked: {q}"), secret=lambda q: next(secrets),
+                    opts=SetupOptions(assume_yes=True))
+    assert p.secret_twice("Choose the unlock passphrase", "w") == "pw-1"
+    assert p.confirm("Install on web?", "plan", True) is True
+    assert p.confirm("Approve X from 1.2.3.4?", "w", False) is False

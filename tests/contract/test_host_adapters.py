@@ -49,7 +49,7 @@ def test_nothing_under_root_home(tmp_path):
 def test_config_owner_mode(tmp_path):
     import pwd
     pw = pwd.getpwnam("nobody")
-    p = SystemHostProvisioner(require_root=False, root_home=Path("/root"))
+    p = SystemHostProvisioner(require_root=False, root_home=Path("/root"), meta=tmp_path / "no-install.json")
     p.write_config("nobody", tmp_path / "d" / "config.toml", "a = 1\n")
     st = (tmp_path / "d" / "config.toml").stat()
     assert (st.st_uid, st.st_gid, st.st_mode & 0o777) == (0, pw.pw_gid, 0o640)

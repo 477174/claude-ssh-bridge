@@ -517,11 +517,11 @@ async def h14_reboot_locked_until_on():
 
 
 # ------------------------------------------------------------------ builtin OAuth helpers (real dance over HTTP)
-HOST = "csb.example.com"            # public hostname in config.builtin.toml (tunnel.hostname)
+HOST = os.environ.get("CSB_HOST", "csb.example.com")  # public hostname in config.builtin.toml (tunnel.hostname)
 ISSUER = f"https://{HOST}"
 RESOURCE = f"{ISSUER}/mcp"
 BASE = "http://127.0.0.1:8765"      # loopback listener; metadata URLs are rewritten to it, Host header kept
-CB = "http://127.0.0.1:8899/callback"  # allowlisted in config.builtin.toml (e2e only)
+CB = os.environ.get("CSB_CB", "http://127.0.0.1:8899/callback")  # allowlisted in config.builtin.toml (e2e only)
 _last = {"step": 0, "code": ""}
 
 

@@ -119,7 +119,7 @@ class SocketDaemonControl:
         async def go() -> bool:
             try:
                 await control_request(self._path, "status", timeout_s=self._timeout)
-            except (OSError, TimeoutError, ValueError):
+            except (OSError, TimeoutError, ValueError, SetupBlockedError):  # no service user yet (fresh host) = not reachable, not an error
                 return False
             return True
         return run_sync(go())
