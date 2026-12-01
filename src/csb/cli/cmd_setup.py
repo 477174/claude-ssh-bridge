@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Annotated, Any
@@ -30,11 +31,13 @@ def _sudo_cmd(argv: list[str]) -> str:
 
 
 def _root_dir(p: Path) -> bool:
+    """Every component from `/` to the file is root-owned and not group/other-writable (what the executor demands)."""
+    from csb.domain.exec_wire import chain_perms_ok
     try:
-        st = os.stat(p.parent)
+        parts = [Path("/"), *[Path("/", *p.parts[1:i + 1]) for i in range(1, len(p.parts))]]
+        return chain_perms_ok([(s.st_uid, s.st_mode, stat.S_ISLNK(s.st_mode)) for s in map(os.lstat, parts)], trusted_uid=0)
     except OSError:
         return False
-    return st.st_uid == 0 and not st.st_mode & 0o022
 
 
 def _default_config() -> Path:

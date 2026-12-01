@@ -154,3 +154,17 @@ async def test_drive_passes_dry_run_answer_to_the_context():
     st = SimpleNamespace(view=lambda err=False: u, config=None)
     await cmd_setup._drive(st, SetupOptions(check_only=True), None, Path("/x"), u, R([("a", StepState("done"))]), {"dry_run": True})
     assert got["answers"] == {"dry_run": True}
+
+
+def test_root_dir_walks_the_whole_chain(tmp_path):
+    import os
+
+    from csb.cli.cmd_setup import _root_dir
+    d = tmp_path / "a" / "b"
+    d.mkdir(parents=True)
+    f = d / "config.toml"
+    f.write_text("x")
+    if os.geteuid() == 0:
+        assert _root_dir(f)
+        (tmp_path / "a").chmod(0o777)  # a grandparent the service user could write
+    assert not _root_dir(f)
