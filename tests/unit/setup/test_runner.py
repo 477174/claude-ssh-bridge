@@ -124,7 +124,8 @@ async def test_events_flushed_when_stopped_before_config():
 async def test_full_run_then_idempotent_and_check_ok():
     rig = Rig()
     res = await rig.runner.run(rig.ctx())
-    assert all(x.changed for x in res if x.step.id != "cloudflared")
+    # already satisfied by the world: nothing to do (config is rendered with the current egress, the fake alias test passes, doctor is clean)
+    assert {x.step.id for x in res if not x.changed} == {"preflight", "cloudflared", "egress", "aliastest", "doctor"}
     rig.w.calls.clear(); rig.bus.published.clear()
     rig.w.grants = True  # a consented client exists
     res2 = await rig.runner.run(rig.ctx())

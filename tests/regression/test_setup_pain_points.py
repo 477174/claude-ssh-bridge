@@ -285,4 +285,4 @@ def test_yes_on_a_tty_asks_secrets_but_not_confirms():
                     opts=SetupOptions(assume_yes=True))
     assert p.secret_twice("Choose the unlock passphrase", "w") == "pw-1"
     assert p.confirm("Install on web?", "plan", True) is True
-    assert p.confirm("Approve X from 1.2.3.4?", "w", False) is False
+    assert p.confirm("Approve X from 203.0.113.5?", "w", False) is False

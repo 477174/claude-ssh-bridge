@@ -754,6 +754,7 @@ class SetupHost(Protocol):
     async def target_plan(self, alias: str) -> str: ...
     async def install_target(self, alias: str) -> None: ...  # daemon ticket_key_new -> push via owner ssh -> commit local
     async def alias_test(self, alias: str) -> bool: ...
+    async def bridge_on(self) -> None: ...  # Amendment 12: `csb on` minus the unlock (vault already unlocked): key in the agent, tunnel up; idempotent
     async def has_grants(self) -> bool: ...  # some MCP client is already authorized
     async def doctor_failures(self) -> Sequence[str]: ...  # one line per FAIL check
 

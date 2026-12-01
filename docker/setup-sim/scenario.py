@@ -22,8 +22,8 @@ PASSPHRASE = secrets.token_urlsafe(24)
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def sh(*argv: str, check: bool = True) -> subprocess.CompletedProcess:
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=False)
+def sh(*argv: str, check: bool = True, **env: str) -> subprocess.CompletedProcess:
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=False, env={**os.environ, **env})
     if check and p.returncode:
         raise AssertionError(f"{' '.join(argv)} -> {p.returncode}: {(p.stderr or p.stdout)[-500:]}")
     return p
@@ -110,7 +110,7 @@ _totp: dict[str, str] = {}
 
 def enrol_like_an_authenticator() -> None:
     """The wizard shows the QR on the terminal only; the sim plays the authenticator by re-enrolling out of band (the daemon accepts the newest pending secret)."""
-    p = sh("setpriv", "--reuid=csb", "--regid=csb", "--init-groups", "csb", "--config", CFG, "--json", "auth", "totp", "enroll", "--show-secret")
+    p = sh("setpriv", "--reuid=csb", "--regid=csb", "--init-groups", "csb", "--config", CFG, "--json", "auth", "totp", "enroll", "--show-secret", HOME="/home/csb")
     b32 = json.loads(p.stdout.strip().splitlines()[-1])["data"]["secret_b32"]
     _totp["b32"] = b32
     (SHARED / "totp.b32").write_text(b32)
@@ -131,7 +131,7 @@ def wizard() -> tuple[int, str]:
 
 
 async def exec_via_bridge() -> None:
-    os.environ["CSB_CONFIG"] = CFG
+    os.environ.update(CSB_CONFIG=CFG, HOME="/home/csb")  # the sim runs `csb` as the service user from here on
     import sim
     rc, out = sim.csb_on()  # daily path: `csb on` (passphrase on the tty)
     assert rc == 0, out[-600:]
@@ -153,6 +153,9 @@ def main() -> int:
     print(out[-6000:], flush=True)
     good &= report("wizard_done", rc == 0 and "doctor: done" in out, f"rc={rc}")
     if not good:
+        for argv in (["csb", "--config", CFG, "doctor"], ["setpriv", "--reuid=csb", "--regid=csb", "--init-groups", "csb", "--config", CFG, "status"]):
+            q = sh(*argv, check=False, HOME="/home/csb" if argv[0] == "setpriv" else "/root")
+            print(f"--- {' '.join(argv)} rc={q.returncode}\n{q.stdout[-2500:]}{q.stderr[-1500:]}", flush=True)
         for f in pathlib.Path("/home/csb/.cache/fake-systemd").glob("*.log"):
             print(f"--- {f}\n{f.read_text()[-3000:]}", flush=True)
         return 1

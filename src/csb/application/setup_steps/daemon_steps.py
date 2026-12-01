@@ -123,6 +123,7 @@ class Connector(Step):
         if not url:
             raise SetupBlockedError("no hostname", step=self.id, fix_hint="sudo csb setup --reconfigure tunnel")
         p, dc = self.d.prompter, self.d.daemon
+        await self.d.host.bridge_on()  # the client can only reach us (and a doctor can only see the vault) while the bridge is ON
         p.notice("Add the connector in Claude Desktop", [f"URL: {url}", *CLAUDE_STEPS.splitlines()])
         if ctx.opts.skip_consent:
             ctx.answers["consent"] = "skipped"

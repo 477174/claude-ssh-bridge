@@ -399,6 +399,9 @@ class SystemSetupHost:
         return (self._home(user) or Path("/home") / user) / ".local/state/csb/tunnel-credentials.json"
 
     def creds_present(self, user: str, tunnel_name: str) -> bool:
+        vd = self._vault_dir()
+        if vd is not None and (vd / "tunnel_credential.enc").is_file():  # migrated into the vault (plaintext shredded): done
+            return True
         p = self.creds_path(user, tunnel_name)
         try:
             st = p.stat()
@@ -433,10 +436,14 @@ class SystemSetupHost:
         return bool(rep.get("seal_units") and rep.get("pointer") and not rep.get("wsl_pending") and "unsealed" not in segs.values())
 
     # ---- vault / daemon
-    def vault_exists(self) -> bool:
+    def _vault_dir(self) -> Path | None:
         raw = str(dict(self._cfg_dict().get("vault") or {}).get("dir") or Config.model_fields["vault"].default.dir)  # type: ignore[call-overload]
         home = self._home(self._user())
-        return home is not None and (home / raw[2:] if raw.startswith("~/") else Path(raw)).joinpath("vault.json").is_file()
+        return None if home is None else (home / raw[2:] if raw.startswith("~/") else Path(raw))
+
+    def vault_exists(self) -> bool:
+        d = self._vault_dir()
+        return d is not None and (d / "vault.json").is_file()
 
     def _daemon(self, op: str, args: dict[str, object] | None = None) -> object:
         return run_sync(self._dc.op(op, args))
@@ -467,7 +474,7 @@ class SystemSetupHost:
     async def target_plan(self, alias: str) -> str:
         rc, out, err = await asyncio.to_thread(self._cli, "target", "plan", alias, timeout_s=60)
         if rc != 0:
-            raise SetupBlockedError(f"target plan for {alias} failed: {err.strip()[-200:]}", step="targets", fix_hint=f"csb target plan {alias}")
+            raise SetupBlockedError(f"target plan for {alias} failed: {(err or out).strip()[-300:]}", step="targets", fix_hint=f"csb target plan {alias}")
         return str(dict(self._data(out) or {}).get("plan", ""))  # type: ignore[call-overload]
 
     async def install_target(self, alias: str) -> None:
@@ -479,6 +486,9 @@ class SystemSetupHost:
     async def alias_test(self, alias: str) -> bool:
         rc, _o, _e = await asyncio.to_thread(self._cli, "alias", "test", alias, timeout_s=120)
         return rc == 0
+
+    async def bridge_on(self) -> None:
+        await self._dc.op("on", {})
 
     async def has_grants(self) -> bool:
         try:

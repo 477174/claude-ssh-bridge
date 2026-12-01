@@ -12,7 +12,7 @@ from csb.ports import CloudflaredInfo, HostKeyCheck, PendingConsent
 
 MUTATING = ("ensure_service_user", "install_tree", "write_pointers", "write_config", "install_unit", "harden", "update_cloudflared",
             "copy_tunnel_credentials", "create_tunnel", "route_dns", "start_unlocked", "enrol_totp", "confirm_totp", "decide_consent",
-            "install_target", "ensure_keys")
+            "install_target", "ensure_keys", "bridge_on")
 
 
 @dataclass
@@ -35,6 +35,7 @@ class World:
     installed: set[str] = field(default_factory=set)
     alias_ok: bool = True
     grants: bool = False
+    bridge: bool = False
     doctor: list[str] = field(default_factory=list)
     egress: str | None = "198.51.100.7"
     wsl: bool = False
@@ -177,6 +178,9 @@ class FakeSetupHost(_Base):
         self._c("install_target", alias); self.w.installed.add(alias)
 
     async def alias_test(self, alias: str) -> bool: return self.w.alias_ok
+    async def bridge_on(self) -> None:
+        self._c("bridge_on"); self.w.bridge = True
+
     async def has_grants(self) -> bool: return self.w.grants
     async def doctor_failures(self) -> Sequence[str]: return list(self.w.doctor)
 

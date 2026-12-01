@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from pathlib import PurePosixPath
 from typing import Any
 
 from csb.config.schema import Config
@@ -41,6 +42,9 @@ def render_config(existing: Config | None, *, service_user: str, hostname: str, 
     base.setdefault("server", {})["service_user"] = service_user
     base["auth"] = {**base.get("auth", {}), "provider": "builtin"}
     base.setdefault("approval", {})["grant_channels"] = ["cli"]
+    # Absolute key path anchors the state dir (store.state_dir = key_path/../..): root (target plan/install) and the service user
+    # (daemon) must resolve the SAME state, not root's ~/.local/state.
+    base.setdefault("ssh", {})["key_path"] = str(PurePosixPath(credentials_file).parent / "ssh" / "id_ed25519")
     base["tunnel"] = {**base.get("tunnel", {}), "provider": "cloudflare", "hostname": hostname, "name": tunnel_name,
                       "credentials_file": credentials_file}
     old = base.get("aliases", {})
