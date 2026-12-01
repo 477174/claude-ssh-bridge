@@ -1,14 +1,22 @@
 """The wizard steps over ports. `default_steps` builds all steps (the runner topo-sorts)."""
 from __future__ import annotations
 
-from csb.ports import DaemonControl, HostProbe, HostProvisioner, SetupOptions, SetupPrompter, SetupStep, SshConfigResolver
+from csb.ports import (
+    DaemonControl,
+    HostProbe,
+    HostProvisioner,
+    SetupOptions,
+    SetupPrompter,
+    SetupStep,
+    SshConfigResolver,
+)
 
-from .base import ConfigState, Deps, SetupHost
+from .base import ConfigState, Deps, SetupHost, Step
 from .daemon_steps import AliasTest, Connector, Daemon, Doctor, Keys, Targets, Totp
 from .host_steps import Cloudflared, Harden, Install, Preflight, ServiceUser, Unit
 from .net_steps import Aliases, Config, Creds, Dns, Egress, HostKeys, Tunnel
 
-ALL_STEPS = (Preflight, ServiceUser, Install, Cloudflared, Aliases, Tunnel, HostKeys, Config, Creds, Dns, Egress, Keys, Unit, Harden,
+ALL_STEPS: tuple[type[Step], ...] = (Preflight, ServiceUser, Install, Cloudflared, Aliases, Tunnel, HostKeys, Config, Creds, Dns, Egress, Keys, Unit, Harden,
              Daemon, Totp, Targets, AliasTest, Connector, Doctor)
 
 

@@ -40,7 +40,7 @@ def test_toposort_orders_by_needs_and_rejects_cycles():
 
 async def test_run_in_order_then_second_run_is_noop():
     log = []
-    r, bus = mk([S("c", ["b"], log=log), S("b", ["a"], log=log), S("a", log=log)])
+    r, _bus = mk([S("c", ["b"], log=log), S("b", ["a"], log=log), S("a", log=log)])
     ctx = Rig().ctx()
     res = await r.run(ctx)
     assert log == ["a", "b", "c"] and [x.changed for x in res] == [True] * 3
@@ -75,7 +75,7 @@ async def test_failure_stops_later_steps_and_publishes_failed():
 
 async def test_verify_failure_is_a_step_failure():
     s = S("a"); s.verify = lambda ctx: _pending()
-    r, bus = mk([s])
+    r, _bus = mk([s])
     with pytest.raises(SetupBlockedError):
         await r.run(Rig().ctx())
 

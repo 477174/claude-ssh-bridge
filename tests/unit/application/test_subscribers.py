@@ -39,6 +39,8 @@ SAMPLES = [
     ev.InlineApprovalIgnored(at=AT, approval_id="i", alias="a", channel="elicitation"),
     ev.BridgeUnlocked(at=AT), ev.BridgeLocked(at=AT, reason="off"),
     ev.UnlockFailed(at=AT, attempt=1),
+    ev.SetupStepCompleted(at=AT, step="config", changed=True, duration_ms=12),
+    ev.SetupStepFailed(at=AT, step="daemon", code="setup_blocked", message="daemon did not come up"),
 ]
 
 

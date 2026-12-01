@@ -238,5 +238,14 @@ def mutations(w: World) -> list[tuple]:
     return [c for c in w.calls if c[0] in MUTATING]
 
 
-__all__ = ["World", "FakeHostProbe", "FakeHostProvisioner", "FakeDaemonControl", "FakeSetupHost", "FakeSetupPrompter",
-           "make_world_fakes", "mutations", "TunnelError"]
+__all__ = [
+    "FakeDaemonControl",
+    "FakeHostProbe",
+    "FakeHostProvisioner",
+    "FakeSetupHost",
+    "FakeSetupPrompter",
+    "TunnelError",
+    "World",
+    "make_world_fakes",
+    "mutations",
+]

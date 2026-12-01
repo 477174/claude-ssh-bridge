@@ -25,6 +25,7 @@ HINTS: dict[str, str | None] = {
     "ticket_error": "csb doctor",
     "too_many_pending": "retry later; csb clients",
     "bridge_locked": "csb on",
+    "setup_blocked": "fix the cause shown above, then re-run: sudo csb setup",
     "unlock_failed": "retry; csb secrets reset if forgotten",
     "weak_passphrase": "use >=12 chars, mixed",
     "ssh_error": "csb target test <alias>",

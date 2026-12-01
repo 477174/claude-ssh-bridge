@@ -21,33 +21,29 @@ from pathlib import Path
 
 import httpx
 
+from csb.adapters import root_checks as rc_mod
 from csb.adapters import wsl
+from csb.adapters.daemon_control import SocketDaemonControl, run_sync
 from csb.adapters.egress_ip import EgressIp
+from csb.adapters.process_supervisor import run_argv
 from csb.adapters.root_checks import setpriv_argv
 from csb.adapters.ssh_config_resolver import parse_g
 from csb.adapters.ssh_openssh import ALIAS_RE
-from csb.config.schema import DEFAULT_EGRESS_CHECK_URL
-from csb.errors import CsbError, SetupBlockedError, SshError
-from csb.ports import CloudflaredInfo, HostKeyCheck
-
-from csb.adapters import root_checks as rc_mod
-from csb.adapters.daemon_control import SocketDaemonControl, run_sync
-from csb.adapters.process_supervisor import run_argv
 from csb.config.loader import SYSTEM_INSTALL_META, read_config_pointer, read_install_exe
-from csb.config.schema import SYSTEM_CONFIG_POINTER, Config
-from csb.errors import ConfigError
-from csb.ports import ConfigState
+from csb.config.schema import DEFAULT_EGRESS_CHECK_URL, SYSTEM_CONFIG_POINTER, Config
+from csb.errors import CsbError, SetupBlockedError, SshError
+from csb.ports import CloudflaredInfo, ConfigState, HostKeyCheck
 
 _T = 10
 _VERSION_RE = re.compile(r"(\d{4}\.\d+\.\d+)")
 _CF_API = "https://api.cloudflare.com/client/v4"
 _LATEST_URL = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest"
-_PEM_RE = re.compile(r"-----BEGIN ARGO TUNNEL TOKEN-----\s*(.*?)\s*-----END ARGO TUNNEL TOKEN-----", re.S)
+_PEM_RE = re.compile(r"-----BEGIN ARGO TUNNEL TOKEN-----\s*(.*?)\s*-----END ARGO TUNNEL TOKEN-----", re.DOTALL)
 Run = Callable[[list[str], bytes | None], tuple[int, str, str]]
 
 def _run(argv: list[str], stdin: bytes | None = None) -> tuple[int, str, str]:
     try:
-        p = subprocess.run(argv, input=stdin, capture_output=True, timeout=_T * 3, check=False)  # noqa: S603 - argv, no shell
+        p = subprocess.run(argv, input=stdin, capture_output=True, timeout=_T * 3, check=False)
     except FileNotFoundError:
         return 127, "", f"{argv[0]}: not found"
     except subprocess.TimeoutExpired:
@@ -123,7 +119,7 @@ def _key_pairs(lines: str) -> set[tuple[str, str]]:
     return out
 
 def _preferred(pairs: set[tuple[str, str]]) -> tuple[str, str]:
-    return sorted(pairs, key=lambda p: ("ssh-ed25519", "ecdsa", "ssh-rsa").index(p[0]) if p[0] in ("ssh-ed25519", "ssh-rsa") else 1)[0]
+    return min(pairs, key=lambda p: ("ssh-ed25519", "ecdsa", "ssh-rsa").index(p[0]) if p[0] in ("ssh-ed25519", "ssh-rsa") else 1)
 
 
 class SystemHostProbe:
@@ -199,7 +195,7 @@ class SystemHostProbe:
 
     # ---- network ----
     async def egress_ip(self) -> str | None:
-        ip, _why = await EgressIp._probe(DEFAULT_EGRESS_CHECK_URL)  # noqa: SLF001 - one-shot probe, no cache needed
+        ip, _why = await EgressIp._probe(DEFAULT_EGRESS_CHECK_URL)
         return ip
 
     # ---- ssh ----
@@ -320,7 +316,7 @@ class SystemSetupHost:
         if exe is None:
             raise SetupBlockedError("csb executable not found", step="install", fix_hint="run the install step first")
         try:
-            p = subprocess.run([exe, "--config", str(self._cfgp), "--json", *args], capture_output=True, timeout=timeout_s or self._cli_t,  # noqa: S603
+            p = subprocess.run([exe, "--config", str(self._cfgp), "--json", *args], capture_output=True, timeout=timeout_s or self._cli_t,
                                check=False)
         except subprocess.TimeoutExpired:
             return 124, "", "timeout"
@@ -462,7 +458,7 @@ class SystemSetupHost:
             st = dict(self._daemon("status") or {})  # type: ignore[call-overload]
         except Exception:  # noqa: BLE001
             return False
-        return bool(dict(st.get("auth") or {}).get("totp_confirmed"))  # type: ignore[call-overload]
+        return bool(dict(st.get("auth") or {}).get("totp_confirmed"))
 
     async def host_key_line(self, alias: str) -> str:
         return await asyncio.to_thread(self._probe.key_line, alias)
@@ -495,7 +491,7 @@ class SystemSetupHost:
             st = dict(await self._dc.op("status") or {})
         except Exception:  # noqa: BLE001
             return False
-        return int(dict(st.get("sessions") or {}).get("count", 0)) > 0  # type: ignore[call-overload]
+        return int(dict(st.get("sessions") or {}).get("count", 0)) > 0
 
     async def doctor_failures(self) -> Sequence[str]:
         rc, out, _e = await asyncio.to_thread(self._cli, "doctor", timeout_s=120)

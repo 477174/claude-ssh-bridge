@@ -16,7 +16,7 @@ import time
 import tomllib
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from csb.adapters.control_socket import control_request, unlock_request
 from csb.errors import CsbError, SetupBlockedError
@@ -25,12 +25,11 @@ from csb.ports import PendingConsent
 CONTROL_SOCKET_NAME = "control.sock"  # == composition.CONTROL_SOCKET_NAME (adapters cannot import composition)
 START_WAIT_S = 15.0
 CreateVault = Callable[[Path, str], None]  # (config_path, passphrase); idempotent (no-op when the vault exists); raises CsbError
-_T = TypeVar("_T")
 
 
-def run_sync(coro: Awaitable[_T]) -> _T:
+def run_sync[T](coro: Awaitable[T]) -> T:
     """Run a coroutine from sync code, also when an event loop is already running (then in a helper thread)."""
-    async def _w() -> _T:
+    async def _w() -> T:
         return await coro
     try:
         asyncio.get_running_loop()
@@ -134,7 +133,7 @@ class SocketDaemonControl:
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pw.pw_dir, "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}"}
         argv = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "--inh-caps=-all", "--bounding-set=-all",
                 "--no-new-privs", "systemctl", "--user", "start", "csb.service"]
-        r = subprocess.run(argv, env=env, capture_output=True, timeout=60, check=False)  # noqa: S603 - argv, no shell
+        r = subprocess.run(argv, env=env, capture_output=True, timeout=60, check=False)
         if r.returncode != 0:
             raise SetupBlockedError("could not start the csb unit: " + r.stderr.decode(errors="replace").strip()[-200:], step="daemon",
                                     fix_hint=f"as {user}: systemctl --user start csb.service")

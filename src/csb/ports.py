@@ -198,8 +198,8 @@ class SecretVault(Protocol):
         """Rewrap DEK only (secrets untouched). Applies the same strength rules."""
         ...
 
-    def migrate_plaintext(self, paths: dict[str, str]) -> list[str]:
-        """`csb secrets encrypt`: name->plaintext path; encrypt, fsync, verify decrypt, then overwrite-and-unlink the plaintext (best-effort secure delete; documented as not guaranteed on CoW/SSD). Returns names migrated."""
+    def migrate_plaintext(self, paths: dict[str, str], discard: tuple[str, ...] = ()) -> list[str]:
+        """`csb secrets encrypt`: name->plaintext path; encrypt, fsync, verify decrypt, then overwrite-and-unlink the plaintext (best-effort secure delete; documented as not guaranteed on CoW/SSD). Returns names migrated. `discard`: names whose plaintext is deleted WITHOUT migration (legacy TOTP)."""
         ...
 
     def plaintext_leftovers(self) -> list[str]:

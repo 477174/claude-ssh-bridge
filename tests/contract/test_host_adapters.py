@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from csb.adapters.host_probe import SystemHostProbe, _key_pairs, parse_cert_pem, parse_tunnel_list, ssh_host_names
+from csb.adapters.host_probe import (
+    SystemHostProbe,
+    _key_pairs,
+    parse_cert_pem,
+    parse_tunnel_list,
+    ssh_host_names,
+)
 from csb.adapters.host_provisioner import SystemHostProvisioner
 from csb.errors import SetupBlockedError
 from csb.ports import HostProbe, HostProvisioner

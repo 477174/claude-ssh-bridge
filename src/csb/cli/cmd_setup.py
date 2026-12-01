@@ -95,4 +95,4 @@ def register(app: typer.Typer) -> None:
         raise typer.Exit(run_setup(st, opts))
 
 
-__all__ = ["register", "run_setup", "build_options"]
+__all__ = ["build_options", "register", "run_setup"]

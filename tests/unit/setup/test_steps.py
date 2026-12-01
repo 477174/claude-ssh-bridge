@@ -75,7 +75,6 @@ async def test_cloudflared_update_failure_warns_when_working_binary_else_raises(
     rig.w.fail = {"update_cloudflared": TunnelError("offline")}
     await s.run(ctx)
     assert ctx.answers["warnings"]
-    c = rig.w.cf
     rig.w.cf = CloudflaredInfo(None, None, None, None, (), ())
     with pytest.raises(TunnelError):
         await s.run(ctx)
@@ -160,7 +159,7 @@ async def test_config_generated_valid_builtin_cli_grant_egress_and_idempotent():
     assert cfg.tunnel.hostname == "csb.example.com" and set(cfg.aliases) == {"web", "db"}
     assert all(a.egress_cidrs == ("198.51.100.7/32",) and a.host_key for a in cfg.aliases.values())
     assert (await rig.step("config").detect(ctx)).status == "done"
-    wc = [c for c in rig.w.calls if c[0] == "write_config"][0]
+    wc = next(c for c in rig.w.calls if c[0] == "write_config")
     assert wc[1] == "csb" and "password" not in wc[3]
 
 
@@ -173,7 +172,6 @@ async def test_config_bad_perms_or_placeholder_is_pending():
 
 async def test_config_rerun_preserves_customisation():
     rig = Rig(); ctx = await _through_config(rig)
-    import dataclasses
     cfg = rig.w.config.cfg.model_copy(update={"bridge": rig.w.config.cfg.bridge.model_copy(update={"idle_auto_off_minutes": 7})})
     rig.w.config = ConfigState("ok", cfg)
     await rig.step("config").run(ctx)

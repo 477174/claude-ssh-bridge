@@ -65,4 +65,4 @@ def cfg_of(d: Deps, ctx: SetupContext) -> Config | None:
     return st.cfg if st.status == "ok" else None
 
 
-__all__ = ["ConfigState", "DONE", "Deps", "SetupHost", "Step", "blocked", "cfg_of", "done", "pending"]
+__all__ = ["DONE", "ConfigState", "Deps", "SetupHost", "Step", "blocked", "cfg_of", "done", "pending"]

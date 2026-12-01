@@ -51,10 +51,10 @@ class Tunnel(Step):
 
     async def detect(self, ctx: SetupContext) -> StepState:
         cfg = cfg_of(self.d, ctx)
-        if cfg and cfg.tunnel.name and cfg.tunnel.credentials_file:
-            if (ctx.opts.hostname in (None, cfg.tunnel.hostname)) and (ctx.opts.tunnel_name in (None, cfg.tunnel.name)):
-                ctx.answers.update(hostname=cfg.tunnel.hostname, tunnel_name=cfg.tunnel.name)
-                return done(cfg.tunnel.hostname)
+        if (cfg and cfg.tunnel.name and cfg.tunnel.credentials_file
+                and ctx.opts.hostname in (None, cfg.tunnel.hostname) and ctx.opts.tunnel_name in (None, cfg.tunnel.name)):
+            ctx.answers.update(hostname=cfg.tunnel.hostname, tunnel_name=cfg.tunnel.name)
+            return done(cfg.tunnel.hostname)
         return pending("no tunnel/hostname configured")
 
     async def run(self, ctx: SetupContext) -> None:

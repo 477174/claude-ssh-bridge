@@ -2,5 +2,5 @@
   "src/csb/config/schema.py": "87bed8f4a8ff5f17d826e8755978706dda003e9f9a6d2a85fde9d6453dd57b71",
   "src/csb/errors.py": "8d72955ee660553d175622bd39ed548f8f07165d2c0e5db612f0c3d250fc6266",
   "src/csb/events.py": "c130a505c7c69a3979789daffc3765af43f707a78508d18f70221fd91aed9674",
-  "src/csb/ports.py": "f4d171d938db5995d32c3cc00343e0fb30fbfa75364b8e9a32bc379cd42f4daa"
+  "src/csb/ports.py": "84287924aff04fc6903d78879301c8f4e2ae82ed4d5fd0cf52781cedfccb5e51"
 }

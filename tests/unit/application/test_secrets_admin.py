@@ -11,7 +11,7 @@ class _Vault:
     def init(self, pw: str) -> None:
         self.calls.append(("init", pw))
 
-    def migrate_plaintext(self, paths, discard=()):  # noqa: ANN001
+    def migrate_plaintext(self, paths, discard=()):
         self.calls.append(("migrate", tuple(sorted(paths)), tuple(discard)))
         return [n for n in paths if n not in discard]
 
