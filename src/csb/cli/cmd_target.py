@@ -122,7 +122,8 @@ def refresh_source(ctx: typer.Context, alias: Annotated[str | None, typer.Argume
             results[n]["probe"] = st.run(app2.aliases.test(n))
         ok = all(r["probe"]["ok"] for r in results.values())
         st.out({"changed": results, "ok": ok},
-               "\n".join(f"{n}: {r['egress_cidrs']} installed; probe {'ok' if r['probe']['ok'] else 'FAILED'}" for n, r in results.items()))
+               "\n".join(f"{n}: {r['egress_cidrs']} installed; probe {'ok' if r['probe']['ok'] else 'FAILED'}" for n, r in results.items())
+               + "\nnext: as the service user run `csb config apply` (generated artefacts embed the config hash) and restart the service")
         if not ok:
             raise ConfigError("re-probe failed after refresh; run `csb doctor`")
 

@@ -71,9 +71,11 @@ def test_refresh_source_noop_when_ip_unchanged(cli, svc):
 
 def test_refresh_source_updates_config_reinstalls_and_probes(cli, svc):
     svc.egress = "203.0.113.9"
+    assert "csb config apply" in cli("target", "refresh-source", "web-1", "--yes").output
+    svc.egress = "203.0.113.10"
     code, out = cli.js("target", "refresh-source", "web-1", "--yes")
     assert code == 0 and out["data"]["ok"] is True
-    assert svc.store_obj.load().aliases["web-1"].egress_cidrs == ("203.0.113.9/32",)
+    assert svc.store_obj.load().aliases["web-1"].egress_cidrs == ("203.0.113.10/32",)
     assert "web-1" in svc._installer.installed
 
 
