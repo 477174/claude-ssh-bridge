@@ -179,6 +179,7 @@ def test_unit_ready_needs_daemon_and_executor_units(tmp_path, monkeypatch):
 
 
 def test_legacy_found_is_read_only_and_empty_on_a_clean_host(tmp_path):
+    (tmp_path / "c.toml").write_text('[server]\nservice_user = "csb-nonexistent-user"\n')  # never scan a real service user's home
     h = _host(tmp_path)
     inv = h.legacy_found()
     assert isinstance(inv, LegacyInventory) and not (inv.targets or inv.local_paths or inv.old_config)

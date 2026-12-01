@@ -136,7 +136,10 @@ async def test_ok_reply_missing_fields_is_unavailable(sock):
 
 async def test_reply_timeout(sock):
     async def hang(r, w):
-        await asyncio.sleep(5)
+        try:
+            await asyncio.sleep(5)
+        finally:
+            w.close()  # py3.12 wait_closed() waits for every server-side transport
     srv = await asyncio.start_unix_server(hang, path=str(sock))
     try:
         with pytest.raises(ExecutorUnavailableError):
