@@ -40,6 +40,7 @@ deny_patterns = ["rm -rf /*"]
 channels = ["elicitation", "cli"]
 grant_channels = ["cli", "elicitation"]   # elicitation grants ONLY for aliases with allow_inline_approval=true (web-inline); H2 needs both
 ttl_s = 10
+max_failures = 100   # A9: e2e denies/expires many approvals in one run (product default 3 within 10 min => 5 min lockout)
 
 [ticket]
 ttl_s = 30

@@ -81,7 +81,8 @@ BUDGET_LOCKOUT_S = 300
 class ApprovalBudget:
     """Per-caller failure budget (pure, in-memory)."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_failures: int = BUDGET_MAX, lockout_s: int = BUDGET_LOCKOUT_S) -> None:
+        self._max, self._lockout = max_failures, lockout_s
         self._fails: dict[str, list[datetime]] = {}
         self._locked_until: dict[str, datetime] = {}
 
@@ -97,7 +98,7 @@ class ApprovalBudget:
         cut = now - timedelta(seconds=BUDGET_WINDOW_S)
         fails = [t for t in self._fails.get(caller, []) if t > cut]
         fails.append(now)
-        if len(fails) >= BUDGET_MAX:
-            self._locked_until[caller] = now + timedelta(seconds=BUDGET_LOCKOUT_S)
+        if len(fails) >= self._max:
+            self._locked_until[caller] = now + timedelta(seconds=self._lockout)
             fails = []
         self._fails[caller] = fails

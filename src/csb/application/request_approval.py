@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Callable, Sequence
 from typing import Literal
 
-from csb.domain.approval import ApprovalBudget, new_approval
+from csb.domain.approval import BUDGET_LOCKOUT_S, BUDGET_MAX, ApprovalBudget, new_approval
 from csb.errors import CsbError, RateLimitedError
 from csb.events import ApprovalRequested, InlineApprovalIgnored, RateLimitHit
 from csb.ports import ApprovalChannel, ApprovalDecision, ApprovalRequest, Clock, EventBus
@@ -22,13 +22,14 @@ GRACE_S = 1.0  # channel contract says it resolves at expires_at; this guards a 
 class RequestApproval:
     def __init__(self, *, ttl_s: int, channels: Sequence[ApprovalChannel], clock: Clock, bus: EventBus,
                  book: ApprovalBook, decide: DecideApproval, grant_channels: Sequence[str] = ("cli",),
-                 allow_inline: Callable[[str], bool] = lambda alias: False) -> None:
+                 allow_inline: Callable[[str], bool] = lambda alias: False,
+                 max_failures: int = BUDGET_MAX, failure_lockout_s: int = BUDGET_LOCKOUT_S) -> None:
         """H2: `channels` = where the request is shown; only `grant_channels` can resolve it, and "elicitation" only
         when `allow_inline(alias)` (AliasCfg.allow_inline_approval) is true as well. Deny is accepted from any channel."""
         self._ttl, self._channels, self._clock, self._bus = ttl_s, tuple(channels), clock, bus
         self._book, self._decide = book, decide
         self._grant, self._inline = frozenset(grant_channels), allow_inline
-        self._budget = ApprovalBudget()
+        self._budget = ApprovalBudget(max_failures, failure_lockout_s)
 
     def _may_grant(self, ch: ApprovalChannel, alias: str) -> bool:
         if ch.name not in self._grant:

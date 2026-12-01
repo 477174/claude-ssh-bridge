@@ -484,6 +484,7 @@ def build(config_path: Path | None = None, *, confirm: Callable[[str], Awaitable
                          lock_vault=lambda reason: vault.lock("panic"))
     approvals = app_uc.RequestApproval(ttl_s=cfg.approval.ttl_s, channels=channels, clock=clock, bus=bus, book=book, decide=decide,
                                        grant_channels=cfg.approval.grant_channels,
+                                       max_failures=cfg.approval.max_failures, failure_lockout_s=cfg.approval.failure_lockout_s,
                                        allow_inline=lambda a: a in cfg.aliases and cfg.aliases[a].allow_inline_approval)
     egress = EgressIp(clock, cfg.bridge.egress_check_url)
     execute = app_uc.ExecuteCommand(cfg=cfg, clock=clock, bus=bus, ssh=ssh, state=state, book=book, approvals=approvals,

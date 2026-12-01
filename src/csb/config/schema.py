@@ -211,6 +211,8 @@ class ApprovalCfg(_M):
     ttl_s: int = Field(120, ge=10, le=900)  # timeout => deny
     grant_channels: tuple[Literal["cli", "elicitation"], ...] = ("cli",)  # H2: only these channels may GRANT; others (e.g. elicitation) are informational and their "approve" is ignored (InlineApprovalIgnored)
     mode: Literal["first_wins"] = "first_wins"
+    max_failures: int = Field(3, ge=1, le=1000)  # A9: denied/expired approvals per caller within 10 min before new requests are refused
+    failure_lockout_s: int = Field(300, ge=1, le=86400)  # A9: how long new requests are refused after max_failures
     ntfy: NtfyCfg | None = None
     telegram: TelegramCfg | None = None
     webhook: WebhookCfg | None = None
