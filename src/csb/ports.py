@@ -17,6 +17,7 @@ class SshRequest:
     argv: tuple[str, ...]
     timeout_s: int
     max_output_bytes: int
+    ticket: str | None = None  # H1: wire ticket from TicketMinter.mint; None only for ping. The adapter sends `csb-gate v2 <ticket> <hex>...`
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,8 +125,8 @@ class SshExecutor(Protocol):
         ...
 
     async def probe(self, alias: str) -> SshResult:
-        """Run the fixed harmless probe (doctor/alias test): remote command `csb-gate v1` (gate wire v1, zero args => `csb-gate ok 1`).
-        Wire v1 (authoritative): `csb-gate v1 <hex(arg)>...`; every arg non-empty and NUL-free (empty args are rejected with SshError)."""
+        """Run the fixed harmless probe (doctor/alias test): remote command `csb-gate v2 ping` => stdout `csb-gate ok 2 <server_epoch_s> <key:yes|no>`; needs no ticket and reveals nothing else.
+        Wire v2 (authoritative, Amendment 7; vectors in tests/fixtures/gate_wire_v2.json): `csb-gate v2 <ticket> <hex(arg)>...`; every arg non-empty and NUL-free (empty args are rejected with SshError). v1 is refused by the gate."""
         ...
 
     async def scan_host_key(self, alias: str) -> tuple[str, str]:
@@ -147,10 +148,33 @@ class ApprovalChannel(Protocol):
 
 
 @runtime_checkable
+class TicketMinter(Protocol):
+    """H1. Mints one-time execution tickets for the target gate. Per-alias secret in cfg.ticket.key_dir (0600). Wire contract: docs/CONTRACT-AMENDMENT-7.md §1.
+    ticket = "<iat>-<exp>-<nonce32>-<reqhash64>-<mac64>" ([0-9a-f-] only; iat/exp decimal epoch seconds; reqhash = sha256 hex of the approval/request id; mac = HMAC-SHA256 hex)."""
+    def mint(self, alias: str, argv: tuple[str, ...], request_hash: str) -> str:
+        """Raises TicketError when the key is missing/unreadable (fail closed). Never logs key or ticket MAC."""
+        ...
+
+    def rotate(self, alias: str) -> str:
+        """Generate a fresh 64-hex key, atomically replace the bridge-side file (0600), return the hex key for the target installer. Old key stops verifying once the target is updated."""
+        ...
+
+    def destroy(self, alias: str | None = None) -> None:
+        """Delete bridge-side key(s) (panic). After this no ticket can be minted: fail closed."""
+        ...
+
+
+@runtime_checkable
 class AuditSink(Protocol):
     async def append(self, event_type: str, payload: Mapping[str, Any]) -> AuditRecord: ...
     async def verify(self) -> AuditVerifyReport: ...
     def tail(self, n: int) -> Sequence[AuditRecord]: ...
+    def segments(self) -> Sequence[Mapping[str, Any]]:
+        """H7: [{"path": str, "append_only": bool | None (None = unknown/unsupported fs), "active": bool}] oldest first; read-only probe (lsattr-equivalent via ioctl FS_IOC_GETFLAGS, no subprocess)."""
+        ...
+    def recent(self, event_types: Sequence[str], since: datetime) -> Sequence[AuditRecord]:
+        """H6: records of the given event types at/after `since` across segments (newest last)."""
+        ...
 
 
 @runtime_checkable
@@ -226,11 +250,19 @@ class TargetInstaller(Protocol):
     Confirmation: the adapter is constructed with `confirm: Callable[[str], Awaitable[bool]]`; install/uninstall call it with the
     plan text and raise UserAbortError unless it returns True (no default-yes). `plan()` is the side-effect-free dry-run text.
     gate.conf is ALWAYS written on install (the gate is fail-closed: missing gate.conf => refuse)."""
-    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> str: ...
-    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str) -> None: ...
+    def plan(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str, ticket_key: str | None = None) -> str: ...
+    async def install(self, alias: str, gate_script: str, authorized_line: str, gate_conf: str, *, via_user_ssh: str, ticket_key: str | None = None) -> None:
+        """H1: ticket_key (64 hex) is written to GATE_TICKET_KEY_PATH (root 0600, atomic) + GATE_NONCE_DIR (0700) created; None => existing key untouched (install without a key leaves the gate refusing everything)."""
+        ...
     async def uninstall(self, alias: str, *, via_user_ssh: str) -> None: ...
     async def status(self, alias: str, *, via_user_ssh: str) -> Mapping[str, Any]:
-        """Always contains {"installed": bool} (key block AND gate present); adapters may add more keys."""
+        """Always contains {"installed": bool} (key block AND gate present); adapters may add more keys (v2: "gate_version", "ticket_key": bool, "hostkey_fp")."""
+        ...
+    async def rotate_ticket_key(self, alias: str, ticket_key: str, *, via_user_ssh: str) -> None:
+        """H1: atomically replace GATE_TICKET_KEY_PATH on the target and clear GATE_NONCE_DIR. Confirmation as install."""
+        ...
+    async def prune_backups(self, alias: str, keep: int, *, via_user_ssh: str, dry_run: bool = False) -> Sequence[str]:
+        """H12: delete ONLY csb-created backups (exact names `authorized_keys.csb-bak.<ts>` / `gate.conf.csb-bak.<ts>` / `csb-gate.csb-bak.<ts>` that csb wrote) keeping the newest `keep` per file; returns removed (or would-be) paths. Never touches other files (e.g. authorized_keys.bak*)."""
         ...
 
 
@@ -438,6 +470,8 @@ class OAuthStore(Protocol):
     async def get_txn(self, txn_id: str, now: datetime) -> AuthTxn | None: ...  # None if absent or expired
     async def update_txn(self, txn: AuthTxn) -> None: ...
     async def delete_txn(self, txn_id: str) -> None: ...
+    async def count_txns(self, now: datetime, client_id: str | None = None) -> int: ...  # H9: unexpired pending txns (client_id None = global)
+    async def delete_expired_txns(self, now: datetime) -> int: ...  # H9: fast GC, called on every begin_authorization when count >= 80% of the global cap and by gc()
     async def pending_consents(self, now: datetime) -> Sequence[AuthTxn]: ...  # consent == "pending", not expired
     # codes
     async def put_code(self, code: AuthCode) -> None: ...

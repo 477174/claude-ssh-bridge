@@ -24,7 +24,10 @@ TOTP_DIGITS = 6
 TOTP_PERIOD_S = 30
 GATE_PATH = "/usr/local/sbin/csb-gate"
 GATE_CONF_PATH = "/etc/csb/gate.conf"  # fail-closed: gate refuses when absent
-GATE_WIRE_VERSION = "v1"  # remote command: `csb-gate v1 <hex(arg)>...`; ping = `csb-gate v1`
+GATE_WIRE_VERSION = "v2"  # remote command: `csb-gate v2 <ticket> <hex(arg)>...`; ping = `csb-gate v2 ping` (Amendment 7; v1 is refused by the gate)
+GATE_TICKET_KEY_PATH = "/etc/csb/ticket.key"  # target side: 64 hex chars (32 bytes), root 0600
+GATE_NONCE_DIR = "/var/lib/csb/nonces"  # target side: one dir per used ticket nonce ("<exp>-<nonce>"), root 0700
+SYSTEM_CONFIG_POINTER = "/etc/csb/config-path"  # written by `csb service install` (root:root 0644, one line: absolute config path)
 ACCESS_JWT_HEADER = "Cf-Access-Jwt-Assertion"
 DEFAULT_EGRESS_CHECK_URL = "https://api.ipify.org"  # neutral public "what is my IP" endpoint (plain-text body); replaceable via [bridge] egress_check_url
 
@@ -73,6 +76,8 @@ class BuiltinAuthCfg(_M):
     max_clients: int = Field(10, ge=1, le=100)  # cap on registered (DCR) clients
     dcr_per_hour: int = Field(20, ge=1, le=1000)  # global /register rate limit
     client_idle_gc_days: int = Field(30, ge=1, le=365)  # DCR clients without grants/use are deleted
+    max_pending_txns_per_client: int = Field(10, ge=1, le=100)  # H9: pending /authorize transactions per client_id; excess => 429 temporarily_unavailable
+    max_pending_txns: int = Field(50, ge=1, le=1000)  # H9: global cap on pending transactions
     # --- consent ---
     require_cli_consent_for_new_client: bool = True  # login page shows a code; owner must run `csb consent <code>` on the host
     consent_scope: Literal["grant", "client"] = "grant"  # "grant": every new grant (re-login after expiry too); "client": only the first grant of a client_id
@@ -145,6 +150,7 @@ class TunnelCfg(_M):
     bin: str = "cloudflared"
     api_token_file: str | None = None  # path to 0600 file with scoped provider API token (optional)
     account_id: str | None = None
+    min_version: str = "2026.11.2"  # doctor WARN when the installed tunnel binary is older (cloudflare: cloudflared CalVer YYYY.M.P)
 
 
 class SshCfg(_M):
@@ -166,6 +172,7 @@ class AliasCfg(_M):
     egress_cidrs: tuple[str, ...] = ()  # used for authorized_keys from=
     read_patterns: tuple[str, ...] = ()  # per-alias additions to global read allowlist
     target_gate: bool = True  # csb-gate expected installed
+    allow_inline_approval: bool = False  # H2: elicitation (answered by the MCP client itself) may GRANT only if true AND "elicitation" in approval.grant_channels. RISK: a stolen token then self-approves.
     read_without_approval: bool = False  # ssh_read on this alias skips approval; default False => ssh_read requires approval (exec always does)
     allow_any_source: bool = False  # authorized_keys from= is required unless true (then warn)
 
@@ -198,17 +205,27 @@ class TelegramCfg(_M):
 class ApprovalCfg(_M):
     channels: tuple[Literal["elicitation", "cli", "ntfy", "telegram", "webhook"], ...] = ("elicitation", "cli")
     ttl_s: int = Field(120, ge=10, le=900)  # timeout => deny
+    grant_channels: tuple[Literal["cli", "elicitation"], ...] = ("cli",)  # H2: only these channels may GRANT; others (e.g. elicitation) are informational and their "approve" is ignored (InlineApprovalIgnored)
     mode: Literal["first_wins"] = "first_wins"
     ntfy: NtfyCfg | None = None
     telegram: TelegramCfg | None = None
     webhook: WebhookCfg | None = None
 
 
+class TicketCfg(_M):
+    """H1: signed one-time execution tickets (HMAC-SHA256, per-target secret). The gate refuses any command without a valid ticket."""
+    ttl_s: int = Field(60, ge=5, le=60)  # expiry - issued_at; the gate also enforces <= 60
+    skew_s: int = Field(5, ge=0, le=30)  # gate tolerance on its own clock; doctor FAILs when |offset| > skew_s, WARNs > skew_s/2
+    key_dir: str = "~/.local/state/csb/tickets"  # <alias>.key, 64 hex chars, 0600, dir 0700 (service user)
+
+
 class AuditCfg(_M):
     path: str = "~/.local/state/csb/audit.jsonl"
     fsync: bool = True
     max_arg_chars: int = Field(2000, ge=100)
-    rotate_mb: int = Field(50, ge=1)
+    rotate_mb: int = Field(50, ge=1)  # H7: rotation = new segment file (audit.jsonl.<n>); old segments are never renamed/truncated; the chain continues via prev hash
+    trust_cf_connecting_ip: bool = True  # H7: record CF-Connecting-IP as remote_addr ONLY when tunnel.provider=cloudflare AND the TCP peer is loopback; never otherwise
+    security_window_h: int = Field(24, ge=1, le=720)  # H6: look-back for doctor/status "recent security events"
 
 
 class Config(_M):
@@ -220,6 +237,7 @@ class Config(_M):
     ssh: SshCfg = SshCfg()
     policy: PolicyCfg = PolicyCfg()
     approval: ApprovalCfg = ApprovalCfg()
+    ticket: TicketCfg = TicketCfg()
     audit: AuditCfg = AuditCfg()
     aliases: dict[str, AliasCfg] = Field(default_factory=dict)  # key = ssh alias name (allowlist)
 

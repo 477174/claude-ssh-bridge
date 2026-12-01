@@ -30,6 +30,8 @@ class ClientRegistrationError(CsbError): code = "client_registration_rejected"; 
 class LoginLockedError(CsbError): code = "login_locked"; exit_code = 17  # details: retry_after_s
 class ConsentNotFoundError(CsbError): code = "consent_not_found"; exit_code = 18
 class SessionNotFoundError(CsbError): code = "session_not_found"; exit_code = 19
+class TicketError(CsbError): code = "ticket_error"; exit_code = 25  # H1: ticket key missing/unreadable on the bridge side => no command can be sent (fail closed)
+class TooManyPendingError(CsbError): code = "too_many_pending"; exit_code = 26  # H9: pending authorization transactions cap (per client / global) => 429 temporarily_unavailable
 class SshError(CsbError): code = "ssh_error"; exit_code = 20
 class SshTimeoutError(SshError): code = "ssh_timeout"; exit_code = 21
 class HostKeyMismatchError(SshError): code = "host_key_mismatch"; exit_code = 22
