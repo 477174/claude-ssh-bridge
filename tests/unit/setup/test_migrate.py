@@ -27,7 +27,7 @@ egress_check_url = "https://ip.example.invalid"
 [auth]
 provider = "builtin"
 [auth.builtin]
-totp_label = "csb-atila"
+totp_label = "csb-demo"
 totp_secret_file = "/home/csb/.local/state/csb/totp.secret"
 store_path = "/home/csb/.local/state/csb/oauth.db"
 require_cli_consent_for_new_client = true
@@ -36,8 +36,8 @@ revoke_grants_on_off = true
 session_max_age_days = 14
 [tunnel]
 provider = "cloudflare"
-hostname = "csb-atila.videoai.com.br"
-name = "csb-atila"
+hostname = "csb-demo.example.com"
+name = "csb-demo"
 credentials_file = "/home/csb/.config/csb/tunnel-credentials.json"
 [ssh]
 key_path = "/home/csb/.local/state/csb/ssh/id_ed25519"
@@ -53,16 +53,16 @@ ttl_s = 60
 [audit]
 path = "/home/csb/.local/state/csb/audit.jsonl"
 [aliases.crm_server_connect]
-host = "10.0.0.1"
+host = "198.51.100.9"
 user = "root"
 port = 22
 host_key_fingerprint = "SHA256:abc"
 host_key = "ssh-ed25519 AAAA"
-egress_cidrs = ["138.36.129.182/32"]
+egress_cidrs = ["198.51.100.7/32"]
 target_gate = true
 read_patterns = ["ls /var/log/*"]
-[aliases.farmaeasy_server_connection]
-host = "64.225.127.26"
+[aliases.web_two]
+host = "198.51.100.20"
 user = "root"
 target_gate = true
 '''
@@ -73,10 +73,10 @@ def test_v1_to_v2_drops_removed_keeps_aliases_names_and_read_patterns_and_is_val
     raw = tomllib.loads(out)
     cfg = Config.model_validate(raw)
     assert cfg.schema_version == 2 and cfg.executor.owner == "root" and cfg.server.service_user == "csb"
-    assert set(cfg.aliases) == {"crm_server_connect", "farmaeasy_server_connection"}
+    assert set(cfg.aliases) == {"crm_server_connect", "web_two"}
     assert cfg.aliases["crm_server_connect"].read_patterns == ("ls /var/log/*",)
-    assert cfg.tunnel.hostname == "csb-atila.videoai.com.br" and cfg.tunnel.credentials_file == "tunnel-credentials.json"
-    assert cfg.bridge.idle_auto_off_minutes == 30 and cfg.auth.builtin.session_max_age_days == 14 and cfg.auth.builtin.totp_label == "csb-atila"
+    assert cfg.tunnel.hostname == "csb-demo.example.com" and cfg.tunnel.credentials_file == "tunnel-credentials.json"
+    assert cfg.bridge.idle_auto_off_minutes == 30 and cfg.auth.builtin.session_max_age_days == 14 and cfg.auth.builtin.totp_label == "csb-demo"
     assert cfg.auth.builtin.totp_secret_file == "totp.secret" and cfg.auth.builtin.store_path == "oauth.db" and cfg.audit.path == "audit.jsonl"
     assert cfg.approval.mode == "none" and cfg.approval.ttl_s == 60  # invalid old mode dropped, valid keys kept
     for gone in ("host_key", "egress", "target_gate", "vault", "ticket", "key_path", "consent", "/home/csb"):

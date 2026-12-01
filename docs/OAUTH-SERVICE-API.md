@@ -9,7 +9,6 @@ implements `ports.OAuthService` (all methods in ports.py) plus `async gc() -> in
 | `ClientRegistrationError` | DCR/CIMD/authorize refused: DCR disabled, redirect not allowlisted / not registered for client, cap, rate, bad PKCE challenge, bad scope, resource != canonical, `max_active_grants` reached |
 | `AccessDeniedError("invalid_grant")` | exchange_code / refresh failure of any kind (unknown, expired, reused, grace, wrong client, revoked) -> HTTP 400 `invalid_grant` |
 | `InvalidTokenError` | verify_access failure -> 401 |
-| `ConsentNotFoundError` / `SessionNotFoundError` / `TotpNotEnrolledError` / `OAuthStoreError` | see ports |
 | `ConfigError` | `totp_enrol(reset=False)` while already confirmed |
 
 ## Semantics WP4 must know
@@ -21,6 +20,5 @@ implements `ports.OAuthService` (all methods in ports.py) plus `async gc() -> in
 * `revoke_token(token)` revokes the whole grant of a valid access/refresh token; unknown => no-op.
 * `revoke(target, actor=)`: `"all"` | client_id | grant_id | unique prefix (grant or client); none/ambiguous => `SessionNotFoundError`.
 * `approve_consent(code, actor=)` is case/dash-insensitive; marks the txn `approved` (and the client `consented` when `consent_scope="client"`). The redirect code is minted by `submit_login` (if TOTP comes after approval) or `poll_login` (TOTP already ok).
-* `ConsentRequested` is published by `begin_authorization` after the pending txn is stored.
 * verify_access returns `AccessClaims(email="owner", subject="owner", audience=(grant.resource,), issuer=issuer(), expires_at=token.expires_at)`.
 * Events published only after the store write.

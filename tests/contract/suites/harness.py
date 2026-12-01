@@ -28,16 +28,12 @@ from tests.fakes import (
     FakeCloudflareApi,
     FakeConfigStore,
     FakeEventBus,
-    FakeNotifier,
     FakeProcessSupervisor,
     FakeServiceUserManager,
-    FakeSshConfigResolver,
-    FakeSshExecutor,
-    FakeTargetInstaller,
     FakeTunnelController,
 )
 from tests.fakes.idp import FakeIdp
-from tests.fakes.samples import AUDIENCE, EMAIL, HOST_KEY, ISSUER, sample_config
+from tests.fakes.samples import AUDIENCE, EMAIL, ISSUER, sample_config
 
 
 def load_class(module: str, *names: str) -> type:
@@ -71,65 +67,6 @@ def clock(kind: str) -> Any:
 def bus(kind: str) -> Any:
     return FakeEventBus() if kind == "fake" else build(
         load_class("event_bus", "InProcessEventBus", "InMemoryEventBus", "AsyncEventBus", "EventBus"))
-
-
-# ---------- ssh executor / target installer ----------
-def _ssh_cfg(sshd: Any, tmp: Path) -> Any:
-    from csb.config.schema import AliasCfg, SshCfg
-    al = {"host": sshd.host, "user": "deploy", "port": sshd.port}
-    return sample_config(
-        ssh=SshCfg(key_path=str(sshd.key_path), known_hosts_path=str(sshd.known_hosts), connect_timeout_s=5),
-        aliases={"web-1": AliasCfg(host_key_fingerprint=sshd.fingerprint, host_key=HOST_KEY, **al),
-                 "web-badkey": AliasCfg(host_key_fingerprint="SHA256:" + "A" * 43, host_key=HOST_KEY, **al)})
-
-
-def ssh(kind: str, request: pytest.FixtureRequest, tmp: Path) -> SimpleNamespace:
-    if kind == "fake":
-        return SimpleNamespace(port=FakeSshExecutor(), ok="web-1", badkey="web-badkey", unknown="ghost", gate=True)
-    require_bin("ssh")
-    sshd = request.getfixturevalue("sshd_target")
-    cfg = _ssh_cfg(sshd, tmp)
-    cls = load_class("ssh_openssh", "OpenSshExecutor")
-    from csb.config.generators import ssh_config
-    from csb.config.loader import config_hash
-    cfg_path = tmp / "ssh_config"
-    cfg_path.write_text(ssh_config.render(cfg, config_hash(cfg)))
-    port = cls(cfg.ssh, cfg.aliases, cfg_path)
-    return SimpleNamespace(port=port, ok="web-1", badkey="web-badkey", unknown="ghost", gate=True)
-
-
-def installer(kind: str, request: pytest.FixtureRequest, tmp: Path) -> SimpleNamespace:
-    if kind == "fake":
-        return SimpleNamespace(port=FakeTargetInstaller(), alias="web-1", via="admin-ssh")
-    require_bin("ssh")
-    sshd = request.getfixturevalue("sshd_target")
-    cfg = _ssh_cfg(sshd, tmp)
-    cls = load_class("target_installer", "OpenSshTargetInstaller")
-
-    async def confirm(_plan: str) -> bool:
-        return True
-    port = cls(cfg.aliases, confirm, allow_any_source=set(cfg.aliases))
-    return SimpleNamespace(port=port, alias="web-1", via="web-1")
-
-
-# ---------- ssh config resolver ----------
-def ssh_resolver(kind: str, tmp: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Both kinds know alias `web-1` -> web.example.com / deploy / 2222; `ghost` is unconfigured (ssh -G echoes the alias)."""
-    from csb.ports import SshHostConfig
-    want = {"alias": "web-1", "hostname": "web.example.com", "user": "deploy", "port_no": 2222, "unknown": "ghost"}
-    if kind == "fake":
-        table = {"web-1": SshHostConfig("web.example.com", "deploy", 2222, "bastion", ("~/.ssh/k1",))}
-        return SimpleNamespace(port=FakeSshConfigResolver(table), proxy="bastion", **want)
-    require_bin("ssh")
-    (tmp / ".ssh").mkdir()
-    (tmp / ".ssh" / "config").write_text(
-        "Host web-1\n  HostName web.example.com\n  User deploy\n  Port 2222\n  ProxyJump bastion\n  IdentityFile ~/.ssh/k1\n")
-    monkeypatch.setenv("HOME", str(tmp))
-    # ssh resolves ~ via passwd, not $HOME -> force the config with -F through a wrapper
-    wrap = tmp / "ssh-wrap"
-    wrap.write_text(f'#!/bin/sh\nexec ssh -F "{tmp}/.ssh/config" "$@"\n')
-    wrap.chmod(0o755)
-    return SimpleNamespace(port=load_class("ssh_config_resolver", "SshGResolver")(str(wrap)), proxy="bastion", **want)
 
 
 # ---------- service user manager ----------
@@ -238,30 +175,6 @@ def config_store(kind: str, tmp: Path) -> SimpleNamespace:
     def insecure() -> None:
         os.chmod(s.path(), 0o666)
     return SimpleNamespace(port=s, cfg=cfg, make_insecure=insecure)
-
-
-# ---------- notifier ----------
-def notifier(kind: str, tmp: Path) -> SimpleNamespace:
-    if kind == "fake":
-        n = FakeNotifier()
-        return SimpleNamespace(port=n, sent=lambda: len(n.sent), text=lambda: " ".join(f"{x.title} {x.body}" for x in n.sent))
-    seen: list[httpx.Request] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        seen.append(req)
-        return httpx.Response(200, json={"ok": True})
-    transport = httpx.MockTransport(handler)
-    from csb.config.schema import NtfyCfg, TelegramCfg, WebhookCfg
-    tok = tmp / "bot-token"
-    tok.write_text("test-token\n")
-    tok.chmod(0o600)
-    cfgs = {"ntfy": ("notify_ntfy", "NtfyNotifier", NtfyCfg(topic="t-unused")),
-            "webhook": ("notify_webhook", "WebhookNotifier", WebhookCfg(url="https://hooks.example.com/x")),
-            "telegram": ("notify_telegram", "TelegramNotifier", TelegramCfg(bot_token_file=str(tok), chat_id="1"))}
-    mod, name, c = cfgs[kind]
-    n = load_class(mod, name)(c, transport=transport)
-    return SimpleNamespace(port=n, sent=lambda: len(seen),
-                           text=lambda: " ".join(r.content.decode(errors="ignore") + str(r.url) for r in seen))
 
 
 # ---------- supervisor ----------

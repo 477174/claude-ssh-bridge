@@ -86,9 +86,9 @@ class CloudflaredController:
         return pid if pid_alive(pid) else None
 
     def _materialize(self) -> None:
-        """Write the vault credential to the tmpfs file (dir 0700, file 0600, never pre-existing)."""
+        """Write the credential from the configured source to the tmpfs file (dir 0700, file 0600, never pre-existing)."""
         assert self._cred is not None and self._source is not None
-        data = self._source()  # BridgeLockedError when locked => start refused
+        data = self._source()  # a CsbError from the source => start refused
         self._cred.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self._cred.parent, 0o700)
         shred(self._cred)

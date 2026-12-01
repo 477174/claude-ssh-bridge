@@ -24,19 +24,15 @@ preflight () · service_user (preflight) · install (service_user) · cloudflare
 * `SetupPrompter`: `secret_twice`, `secret`, `notice`, `code`, `text`, `confirm`, `checklist`, `show_qr`, `wait_consent`. TTY impl `cli/setup_prompter.TtyPrompter(ui, ask=, secret=, poll_s=)`; `NonInteractivePrompter(opts)` (`notice` prints to stderr). Fake: `tests/fakes/setup.FakeSetupPrompter` (`calls`, `notices`, `qr`, `waited`).
 * `SetupHost` + `ConfigState(status: absent|invalid|bad_perms|ok, cfg, detail)`; adapter `adapters/host_probe.SystemSetupHost(config_path, probe=, daemon=)`; fake `FakeSetupHost`. Acting calls delegate to the installed CLI (`csb --config C --json target plan|status|install <alias> --yes`, `alias test`, `doctor`).
 * `default_steps(probe, prov, daemon, prompter, opts, *, host, resolver, rerun_command="sudo csb setup")`.
-* `DaemonControl` adapter `SocketDaemonControl(config_path, create_vault=)`: `start_unlocked(pw)` = `create_vault` (child process AS the service user, `daemon_control.run_as_user`, runs `composition.setup_create_vault` -> `secrets_admin.create_vault`; no-op if vault exists) -> `systemctl --user start csb.service` as the service user when the socket is down (waits `START_WAIT_S`=15 s) -> `unlock` over the control socket. Extra: `op(name, args)`.
 
 ## Daemon control ops used
 `status` (`vault`, `vault_present`, `auth.totp_confirmed`, `sessions.count`), `totp_enroll`, `totp_confirm {code}`, `consents` (rows: `client_id`, `client_name`, `redirect_host`, `created_at`, `expires_at`, `code`, **`remote_addr`**), `consent {code}`, `consent_deny {code}`, `unlock {passphrase}`, **`keys_ensure {check?}`** (root only; `{complete, ssh_key, ticket_missing}`).
 
 ## Consent IP (Amendment 11c)
-`/authorize` -> `oauth_http._RequireS256` stores `scope[REMOTE_ADDR_KEY]` (H7-resolved) in a ContextVar -> `begin_authorization(remote_addr=)` -> `AuthTxn.remote_addr` + `ConsentRequested.remote_addr` -> `consents` op -> `PendingConsent.ip`. `None` for non-proxied/local.
 
 ## Shared vault creation (Amendment 11d)
-`application/secrets_admin.py`: `MigrateResult(migrated: tuple[str,...], totp_discarded: bool)`, `migrate(vault, plaintext_paths)`, `create_vault(vault, plaintext_paths, passphrase)` (init -> migrate -> lock("cli")). Users: `csb on` (`cmd_bridge._first_run`, then `unlock` via `composition.unlock_cli`), `csb secrets encrypt`, wizard. `cmd_secrets.migrate` removed.
 
 ## Events
-`SetupStepCompleted(step, changed, duration_ms)`, `SetupStepFailed(step, code, message)` (never secrets); buffered until step `config` is done, flushed on exit otherwise. `ConsentRequested` now carries `remote_addr`.
 
 ## e2e notes
 * Do not assert on the real daemon without an unlocked vault: `keys`, `totp`, `targets`, `connector` need it.

@@ -38,7 +38,7 @@ def machine(tmp_path: Path, *, v1: bool = True):
 def test_scan_finds_every_legacy_artefact_and_targets(tmp_path):
     home, _state, _conf = machine(tmp_path)
     inv = scan_legacy(tmp_path / "etc" / "config.toml", pointer=None, service_home=home)
-    assert inv.old_config is True and inv.targets == ("crm_server_connect", "farmaeasy_server_connection")
+    assert inv.old_config is True and inv.targets == ("crm_server_connect", "web_two")
     names = {str(p.relative_to(home)) for p in inv.local_paths}
     assert {".local/state/csb/vault", ".local/state/csb/tickets", ".local/state/csb/ssh/id_ed25519", ".local/state/csb/ssh/id_ed25519.pub",
             ".local/state/csb/totp.secret", ".local/state/csb/csb-totp.png", ".config/csb/tunnel-credentials.json"} <= names

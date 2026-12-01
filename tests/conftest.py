@@ -49,7 +49,6 @@ def repo_root() -> Path:
 
 
 
-from tests.fakes.fixtures import sshd_target  # noqa: F401  (session fixture, needs docker)
 
 
 @pytest.fixture(autouse=True)

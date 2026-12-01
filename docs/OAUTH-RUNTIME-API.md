@@ -14,8 +14,6 @@ All CLI access goes through `Runtime` (cli/runtime.py). WP6 never imports adapte
 ## Control ops (`rt.run_op(app, op, args)`; server-side, peer-uid policy of the socket; JSON-safe)
 | op | args | returns | server down |
 |---|---|---|---|
-| `consent` | `{code}` | `{"client_id"}` ; `ConsentNotFoundError` (exit 18) | `CsbError` "server not running" |
-| `consent_deny` | `{code}` | `{"client_id"}`; `ConsentNotFoundError`; drops the pending txn (login page shows expired) | `CsbError` server not running |
 | `consents` | `{}` | `[{client_id, client_name, redirect_host, created_at, expires_at, code}]` | local |
 | `sessions` | `{}` | `[{grant_id, client_id, client_name, client_kind, created_at, expires_at, last_used_at, revoked_at}]` (ISO or null) | local |
 | `revoke` | `{target}` (`all`\|client_id\|grant_id\|prefix) | `{"revoked": n}`; `SessionNotFoundError` (exit 19) | local |

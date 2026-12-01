@@ -244,7 +244,7 @@ class FakeTarget:
     """A remote host reachable with `SshRun`. Understands exactly the commands SystemLegacyCleaner emits."""
     authorized_keys: bytes
     reachable: bool = True
-    root_files: set[str] = field(default_factory=lambda: {"/usr/local/sbin/csb-gate", "/etc/csb/gate.conf", "/etc/csb/ticket.key", "/var/lib/csb/nonces"})
+    root_files: set[str] = field(default_factory=lambda: {"/etc/csb/config.toml"})
     files: dict[str, bytes] = field(default_factory=dict)  # backups etc, by "$HOME/.ssh/<name>"
     fail_backup: bool = False
     fail_gate: bool = False

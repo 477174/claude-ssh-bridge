@@ -15,7 +15,7 @@ from tests.fakes.setup import FakeTarget
 USER1 = b"ssh-ed25519 AAAAuser1 alice@laptop\n"
 USER2 = b'command="/bin/false",no-pty ssh-rsa AAAAuser2 backup\n'
 ODD = b"  # keep me exactly\t\n\nssh-ed25519 AAAAuser3 trailing-ws   \n"
-BLOCK = (b"# BEGIN csb-bridge crm\nfrom=\"1.2.3.4\",restrict,command=\"/usr/local/sbin/csb-gate\" ssh-ed25519 AAAAbridge csb-bridge\n"
+BLOCK = (b"# BEGIN csb-bridge crm\nfrom=\"198.51.100.10\",restrict,command=\"/usr/local/sbin/csb-gate\" ssh-ed25519 AAAAbridge csb-bridge\n"
          b"# END csb-bridge crm\n")
 ORIG = USER1 + BLOCK + USER2 + ODD
 CLEAN = USER1 + USER2 + ODD

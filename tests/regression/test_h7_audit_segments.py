@@ -69,13 +69,9 @@ async def test_h7_recent_filters_type_and_time_across_segments(tmp_path):
     assert s.recent(["Keep"], datetime.now(UTC) + timedelta(hours=1)) == []
 
 
-async def test_h1_audit_ticket_events_consumed(tmp_path):
+async def test_grants_revoked_and_legacy_cleaned_events_are_audited(tmp_path):
     w = make_world(tmp_path)
     t0 = w.clock.now()
-    await w.bus.publish(ev.TicketIssued(at=t0, alias="web-1", nonce="n" * 32, expires_at=t0, approval_id="a1"))
-    await w.bus.publish(ev.TicketKeyRotated(at=t0, alias=None, action="destroyed", actor="panic"))
-    await w.bus.publish(ev.InlineApprovalIgnored(at=t0, approval_id="a1", alias="web-1", channel="elicitation"))
-    await w.bus.publish(ev.BridgeUnlocked(at=t0))
-    await w.bus.publish(ev.BridgeLocked(at=t0, reason="idle"))
-    await w.bus.publish(ev.UnlockFailed(at=t0, attempt=3, locked_until=None, peer_uid=1000))
-    assert w.audited() == ["TicketIssued", "TicketKeyRotated", "InlineApprovalIgnored", "BridgeUnlocked", "BridgeLocked", "UnlockFailed"]
+    await w.bus.publish(ev.GrantsRevoked(at=t0, reason="off", count=2))
+    await w.bus.publish(ev.LegacyCleaned(at=t0, kind="local_path", ref="/var/lib/example/old"))
+    assert w.audited() == ["GrantsRevoked", "LegacyCleaned"]
