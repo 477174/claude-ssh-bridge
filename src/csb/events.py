@@ -205,7 +205,7 @@ class SetupStepFailed(Event):  # Amendment 10
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class GrantsRevoked(Event):  # Amendment 13: bulk revoke by off/idle/panic/migration. NEVER carries token material. producer=BridgeState/Panic/Idle, consumer=audit
-    reason: Literal["off", "idle", "panic", "migration"]
+    reason: Literal["off", "idle", "panic", "migration", "reboot"]
     count: int
 
 

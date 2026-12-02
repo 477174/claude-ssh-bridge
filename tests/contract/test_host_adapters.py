@@ -111,30 +111,24 @@ def _host(tmp_path, ex=None, ssh=None, daemon=None):
                            ssh=ssh or FakeSsh(ex or FakeExec()), meta=tmp_path / "m", pointer=tmp_path / "p")
 
 
-async def test_alias_test_turns_executor_on_temporarily_and_restores_off(tmp_path):
-    ex = FakeExec(on=False)
-    ssh = FakeSsh(ex)
-    assert await _host(tmp_path, ex, ssh).alias_test("web") is True
-    assert ssh.seen_on == [True] and ex.log == [("set_on", True), ("set_on", False)] and ex.on is False
-
-
-async def test_alias_test_leaves_an_already_on_executor_alone(tmp_path):
-    ex = FakeExec(on=True)
+@pytest.mark.parametrize("on", [True, False])
+async def test_alias_test_never_toggles_the_executor(tmp_path, on):
+    ex = FakeExec(on=on)
     assert await _host(tmp_path, ex, FakeSsh(ex)).alias_test("web") is True
-    assert ex.log == [] and ex.on is True
+    assert ex.log == [] and ex.on is on
 
 
 @pytest.mark.parametrize("kw", [{"exit_status": 255}, {"raises": SshError("host key")}])
-async def test_alias_test_failure_is_false_and_still_restores(tmp_path, kw):
+async def test_alias_test_failure_is_false_and_toggles_nothing(tmp_path, kw):
     ex = FakeExec(on=False)
     assert await _host(tmp_path, ex, FakeSsh(ex, **kw)).alias_test("web") is False
-    assert ex.on is False and ex.log[-1] == ("set_on", False)
+    assert ex.on is False and ex.log == []
 
 
-async def test_alias_test_executor_unreachable_is_false_and_never_turns_on(tmp_path):
+async def test_executor_status_error_propagates_never_read_as_off(tmp_path):
     ex = FakeExec(status_fails=True)
-    assert await _host(tmp_path, ex, FakeSsh(ex)).alias_test("web") is False and ex.log == []
-    assert await _host(tmp_path, ex).executor_on() is False
+    with pytest.raises(CsbError):
+        await _host(tmp_path, ex).executor_on()
 
 
 async def test_set_bridge_moves_executor_and_daemon_together_and_has_grants(tmp_path):

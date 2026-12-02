@@ -126,6 +126,9 @@ class World:
         raise AssertionError("no approval requested")
 
 
+BOOT = "boot-1"
+
+
 def make_world(tmp_path: Path, *, cfg: Config | None = None, enabled: bool = True, channels: Sequence[ApprovalChannel] | None = None,
                ssh: FakeExecutor | None = None, audit_fail: bool = False, wait_s: float = 5.0, executor_on: bool = True,
                oauth: FakeOAuth | None = None) -> World:
@@ -139,13 +142,13 @@ def make_world(tmp_path: Path, *, cfg: Config | None = None, enabled: bool = Tru
     chans = list(channels) if channels is not None else [FakeApprovalChannel("cli", clock)]
     tunnel = FakeTunnelController()
     store = FakeConfigStore(cfg, tmp_path)
-    store.write_state({"enabled": enabled, "panic_locked": False})
+    store.write_state({"enabled": enabled, "panic_locked": False, "boot_id": BOOT})
     state = app.BridgeStateService(store)
     book = app.ApprovalBook(clock)
     decide = app.DecideApproval(book=book, clock=clock, bus=bus)
     bridge = app.SetBridgeState(store=store, clock=clock, bus=bus, tunnel=tunnel, hostname=cfg.tunnel.hostname,
                                 cancel_pending=decide.cancel_all, executor=ssh, oauth=oauth,  # type: ignore[arg-type]
-                                revoke_on_off=cfg.bridge.revoke_on_off)
+                                revoke_on_off=cfg.bridge.revoke_on_off, boot_id=lambda: BOOT)
     unit_stops: list[int] = []
 
     async def stop_units() -> None:

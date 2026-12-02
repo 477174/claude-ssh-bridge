@@ -1,7 +1,7 @@
-"""The executor holds the owner's keys: its module may depend only on stdlib, config.schema, domain wire/audit-chain, errors and ssh_runner."""
+"""The executor holds the owner's keys: its module may depend only on stdlib, config.schema, domain wire/audit-chain/boot, errors and ssh_runner."""
 from tests.architecture import _scan as s
 
-OK = ("csb.config.schema", "csb.domain.exec_wire", "csb.domain.audit_chain", "csb.errors", "csb.adapters.ssh_runner")
+OK = ("csb.config.schema", "csb.domain.exec_wire", "csb.domain.audit_chain", "csb.domain.boot", "csb.errors", "csb.adapters.ssh_runner")
 
 
 def violations(src):
