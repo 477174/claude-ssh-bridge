@@ -38,6 +38,7 @@ class Serve:
     async def run(self, run_server: Callable[[], Awaitable[None]], stop_server: Callable[[], None],
                   *, start_enabled: bool = False) -> None:
         await self._drift.run(raise_on_drift=True)  # refuse to serve on drift
+        await self._set.reset_on_new_boot()  # a reboot always comes up OFF, grants revoked
         await self._start_tunnel()
         v = self._state.view()
         enabled = False

@@ -214,7 +214,7 @@ async def test_check_mode_mutates_nothing():
 def test_daemon_probe_without_service_user_is_unreachable(tmp_path):
     from csb.adapters.daemon_control import SocketDaemonControl
     cfg = tmp_path / "config.toml"
-    cfg.write_text('[server]\nservice_user = "csb-no-such-user"\n')
+    cfg.write_text('[server]\nservice_user = "csb-no-such-user"\n[executor]\nsocket_path = "%s"\n' % (tmp_path / "run" / "executor.sock"))
     assert SocketDaemonControl(cfg).reachable() is False
 
 

@@ -91,7 +91,7 @@ class Doctor(Step):
 
     async def run(self, ctx: SetupContext) -> None:
         owner = str(ctx.answers.get("owner") or self.d.host.owner_name())
-        bad = [a for a in ctx.answers.get("aliases", ()) if not await self.d.host.alias_test(a)]  # executor ON temporarily, restored
+        bad = [a for a in ctx.answers.get("aliases", ()) if not await self.d.host.alias_test(a)]  # executor probe op: never toggles the bridge
         ctx.answers["aliases_probed"] = True
         if bad:
             raise SetupBlockedError("alias probe failed: " + ", ".join(bad), step=self.id,

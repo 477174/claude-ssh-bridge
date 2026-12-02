@@ -392,26 +392,14 @@ class SystemSetupHost:
         return bool(dict(st.get("auth") or {}).get("totp_confirmed"))
 
     async def alias_test(self, alias: str) -> bool:
-        """Probe `true` on the alias through the executor. Turns the executor ON temporarily and ALWAYS restores its previous state."""
+        """Probe `true` on the alias through the executor's `probe` op (owner/root may probe while OFF). Never toggles the bridge."""
         try:
-            was_on = (await self._ex.status()).on
-        except CsbError:
-            return False
-        try:
-            if not was_on:
-                await self._ex.set_on(True, reason="setup alias test")
             return (await self._ssh.probe(alias)).exit_status == 0
         except CsbError:
             return False
-        finally:
-            if not was_on:
-                await self._ex.set_on(False, reason="setup alias test done")
 
     async def executor_on(self) -> bool:
-        try:
-            return (await self._ex.status()).on
-        except CsbError:
-            return False
+        return (await self._ex.status()).on  # CsbError propagates: an unknown state must never be "restored" to OFF
 
     async def set_bridge(self, on: bool) -> None:
         """Wizard extension (not in the frozen port): executor + daemon (tunnel) ON/OFF together while the connector is added."""

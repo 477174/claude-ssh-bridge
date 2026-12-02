@@ -33,6 +33,7 @@ class Env:
         self.state = tmp / "state" / "state.json"
         self.audit = tmp / "log" / "executor.jsonl"
         self.peer = SVC
+        self.boot = "boot-A"
         self.trusted = os.getuid()
         al = "".join(f'[aliases.{a}]\n' for a in aliases)
         sock = f'ssh_auth_sock = "{auth_sock}"\n' if auth_sock else ""
@@ -53,7 +54,7 @@ class Env:
 
         self.ex = Executor(pointer=self.pointer, state_path=self.state, audit_path=self.audit, runner=runner,
                            trusted_uid=self.trusted, peer_uid_fn=lambda _s: self.peer, uid_of=UIDS.get,
-                           environ={"PATH": "/usr/bin:/bin", "HOME": str(tmp), "SECRET_ENV": "leak"})
+                           environ={"PATH": "/usr/bin:/bin", "HOME": str(tmp), "SECRET_ENV": "leak"}, boot_id=lambda: self.boot)
         self.server: asyncio.AbstractServer | None = None
 
     async def start(self) -> Env:

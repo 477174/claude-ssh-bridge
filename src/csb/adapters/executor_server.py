@@ -28,6 +28,7 @@ from csb.config.schema import (
 )
 from csb.domain import exec_wire as w
 from csb.domain.audit_chain import GENESIS, compute_hash
+from csb.domain.boot import current_boot_id, same_boot
 from csb.errors import CsbError
 
 Runner = Callable[..., Awaitable[w.RunOutcome]]
@@ -80,7 +81,9 @@ class Executor:
     def __init__(self, *, pointer: Path = Path(SYSTEM_CONFIG_POINTER), state_path: Path = Path(EXECUTOR_STATE_PATH),
                  audit_path: Path = Path(EXECUTOR_AUDIT_PATH), runner: Runner, trusted_uid: int = 0,
                  peer_uid_fn: Callable[[socket.socket], int] = peer_uid, uid_of: Callable[[str], int | None] | None = None,
-                 environ: Mapping[str, str] | None = None, now: Callable[[], datetime] = _now) -> None:
+                 environ: Mapping[str, str] | None = None, now: Callable[[], datetime] = _now,
+                 boot_id: Callable[[], str | None] = current_boot_id) -> None:
+        self._boot_id = boot_id
         self._pointer, self._state, self._runner, self._trusted = pointer, state_path, runner, trusted_uid
         self._audit = ChainedAudit(audit_path, now)
         self._peer_uid, self._uid_of, self._environ, self._now = peer_uid_fn, uid_of or _pwd_uid, environ or os.environ, now
@@ -141,7 +144,10 @@ class Executor:
                 d = json.load(f)
             if not isinstance(d, dict) or not isinstance(d.get("on"), bool):
                 return False, None
-            return d["on"], d.get("since") if isinstance(d.get("since"), str) else None
+            since = d.get("since") if isinstance(d.get("since"), str) else None
+            if d["on"] and not same_boot(d.get("boot_id"), self._boot_id()):
+                return False, since  # ON never survives a reboot
+            return d["on"], since
         except (OSError, ValueError):
             return False, None
 
@@ -150,10 +156,22 @@ class Executor:
         tmp = self._state.with_name(self._state.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, STATE_FILE_MODE)
         with os.fdopen(fd, "w") as f:
-            json.dump({"on": on, "since": self._now().isoformat()}, f)
+            json.dump({"on": on, "since": self._now().isoformat(), "boot_id": self._boot_id()}, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self._state)
+
+    def reset_on_new_boot(self) -> bool:
+        """Startup: ON recorded in another boot (or without a boot id) is persisted as OFF. True when it was reset."""
+        try:
+            d = json.loads(self._state.read_text())
+        except (OSError, ValueError):
+            return False
+        if not isinstance(d, dict) or d.get("on") is not True or same_boot(d.get("boot_id"), self._boot_id()):
+            return False
+        self.write_state(False)
+        self._try_audit("boot_reset", reason="reboot")
+        return True
 
     # ---- connection ----
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -196,7 +214,7 @@ class Executor:
             await self._reply(writer, w.err_reply("access_denied", "access_denied"))
             return
         try:
-            fields = await self._dispatch(cfg, req, uid)
+            fields = await self._dispatch(cfg, req, uid, privileged=uid == 0 or uid == owner)
             await self._reply(writer, w.ok_reply(**fields))
         except w.WireError as e:
             await self._reply(writer, w.err_reply(e.code, e.message))
@@ -211,7 +229,7 @@ class Executor:
         await writer.drain()
 
     # ---- operations ----
-    async def _dispatch(self, cfg: Config, req: w.Request, uid: int) -> dict[str, Any]:
+    async def _dispatch(self, cfg: Config, req: w.Request, uid: int, *, privileged: bool = False) -> dict[str, Any]:
         if req.op == "status":
             on, since = self.read_state()
             return {"on": on, "since": since, "aliases": sorted(cfg.aliases), "inflight": self.inflight}
@@ -223,13 +241,13 @@ class Executor:
                 raise w.WireError("executor_unavailable", "state_unwritable") from e
             self._audit_must("set_on", peer_uid=uid, on=req.on, reason=req.reason)
             return {"on": req.on}
-        return await self._run(cfg, req, uid)
+        return await self._run(cfg, req, uid, probe_when_off=privileged and req.op == "probe")
 
-    async def _run(self, cfg: Config, req: w.Request, uid: int) -> dict[str, Any]:
+    async def _run(self, cfg: Config, req: w.Request, uid: int, *, probe_when_off: bool = False) -> dict[str, Any]:
         argv = req.argv if req.op == "exec" else ("true",)
         base = {"peer_uid": uid, "alias": req.alias, "argv": [w.clip(a, cfg.audit.max_arg_chars) for a in argv]}
         try:
-            if not self.read_state()[0]:
+            if not probe_when_off and not self.read_state()[0]:  # owner/root probe works while OFF and never changes state
                 raise w.WireError("bridge_disabled", "bridge_disabled")
             if req.alias not in cfg.aliases:
                 raise w.WireError("alias_not_allowed", "alias_not_allowed")
@@ -312,6 +330,7 @@ def main() -> int:
     except w.WireError:
         print("executor: refusing to start: config missing/invalid/insecure permissions", file=sys.stderr)
         return 2
+    ex.reset_on_new_boot()
     lsock = None
     if os.environ.get("LISTEN_PID") == str(os.getpid()) and os.environ.get("LISTEN_FDS") == "1":
         lsock = socket.socket(fileno=3)

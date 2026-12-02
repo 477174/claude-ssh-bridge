@@ -6,11 +6,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from csb.domain.boot import current_boot_id, same_boot
 from csb.errors import BridgeDisabledError, CsbError, ExecutorUnavailableError, PanicLockedError
 from csb.events import BridgeDisabled, BridgeEnabled, GrantsRevoked
 from csb.ports import Clock, ConfigStore, EventBus, ExecutorControl, OAuthService, TunnelController
 
-OffReason = Literal["off", "idle"]
+OffReason = Literal["off", "idle", "reboot"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +47,8 @@ class SetBridgeState:
 
     def __init__(self, *, store: ConfigStore, clock: Clock, bus: EventBus, tunnel: TunnelController, hostname: str,
                  cancel_pending: Callable[[str], Awaitable[None]], executor: ExecutorControl | None = None,
-                 oauth: OAuthService | None = None, revoke_on_off: bool = True) -> None:
+                 oauth: OAuthService | None = None, revoke_on_off: bool = True, boot_id: Callable[[], str | None] = current_boot_id) -> None:
+        self._boot_id = boot_id
         self._store, self._clock, self._bus = store, clock, bus
         self._tunnel, self._hostname, self._cancel = tunnel, hostname, cancel_pending
         self._executor, self._oauth, self._revoke_on_off = executor, oauth, revoke_on_off
@@ -66,7 +68,7 @@ class SetBridgeState:
         if self._executor is not None and not (await self._executor.status()).on:  # ExecutorUnavailableError propagates: fail closed
             raise BridgeDisabledError("executor is OFF; run `csb on` as the owner or root")
         prev = dict(st)
-        self._write(enabled=True, **({"panic_locked": False} if clear_panic else {}))
+        self._write(enabled=True, boot_id=self._boot_id(), **({"panic_locked": False} if clear_panic else {}))
         try:
             await self._tunnel.enable_ingress(self._hostname)
         except CsbError:
@@ -74,6 +76,24 @@ class SetBridgeState:
             raise
         await self._bus.publish(BridgeEnabled(at=self._clock.now(), actor=actor))
         return BridgeStateService(self._store).view()
+
+    async def reset_on_new_boot(self, *, actor: str = "boot") -> bool:
+        """Daemon start: ON recorded in another boot (or without boot id) => OFF + all grants revoked (reason "reboot"), regardless of revoke_on_off."""
+        st = self._store.read_state()
+        if not st.get("enabled") or same_boot(st.get("boot_id"), self._boot_id()):
+            return False
+        self._write(enabled=False, boot_id=None)
+        n = 0
+        if self._oauth is not None:
+            n = await self._oauth.revoke_all("reboot", actor=actor)
+        if self._executor is not None:
+            try:
+                await self._executor.set_on(False, reason="reboot")
+            except CsbError:
+                pass  # executor resets itself on its own start
+        await self._bus.publish(BridgeDisabled(at=self._clock.now(), actor=actor))
+        await self._bus.publish(GrantsRevoked(at=self._clock.now(), reason="reboot", count=n))
+        return True
 
     async def disable(self, *, actor: str = "cli", reason: OffReason = "off") -> BridgeStatus:
         """Order: persist OFF, executor OFF, cancel approvals, tunnel down, revoke grants (iff revoke_on_off). Every step runs; first error re-raised."""

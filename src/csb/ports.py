@@ -230,7 +230,7 @@ class ServiceUserManager(Protocol):
 ClientKind = Literal["dcr", "cimd"]
 TokenKind = Literal["access", "refresh"]
 TokenStatus = Literal["active", "used", "revoked"]
-RevokeReason = Literal["cli", "reuse", "panic", "off", "idle", "totp_reset", "expired", "client_deleted", "migration"]
+RevokeReason = Literal["cli", "reuse", "panic", "off", "idle", "totp_reset", "expired", "client_deleted", "migration", "reboot"]
 
 
 @dataclass(frozen=True, slots=True)
