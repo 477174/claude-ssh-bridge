@@ -36,3 +36,25 @@ def test_config_owner_overflow_uid_accepted_only_in_unmapped_userns(tmp_path: Pa
     monkeypatch.setattr(loader, "root_unmapped", lambda: True)
     monkeypatch.setattr(loader, "overflow_uid", lambda: os.geteuid())  # file seen as the overflow uid
     check_config_perms(f, owner_uid=0)
+
+
+def test_install_unit_reapplies_artefacts_so_daemon_does_not_start_on_config_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    from csb.adapters import host_provisioner as hp
+    rt = Path(f"/run/user/{os.getuid()}")
+    if not rt.is_dir():
+        pytest.skip("no user runtime dir")
+    p = hp.SystemHostProvisioner.__new__(hp.SystemHostProvisioner)
+    cfg = tmp_path / "config.toml"
+    p._meta, p._ptr = tmp_path / "install.json", tmp_path / "ptr"  # type: ignore[attr-defined]
+    calls: list[str] = []
+    monkeypatch.setattr(p, "_root", lambda *_: None, raising=False)
+    monkeypatch.setattr(p, "_pw", lambda *_: types.SimpleNamespace(pw_uid=os.getuid(), pw_name="x", pw_dir="/"), raising=False)
+    monkeypatch.setattr(p, "_sync", lambda *_a, **_k: (0, "", ""), raising=False)
+    monkeypatch.setattr(p, "_as_user", lambda *_a, **_k: (0, "", ""), raising=False)
+    monkeypatch.setattr(p, "_apply_artefacts", lambda _pw, c: calls.append(str(c)), raising=False)
+    monkeypatch.setattr(hp, "read_install_exe", lambda *_: "/opt/csb/bin/csb")
+    monkeypatch.setattr(hp, "read_config_pointer", lambda *_: cfg)
+    p.install_unit("x")
+    assert calls == [str(cfg)]

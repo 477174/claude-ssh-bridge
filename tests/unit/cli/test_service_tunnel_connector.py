@@ -122,3 +122,17 @@ def test_service_harden_resolves_a_relative_audit_path_in_the_state_dir(cli, svc
     monkeypatch.setattr("os.geteuid", lambda: 0)
     assert cli("service", "harden").exit_code == 0
     assert seen["audit"] == svc.store_obj.state_dir() / svc.store_obj.load().audit.path and seen["audit"].is_absolute()
+
+
+def test_service_harden_uses_the_install_exe_like_setup(cli, svc, monkeypatch):
+    """Setup's hardening check renders the seal unit with the install.json exe; the CLI must use the same or it never converges."""
+    seen = {}
+
+    async def harden(audit, config_path, exe, **kw):
+        seen["exe"] = exe
+        return {"segments": {}}
+    svc.root_ops = lambda: type("Ops", (), {"harden": staticmethod(harden), "run_argv": None})()
+    monkeypatch.setattr("os.geteuid", lambda: 0)
+    monkeypatch.setattr("csb.cli.cmd_service.read_install_exe", lambda: "/opt/csb/bin/csb")
+    assert cli("service", "harden").exit_code == 0
+    assert seen["exe"] == "/opt/csb/bin/csb"

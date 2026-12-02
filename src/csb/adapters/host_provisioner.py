@@ -196,6 +196,9 @@ class SystemHostProvisioner:
         rc, _o, err = self._as_user(pw, ["systemctl", "--user", "enable", "csb.service"])
         if rc != 0:
             raise _blocked("unit", f"systemctl enable failed: {err.strip()[:200]}", f"as {user}: systemctl --user enable csb.service")
+        cfgp = read_config_pointer(self._ptr)
+        if cfgp is not None:  # the tunnel step wrote credentials after the config step: `serve` refuses to start on config_drift until re-applied
+            self._apply_artefacts(pw, cfgp)
 
     def install_executor_units(self, owner: str, user: str) -> None:
         """csb-executor.socket + csb-executor.service (Amendment 13 §3.8) into the system unit dir, enabled; the socket is started
