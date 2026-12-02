@@ -37,7 +37,6 @@ class World:
     bridge: bool = False
     doctor: list[str] = field(default_factory=list)
     wsl: bool = False
-    mnt_exposed: bool = False
     ssh_aliases: list[str] = field(default_factory=lambda: ["web", "db"])
     totp_code_ok: str = "123456"
     legacy: LegacyInventory = field(default_factory=lambda: LegacyInventory((), (), False))
@@ -68,9 +67,6 @@ class FakeHostProbe(_Base):
     def is_wsl(self) -> bool:
         return self.w.wsl
 
-    def mnt_writable_exposed(self) -> bool:
-        return self.w.mnt_exposed
-
 
 class FakeHostProvisioner(_Base):
     def ensure_service_user(self, name: str) -> None:
@@ -96,8 +92,8 @@ class FakeHostProvisioner(_Base):
     def install_executor_units(self, owner: str, user: str) -> None:
         self._c("install_executor_units", owner, user)
 
-    def harden(self, *, allow_wsl_automount: bool) -> Sequence[str]:
-        self._c("harden", allow_wsl_automount)
+    def harden(self) -> Sequence[str]:
+        self._c("harden")
         self.w.hardened = True
         return ["ok"]
 
@@ -150,7 +146,7 @@ class FakeSetupHost(_Base):
     def creds_present(self, user: str, tunnel_name: str) -> bool: return self.w.creds
     def dns_routed(self, hostname: str) -> bool: return self.w.dns
     def unit_ready(self) -> bool: return self.w.unit
-    def harden_clean(self, *, allow_wsl_automount: bool) -> bool: return self.w.hardened
+    def harden_clean(self) -> bool: return self.w.hardened
     def totp_confirmed(self) -> bool: return self.w.totp
     def legacy_found(self) -> LegacyInventory: return self.w.legacy
 

@@ -56,7 +56,7 @@ def _default_config() -> Path:
 def build_options(**kw: Any) -> SetupOptions:
     return SetupOptions(assume_yes=kw["yes"], check_only=kw["check"], reconfigure=tuple(kw["reconfigure"] or ()),
                         aliases=_csv(kw["aliases"]), hostname=kw["hostname"], tunnel_name=kw["tunnel_name"],
-                        service_user=kw["service_user"], allow_wsl_automount=kw["allow_wsl_automount"],
+                        service_user=kw["service_user"],
                         first_grant_timeout_s=kw["first_grant_timeout"], owner=kw.get("owner"), migrate_only=kw.get("migrate_only", False))
 
 
@@ -108,19 +108,18 @@ def register(app: typer.Typer) -> None:
     def setup(ctx: typer.Context,
               check: Annotated[bool, typer.Option("--check", help="detect only; exit 0 if all done else 1")] = False,
               reconfigure: Annotated[list[str] | None, typer.Option("--reconfigure", help="STEP to force re-run (repeat)")] = None,
-              yes: Annotated[bool, typer.Option("--yes", help="accept plans (never the WSL automount change)")] = False,
+              yes: Annotated[bool, typer.Option("--yes", help="accept plans")] = False,
               aliases: Annotated[str | None, typer.Option("--aliases", help="a,b: ssh aliases to expose")] = None,
               hostname: Annotated[str | None, typer.Option("--hostname")] = None,
               tunnel_name: Annotated[str | None, typer.Option("--tunnel-name")] = None,
               service_user: Annotated[str, typer.Option("--service-user")] = "csb",
               owner: Annotated[str | None, typer.Option("--owner", help="account whose ~/.ssh the executor uses (default: SUDO_USER, else root)")] = None,
               migrate_only: Annotated[bool, typer.Option("--migrate-only", help="only clean up an old (gate/vault) install")] = False,
-              allow_wsl_automount: Annotated[bool, typer.Option("--allow-wsl-automount")] = False,
               first_grant_timeout: Annotated[int, typer.Option("--first-grant-timeout", min=0, help="seconds to wait for the first Claude connection (0 = do not wait)")] = 600) -> None:
         """Guided setup (run with sudo; re-runnable; --check to inspect). Asks only: which aliases + the TOTP code."""
         st = S(ctx)
         opts = build_options(yes=yes or st.yes, check=check, reconfigure=reconfigure, aliases=aliases, hostname=hostname,
-                             tunnel_name=tunnel_name, service_user=service_user, allow_wsl_automount=allow_wsl_automount,
+                             tunnel_name=tunnel_name, service_user=service_user,
                              first_grant_timeout=first_grant_timeout, owner=owner, migrate_only=migrate_only)
         raise typer.Exit(run_setup(st, opts))
 
@@ -133,7 +132,7 @@ def register(app: typer.Typer) -> None:
         """Clean up an old (gate/vault) install: targets keep every non-csb line (= `setup --migrate-only`)."""
         st = S(ctx)
         opts = build_options(yes=yes or st.yes, check=False, reconfigure=None, aliases=None, hostname=None, tunnel_name=None,
-                             service_user=service_user, allow_wsl_automount=False, first_grant_timeout=0, owner=owner, migrate_only=True)
+                             service_user=service_user, first_grant_timeout=0, owner=owner, migrate_only=True)
         raise typer.Exit(run_setup(st, opts, dry_run=dry_run))
 
 

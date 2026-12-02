@@ -419,9 +419,9 @@ def root_doctor_probe(cfg: Config, state_dir: Path) -> Callable[[], Awaitable[Se
             return [(n, "ok", "skipped (needs root)") for n in names]
         user = cfg.server.service_user
         unit = Path(service_unit_dir(user)) / f"{SERVICE_NAME}.service"
-        res = [await root_checks.check_mnt_writable(run_argv, user)]
-        res.append(root_checks.check_unit_text(unit.read_text(encoding="utf-8")) if unit.is_file()
-                   else root_checks.skipped("unit_inaccessible_paths"))
+        text = unit.read_text(encoding="utf-8") if unit.is_file() else None
+        res = [await root_checks.check_mnt_writable(run_argv, user, hidden=text is not None and root_checks.unit_hides_mnt(text))]
+        res.append(root_checks.check_unit_text(text) if text is not None else root_checks.skipped("unit_inaccessible_paths"))
         res.append(await root_checks.check_exposure(run_argv, f"{SERVICE_NAME}.service")
                    if unit.is_file() else root_checks.skipped("unit_exposure"))
         return [(r.name, {"skip": "ok", "ok": "ok", "warn": "warn", "fail": "fail"}[r.status],

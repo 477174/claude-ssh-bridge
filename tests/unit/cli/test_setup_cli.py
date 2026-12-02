@@ -32,7 +32,7 @@ class Runner:
 
 def test_build_options_flags():
     o = cmd_setup.build_options(yes=True, check=False, reconfigure=["tunnel"], aliases="a, b", hostname="h", tunnel_name=None,
-                                service_user="csb", allow_wsl_automount=False, first_grant_timeout=9, owner="alice", migrate_only=True)
+                                service_user="csb", first_grant_timeout=9, owner="alice", migrate_only=True)
     assert o.aliases == ("a", "b") and o.reconfigure == ("tunnel",) and o.first_grant_timeout_s == 9 and o.owner == "alice" and o.migrate_only
     assert not hasattr(o, "consent_timeout_s") and not hasattr(o, "skip_consent")
 

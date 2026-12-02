@@ -48,13 +48,21 @@ def _runner(rc_: int, out: str = ""):
     return run, calls
 
 
-def test_h3_doctor_mnt_writable_fails() -> None:
+def test_h3_doctor_mnt_writable_warns_only_when_unit_does_not_hide_mnt() -> None:
     run, calls = _runner(0)
     c = asyncio.run(rc.check_mnt_writable(run, "csb"))
-    assert c.status == "fail" and "/mnt/c" in c.detail
+    assert c.status == "warn" and "/mnt/c" in c.detail
     assert calls[0][0] == "setpriv" and "--reuid=csb" in calls[0] and calls[0][-3:] == ["test", "-w", "/mnt/c"]
     assert asyncio.run(rc.check_mnt_writable(_runner(1)[0], "csb")).status == "ok"
     assert asyncio.run(rc.check_mnt_writable(_runner(127)[0], "csb")).status == "skip"
+
+
+def test_h3_doctor_mnt_hidden_by_unit_is_ok_without_probe() -> None:
+    run, calls = _runner(0)  # daemon-side /mnt is writable from outside the sandbox: must NOT fail
+    c = asyncio.run(rc.check_mnt_writable(run, "csb", hidden=True))
+    assert c.status == "ok" and "hidden from the daemon by the unit sandbox" in c.detail and calls == []
+    assert rc.unit_hides_mnt("InaccessiblePaths=-/mnt -/media") and rc.unit_hides_mnt("TemporaryFileSystem=/mnt:ro")
+    assert not rc.unit_hides_mnt("[Service]")
 
 
 def test_h3_unit_text_and_exposure_checks() -> None:

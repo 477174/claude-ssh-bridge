@@ -35,8 +35,14 @@ def setpriv_argv(user: str, *cmd: str) -> list[str]:
             "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs", *cmd]
 
 
-async def check_mnt_writable(run: Runner, user: str, paths: tuple[str, ...] = MNT_PATHS) -> RootCheck:
-    """FAIL if the service user can write to the Windows drive mounts."""
+def unit_hides_mnt(text: str) -> bool:
+    return ("InaccessiblePaths=" in text and "/mnt" in text) or "TemporaryFileSystem=/mnt:ro" in text
+
+
+async def check_mnt_writable(run: Runner, user: str, paths: tuple[str, ...] = MNT_PATHS, *, hidden: bool = False) -> RootCheck:
+    """Windows drive mounts writable by the service user. `hidden`: the daemon unit hides /mnt (ok); else WARN."""
+    if hidden:
+        return RootCheck("mnt_writable", "ok", "hidden from the daemon by the unit sandbox")
     bad = []
     for p in paths:
         rc, _o, _e = await run(setpriv_argv(user, "test", "-w", p))
@@ -45,12 +51,12 @@ async def check_mnt_writable(run: Runner, user: str, paths: tuple[str, ...] = MN
         if rc == 0:
             bad.append(p)
     if bad:
-        return RootCheck("mnt_writable", "fail", f"service user {user!r} can write {', '.join(bad)} (run `sudo csb service harden`)")
+        return RootCheck("mnt_writable", "warn", f"service user {user!r} can write {', '.join(bad)} and the unit does not hide /mnt (reinstall: csb service install)")
     return RootCheck("mnt_writable", "ok", "not writable by the service user")
 
 
 def check_unit_text(text: str) -> RootCheck:
-    if ("InaccessiblePaths=" in text and "/mnt" in text) or "TemporaryFileSystem=/mnt:ro" in text:
+    if unit_hides_mnt(text):
         return RootCheck("unit_inaccessible_paths", "ok", "present")
     return RootCheck("unit_inaccessible_paths", "warn", "unit lacks InaccessiblePaths=/mnt (reinstall: csb service install)")
 

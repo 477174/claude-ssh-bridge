@@ -229,7 +229,7 @@ def test_yes_on_a_tty_asks_the_code_but_not_confirms():
                     opts=SetupOptions(assume_yes=True))
     assert p.code("Code", "w") == "123456"
     assert p.confirm("Install?", "plan", True) is True
-    assert p.confirm("Change WSL automount?", "w", False) is False
+    assert p.confirm("Pin?", "w", False) is False
 
 
 # creds path: always the SERVICE USER's state dir (relative config value), an explicit absolute value is honoured.

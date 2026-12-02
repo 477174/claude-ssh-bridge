@@ -15,12 +15,12 @@ Base: main e77f99b + `feat/on-first-run` (first `csb on` creates the vault; bran
 | 4 | Per target: install plan, `Install on <alias>? [Y/n]` | Y | `--yes` |
 | 5 | Public hostname | proposed `csb-<user>.<zone>`; Enter accepts | `--hostname X` (else the proposal under `--yes`; refuse if none) |
 | 6 | Consent: `Approve <client> from <ip>? [y/N]` after printing connector URL + Claude Desktop steps | N; spinner, timeout 300 s, Ctrl-C skips (then `csb pending` / `csb approve`) | `--skip-consent` (consent never auto-approved by `--yes`) |
-Plus one conditional: host key mismatch/unknown -> show fingerprint, ask to pin (default No). `--allow-wsl-automount` / prompt (default No): WSL `/mnt/c` writability changes automount for the whole distro.
+Plus one conditional: host key mismatch/unknown -> show fingerprint, ask to pin (default No). The wizard never asks about or changes WSL automount; that is only `csb service harden --allow-wsl-automount` (explicit opt-in).
 
 Everything else is automatic and idempotent (§3). Runs as root (owner); refuses non-root with the exact `sudo csb setup`.
 
 ## 2. CLI
-`csb setup [--check] [--reconfigure STEP]... [--yes] [--aliases a,b] [--hostname H] [--tunnel-name N] [--service-user csb] [--allow-wsl-automount] [--skip-consent] [--consent-timeout S]`
+`csb setup [--check] [--reconfigure STEP]... [--yes] [--aliases a,b] [--hostname H] [--tunnel-name N] [--service-user csb] [--skip-consent] [--consent-timeout S]`
 * default: checklist (one line per step `✔ done / ✖ pending / ⚠ blocked`, via `cli/ui`), then continue with pending steps.
 * `--check`: detect() only, exit 0 if all done, else 1; changes nothing.
 * `--reconfigure STEP`: forces run() of STEP (and re-verifies dependents).
@@ -47,7 +47,7 @@ Atomicity: each `run()` is all-or-nothing (temp+rename; on error roll back its o
 | hostkeys | aliases | each alias pinned | `host_key`: match -> pin silently; mismatch/unknown -> ask (default No) |
 | keys | config | bridge key + ticket keys in vault | generated inside daemon after unlock (no plaintext on disk) |
 | unit | install, config | hardened unit installed, linger, enabled | `install_unit` (**P: user unit needs linger + XDG_RUNTIME_DIR**) |
-| harden | unit | `service harden --check` clean for non-global parts | `harden(allow_wsl_automount)`; only the /mnt/c automount item asks (§1), skipped items listed |
+| harden | unit | `service harden --check` clean for non-global parts | `harden()` never touches /etc/wsl.conf; skipped items listed |
 | daemon | unit | reachable and unlocked | q1: `DaemonControl.start_unlocked(pass)` (first-run vault creation; existing vault => unlock) (**P: target install needs unlocked daemon**) |
 | totp | daemon | TOTP confirmed | `enrol_totp` -> `show_qr` -> q2 `confirm_totp(code)` (**P: root enrol blocked; unconfirmed TOTP left doctor red**) |
 | targets | daemon, hostkeys, aliases | `TargetInstaller.status` installed per alias | q4 plan+confirm, via root ssh (**P: delegated install used csb's ssh ctx; install must run in the daemon/root context with the owner's ssh config**) |
@@ -64,7 +64,7 @@ Ownership rules (WP-C tests): nothing created under `/root`; state under service
 `cli/ui/render_setup.py`: checklist rows with `Symbols`, `draw_section` summary panel, next-steps panel, `render_failure` with hint. Spinner via console status; plain (no colour/spinner) when not a TTY.
 
 ## 7. Security
-Passphrase/codes: `/dev/tty` only, never argv/env/log/event/answers. `--yes` never approves consent, never pins a mismatching host key, never changes WSL automount. Host-key mismatch default No. cloudflared update verified by sha256 or aborted. Setup is agnostic (no project names; arch test).
+Passphrase/codes: `/dev/tty` only, never argv/env/log/event/answers. `--yes` never approves consent, never pins a mismatching host key; the wizard never changes WSL automount. Host-key mismatch default No. cloudflared update verified by sha256 or aborted. Setup is agnostic (no project names; arch test).
 
 ## 8. Testing plan
 * unit per step with fakes (detect/run/verify, failure -> hint, idempotent second run = all `changed=False`).

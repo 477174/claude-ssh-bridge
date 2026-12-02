@@ -3,9 +3,9 @@
 Branch `feat/setup-wizard` (merged: main, ST-A core, ST-B adapters, ST-C CLI; Amendment 11 in [CONTRACT-AMENDMENT-11.md](CONTRACT-AMENDMENT-11.md)).
 
 ## Command
-`sudo csb setup [--check] [--reconfigure STEP]... [--yes] [--aliases a,b] [--hostname H] [--tunnel-name N] [--service-user csb] [--allow-wsl-automount] [--skip-consent] [--consent-timeout SECONDS=300]`
+`sudo csb setup [--check] [--reconfigure STEP]... [--yes] [--aliases a,b] [--hostname H] [--tunnel-name N] [--service-user csb] [--skip-consent] [--consent-timeout SECONDS=300]`
 * Root only (`cli/runtime.ROOT_ONLY` has `("setup", None)`); non-root prints `sudo csb setup <same args>` and exits 1.
-* `--check`: detect only, exit 0 when all steps done else 1. `--yes` (or global `--yes`) accepts install plans only; consent / host-key pin / WSL automount stay "No". No TTY (or `--yes`) => `NonInteractivePrompter` (`ConfigError("--<flag> is required ...")`; passphrase and TOTP code need a TTY).
+* `--check`: detect only, exit 0 when all steps done else 1. `--yes` (or global `--yes`) accepts install plans only; consent / host-key pin stay "No"; the wizard never changes WSL automount (opt-in only: `csb service harden --allow-wsl-automount`). No TTY (or `--yes`) => `NonInteractivePrompter` (`ConfigError("--<flag> is required ...")`; passphrase and TOTP code need a TTY).
 * Failures: `SetupBlockedError` (code `setup_blocked`, exit 70; details `step`, `fix_hint`); Ctrl-C exit 130.
 * Also: `csb pending --watch` (live view, a=approve d=deny n=next).
 * Entry: `cli/cmd_setup.run_setup(st, opts)`; wiring `composition.build_setup(opts, prompter, config_path, on_event)`; runner `SetupRunner(steps, prompter, bus, clock)` with `plan(ctx)`, `check(ctx)`, `run(ctx)`; `SetupContext(opts, config_path, answers)`.
@@ -14,7 +14,7 @@ Branch `feat/setup-wizard` (merged: main, ST-A core, ST-B adapters, ST-C CLI; Am
 preflight () · service_user (preflight) · install (service_user) · cloudflared (preflight) · aliases (preflight) · tunnel (cloudflared) · hostkeys (aliases) · config (install, aliases, tunnel, hostkeys) · creds (tunnel, config) · dns (tunnel) · egress (config) · keys (daemon, config) · unit (install, config) · harden (unit) · daemon (unit) · totp (daemon) · targets (daemon, hostkeys, aliases, keys) · aliastest (targets) · connector (totp, dns) · doctor (all). The runner topo-sorts (`keys` runs after `daemon`).
 
 ## Prompt texts (exact; `FakeSetupPrompter.confirms` matches by substring)
-* `Aliases to expose to the bridge` (checklist) · `Public hostname` (text) · `Pin {match|mismatch|unknown} host key of {alias} ({fingerprint})?` (confirm, default No) · `Change WSL automount (affects the whole distro)?` (default No)
+* `Aliases to expose to the bridge` (checklist) · `Public hostname` (text) · `Pin {match|mismatch|unknown} host key of {alias} ({fingerprint})?` (confirm, default No)
 * `Install on {alias}?` (confirm, default Yes; plan in `why`)
 * daemon: no vault => `secret_twice("Choose the unlock passphrase")`; vault exists => `secret("Unlock passphrase")` (single entry)
 * totp: `code("6-digit code from your authenticator")` after `show_qr(otpauth_uri)`

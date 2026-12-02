@@ -2,7 +2,7 @@
 
 Rules enforced here (regression-tested): nothing is created under root's HOME; config is root:<user's primary gid> 0640 in a ROOT-owned dir (the executor allowlist); pointers
 root 0644; tunnel credentials <user>:<gid> 0600 in the service user's state dir; the source credentials are never modified
-(except staging files made by create_tunnel, which are shredded once copied). Global WSL changes only with allow_wsl_automount.
+(except staging files made by create_tunnel, which are shredded once copied). Never changes WSL automount (only `csb service harden --allow-wsl-automount` does).
 """
 from __future__ import annotations
 
@@ -247,7 +247,7 @@ class SystemHostProvisioner:
             return Path(pw_home) / raw[2:]
         return Path(raw) if raw.startswith("/") else Path(pw_home) / ".local" / "state" / "csb" / raw
 
-    def harden(self, *, allow_wsl_automount: bool) -> Sequence[str]:
+    def harden(self) -> Sequence[str]:
         self._root("harden")
         cfg = read_config_pointer(self._ptr)
         exe = read_install_exe(self._meta)
@@ -257,14 +257,11 @@ class SystemHostProvisioner:
         pw = self._pw(user, "harden")
         try:
             rep = run_sync(rc_mod.harden(self._audit_path(pw.pw_dir, cfg), cfg, exe, run=self._run, confirm=lambda _p: True,
-                                         wsl=None if allow_wsl_automount else False))  # False: never touch /etc/wsl.conf
+                                         wsl=False))  # never touch /etc/wsl.conf
         except PermissionError as e:  # chattr +a without CAP_LINUX_IMMUTABLE (e.g. a container)
             raise _blocked("harden", f"cannot seal the audit log: {e.strerror}", "needs root with CAP_LINUX_IMMUTABLE (not in a restricted container)") from e
         actions = [f"audit {n}: {s}" for n, s in dict(rep.get("segments") or {}).items()]  # type: ignore[call-overload]
         actions += [f"seal units: {'ok' if rep.get('seal_units') else 'installed'}", f"config pointer: {'ok' if rep.get('pointer') else 'written'}"]
-        from csb.adapters import wsl
-        if wsl.is_wsl():
-            actions.append("wsl.conf: applied (needs `wsl --shutdown`)" if allow_wsl_automount else "wsl.conf: SKIPPED (global; pass --allow-wsl-automount)")
         return actions
 
     def _script_path(self) -> Path:

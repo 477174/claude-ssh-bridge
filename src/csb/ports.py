@@ -508,7 +508,6 @@ class SetupOptions:
     hostname: str | None = None
     tunnel_name: str | None = None
     service_user: str = "csb"
-    allow_wsl_automount: bool = False  # the single global change; default No
     first_grant_timeout_s: int = 600  # connector step waits this long for the first authorized grant (0 = do not wait)
     owner: str | None = None  # account whose ~/.ssh the executor uses; None = SUDO_USER or the invoking user
     migrate_only: bool = False  # `csb migrate`: only the legacy cleanup (Amendment 13 §8)
@@ -564,7 +563,6 @@ class HostProbe(Protocol):
     async def egress_ip(self) -> str | None: ...
     async def ssh_aliases(self) -> Sequence[str]: ...  # concrete Host names from the OWNER's ssh config (SetupOptions.owner; no wildcards)
     def is_wsl(self) -> bool: ...
-    def mnt_writable_exposed(self) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,7 +585,7 @@ class SetupHost(Protocol):
     def creds_present(self, user: str, tunnel_name: str) -> bool: ...  # exists, 0600, owned by the SERVICE USER (not root)
     def dns_routed(self, hostname: str) -> bool: ...
     def unit_ready(self) -> bool: ...  # daemon unit (hardened, linger) AND executor socket+service units installed/enabled
-    def harden_clean(self, *, allow_wsl_automount: bool) -> bool: ...
+    def harden_clean(self) -> bool: ...
     def totp_confirmed(self) -> bool: ...
     async def alias_test(self, alias: str) -> bool: ...  # executor probe through the owner's ssh
     async def executor_on(self) -> bool: ...  # executor state file says ON
@@ -631,7 +629,7 @@ class HostProvisioner(Protocol):
     def write_config(self, user: str, config_path: Path, text: str) -> None: ...  # root:<user> 0640 (root-owned dir /etc/csb; the executor allowlist lives here, never writable by the service user)
     def install_unit(self, user: str) -> None: ...  # hardened daemon unit, linger, enabled, not started
     def install_executor_units(self, owner: str, user: str) -> None: ...  # csb-executor.socket + csb-executor.service (User=<owner>, SocketGroup=<user>), enabled; see Amendment 13 §3
-    def harden(self, *, allow_wsl_automount: bool) -> Sequence[str]: ...  # returns actions applied/skipped
+    def harden(self) -> Sequence[str]: ...  # returns actions applied/skipped
     def update_cloudflared(self) -> str: ...  # scripts/update-cloudflared.sh (sha256-verified); returns new version
     def copy_tunnel_credentials(self, src: Path, user: str) -> Path: ...  # into the service user's STATE dir, chown <user> 0600; src untouched; replaces any root-owned copy
     def create_tunnel(self, name: str) -> tuple[str, Path]: ...  # `cloudflared tunnel create` (needs cert.pem); returns (id, credentials)
