@@ -140,6 +140,22 @@ class SocketDaemonControl:
             raise SetupBlockedError(f"could not {verb} the csb unit: " + r.stderr.decode(errors="replace").strip()[-200:], step="totp",
                                     fix_hint=f"as {user}: systemctl --user {verb} csb.service")
 
+    def _unit_failing(self) -> str | None:
+        """Why the unit is not coming up (failed / crash-looping), None while it is still starting normally."""
+        try:
+            user = service_user_of(self._cfg)
+            pw = pwd.getpwnam(user)
+            env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pw.pw_dir, "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}"}
+            argv = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups", "--inh-caps=-all", "--bounding-set=-all",
+                    "--no-new-privs", "systemctl", "--user", "show", "csb.service", "-p", "ActiveState,NRestarts,Result"]
+            out = subprocess.run(argv, env=env, capture_output=True, timeout=10, check=False).stdout.decode(errors="replace")
+        except (OSError, KeyError, subprocess.SubprocessError):
+            return None
+        kv = dict(ln.split("=", 1) for ln in out.splitlines() if "=" in ln)
+        if kv.get("ActiveState") == "failed" or int(kv.get("NRestarts", "0") or 0) >= 2:
+            return f"state={kv.get('ActiveState')} result={kv.get('Result')} restarts={kv.get('NRestarts')}"
+        return None
+
     async def stop(self) -> None:
         """Migration step 1: stop the daemon (and with it the tunnel). No-op when it is not running."""
         if await asyncio.to_thread(self.reachable):
@@ -151,6 +167,9 @@ class SocketDaemonControl:
         await asyncio.to_thread(self._systemctl, "start")
         end = time.monotonic() + START_WAIT_S
         while not await asyncio.to_thread(self.reachable):
+            why = await asyncio.to_thread(self._unit_failing)
+            if why:
+                raise SetupBlockedError(f"daemon crashed on start ({why})", step="totp", fix_hint="journalctl --user -u csb (as the service user)")
             if time.monotonic() > end:
                 raise SetupBlockedError("daemon did not come up", step="totp", fix_hint="journalctl --user -u csb (as the service user)")
             await asyncio.sleep(0.3)

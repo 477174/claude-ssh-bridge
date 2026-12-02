@@ -131,3 +131,9 @@ def test_serve_allow_uid_repeatable(cli, svc):
     assert cli("serve", "--allow-uid", "1000", "--allow-uid", "0").exit_code == 0 and svc.served == [(None, False, {1000, 0})]
 
 
+
+
+def test_status_shows_configured_tunnel_without_daemon(cli, svc):
+    svc.daemon = False
+    d = cli.js("status")[1]["data"]
+    assert d["tunnel"]["provider"] and d["tunnel"]["hostname"] and d["tunnel"]["process_running"] is False
