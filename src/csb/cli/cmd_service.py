@@ -13,6 +13,7 @@ import typer
 from csb.cli.helpers import ensure_service_user, install_for_service_user
 from csb.cli.runtime import maybe_delegate
 from csb.cli.state import S
+from csb.config.loader import read_install_exe
 from csb.errors import ConfigError
 
 
@@ -71,7 +72,7 @@ def harden(ctx: typer.Context,
             audit = Path(st.rt.service_home(cfg.server.service_user)) / str(audit)[2:]
         elif not audit.is_absolute():  # schema 2: state-relative (the SERVICE user's state dir), never the caller's cwd
             audit = st.store.state_dir() / audit
-        rep = st.run(ops.harden(audit, st.store.path().resolve(), shutil.which("csb") or sys.argv[0],
+        rep = st.run(ops.harden(audit, st.store.path().resolve(), read_install_exe() or shutil.which("csb") or sys.argv[0],
                                 check=check, seal_only=seal_only, run=ops.run_argv, wsl=None if allow_wsl_automount else False,
                                 confirm=lambda plan: st.confirm(plan, assume_yes=st.yes)))
         st.out(rep, json.dumps(rep, indent=2, default=str, sort_keys=True))
