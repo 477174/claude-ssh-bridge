@@ -102,7 +102,7 @@ def test_full_wizard_asks_aliases_and_the_totp_code_only(tmp_path):
     assert p.finish() == 0, p.out[-2000:]
     w = world(st)
     assert w.user and w.install and w.unit and w.totp and w.dns
-    assert "123456" not in p.out  # the code is never echoed
+    assert "123456" in p.out  # visible: the tty echoes the typed code (never hidden)
     assert "https://csb-alice.example.org/mcp" in p.out and "Authentication: Sign in now" in p.out
     assert [c[1] for c in w.calls if c[0] == "alias_test"] == ["web", "db"] and w.executor_on is False
     assert "unlock" not in p.out.lower() and "passphrase" not in p.out.lower() and "consent" not in p.out.lower()

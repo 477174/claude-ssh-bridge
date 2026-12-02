@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from csb.cli import cmd_auth
 from tests.unit.cli.oauth_fake import SECRET, URI, wire
 
 
@@ -10,14 +11,34 @@ def oa(svc):
     return wire(svc)
 
 
-def test_enroll_shows_once_and_confirms(cli, oa):
-    r = cli("auth", "totp", "enroll", input="123456\n")
+@pytest.fixture
+def tty(monkeypatch):
+    """Visible /dev/tty code answers, consumed in order (the prompt never reads stdin)."""
+    answers: list[str] = []
+
+    def ask(prompt: str) -> str:
+        assert "6 digits" in prompt
+        return answers.pop(0)
+    monkeypatch.setattr(cmd_auth, "tty_line", ask)
+    return answers
+
+
+def test_enroll_shows_once_and_confirms(cli, oa, tty):
+    tty.append("123456")
+    r = cli("auth", "totp", "enroll")
     assert r.exit_code == 0 and URI in r.stdout and SECRET in r.stdout and oa.confirmed
 
 
-def test_enroll_wrong_code_exit2(cli, oa):
-    r = cli("auth", "totp", "enroll", input="1\n2\n3\n")
-    assert r.exit_code == 2 and not oa.confirmed
+def test_enroll_wrong_code_exit2(cli, oa, tty):
+    tty.extend(["111111", "222222", "333333"])
+    r = cli("auth", "totp", "enroll")
+    assert r.exit_code == 2 and not oa.confirmed and "code did not match" in r.output
+
+
+def test_enroll_reprompts_bad_format_and_strips_spaces(cli, oa, tty):
+    tty.extend(["12ab", "12 345 6"])  # 1st: bad format -> re-prompt; 2nd: spaces stripped -> "123456"
+    r = cli("auth", "totp", "enroll")
+    assert r.exit_code == 0 and oa.confirmed and r.output.count("expected exactly 6 digits") == 1 and not tty
 
 
 def test_enroll_refused_when_confirmed(cli, oa):
@@ -32,10 +53,11 @@ def test_enroll_json_hides_secret(cli, oa):
     assert out["data"]["secret_b32"] == SECRET and out["data"]["reset"]
 
 
-def test_reset_needs_confirmation(cli, oa):
+def test_reset_needs_confirmation(cli, oa, tty):
     r = cli("auth", "totp", "reset", input="n\n")
     assert r.exit_code == 130 and ("enrol", True) not in oa.calls
-    r = cli("auth", "totp", "reset", input="y\n123456\n")
+    tty.append("123456")
+    r = cli("auth", "totp", "reset", input="y\n")
     assert r.exit_code == 0 and "revoked" in r.output and ("enrol", True) in oa.calls
 
 

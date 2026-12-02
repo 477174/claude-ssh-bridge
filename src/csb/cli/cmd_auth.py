@@ -7,10 +7,10 @@ from typing import Annotated, Any
 
 import typer
 
+from csb.cli.setup_prompter import CODE_TRIES, read_totp_code, tty_line
 from csb.cli.state import S, State
 from csb.errors import ConfigError
 
-CODE_TRIES = 3
 auth_app = typer.Typer(help="Builtin OAuth: TOTP enrolment, lockout", no_args_is_help=True)
 totp_app = typer.Typer(help="TOTP enrolment", no_args_is_help=True)
 
@@ -36,10 +36,11 @@ def show_enrolment(enrol: Any) -> None:
 
 
 def ask_confirm(st: State, code: str | None) -> bool:
-    """Confirm enrolment with a current 6-digit code (prompt up to CODE_TRIES times when `code` is None)."""
-    tries = [code] if code is not None else [None] * CODE_TRIES
-    for c in tries:
-        val = (c if c is not None else typer.prompt("Current 6-digit code from your app", hide_input=False)).strip().replace(" ", "")
+    """Confirm enrolment with a current 6-digit code: `code` (one try) or visible /dev/tty prompts (CODE_TRIES codes)."""
+    if code is not None:
+        return bool(op(st, "totp_confirm", {"code": code.strip().replace(" ", "")})["confirmed"])
+    for _ in range(CODE_TRIES):
+        val = read_totp_code(tty_line, lambda m: typer.echo(m, err=True), "Current 6-digit code from your app")
         if op(st, "totp_confirm", {"code": val})["confirmed"]:
             return True
         typer.echo("code did not match", err=True)
