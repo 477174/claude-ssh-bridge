@@ -126,7 +126,7 @@ class TtyPrompter:
 
 
 class NonInteractivePrompter:
-    """Defaults or ConfigError("--<flag> is required"). Never auto-approves the WSL automount change."""
+    """Defaults or ConfigError("--<flag> is required"). Never approves a default-No question."""
 
     def __init__(self, opts: SetupOptions) -> None:
         self.opts = opts

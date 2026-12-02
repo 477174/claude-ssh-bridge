@@ -227,22 +227,14 @@ async def test_units_install_daemon_and_executor_units_for_the_owner():
     ctx = await through_config(rig)
     await rig.step("units").run(ctx)
     assert ("install_unit", "csb") in rig.w.calls and ("install_executor_units", "alice", "csb") in rig.w.calls
-    assert ("harden", False) in rig.w.calls and (await rig.step("units").detect(ctx)).status == "done"
+    assert ("harden",) in rig.w.calls and (await rig.step("units").detect(ctx)).status == "done"
 
 
-async def test_units_wsl_automount_default_never_changes_and_asks_only_when_exposed():
-    rig = Rig(SetupOptions(assume_yes=True))
-    rig.w.wsl = rig.w.mnt_exposed = True
+async def test_units_never_prompt_and_never_change_wsl_automount():
+    rig = Rig(SetupOptions())
+    rig.w.wsl = True
     await rig.step("units").run(rig.ctx())
-    assert ("harden", False) in rig.w.calls and not [c for c in rig.prompter.calls if c[0] == "confirm"]
-    rig2 = Rig(SetupOptions())
-    rig2.w.wsl = rig2.w.mnt_exposed = True
-    await rig2.step("units").run(rig2.ctx())
-    assert ("harden", False) in rig2.w.calls and [c for c in rig2.prompter.calls if c[0] == "confirm"]
-    rig3 = Rig(SetupOptions(allow_wsl_automount=True))
-    rig3.w.wsl = rig3.w.mnt_exposed = True
-    await rig3.step("units").run(rig3.ctx())
-    assert ("harden", True) in rig3.w.calls
+    assert ("harden",) in rig.w.calls and not [c for c in rig.prompter.calls if c[0] == "confirm"]
 
 
 # ---- totp: the second (and last) question
@@ -262,6 +254,7 @@ async def test_wizard_asks_only_aliases_and_totp():
     await rig.runner.run(rig.ctx())
     asked = {m for m, _q in rig.prompter.calls if m not in ("notice", "show_qr", "wait_first_grant")}
     assert asked == {"checklist", "code"}
+    assert {m for m, _q in rig.prompter.calls} - {"notice", "show_qr", "wait_first_grant"} == {"checklist", "code"}  # no other prompt method ever called
 
 
 # ---- connector: exact instructions + first-grant wait, no consent

@@ -105,27 +105,17 @@ class Cloudflared(Step):
 
 
 class Units(Step):
-    """Daemon unit (hardened, linger) + executor socket/service units + host hardening (audit seal; WSL automount only when allowed)."""
+    """Daemon unit (hardened, linger) + executor socket/service units + host hardening (audit seal; never touches WSL automount)."""
     id, title, needs = "units", "systemd units", ("install", "config", "executor")
-
-    def _allow(self, ctx: SetupContext) -> bool:
-        return bool(ctx.answers.get("allow_wsl_automount", ctx.opts.allow_wsl_automount))
 
     async def detect(self, ctx: SetupContext) -> StepState:
         if not self.d.host.unit_ready():
             return pending("daemon/executor units, linger or enable missing")
-        return done() if self.d.host.harden_clean(allow_wsl_automount=self._allow(ctx)) else pending("hardening items pending")
+        return done() if self.d.host.harden_clean() else pending("hardening items pending")
 
     async def run(self, ctx: SetupContext) -> None:
         user = ctx.opts.service_user
         owner = str(ctx.answers.get("owner") or self.d.host.owner_name())
         self.d.prov.install_unit(user)
         self.d.prov.install_executor_units(owner, user)
-        allow = ctx.opts.allow_wsl_automount
-        p = self.d.probe
-        if not allow and not ctx.opts.assume_yes and p.is_wsl() and p.mnt_writable_exposed():
-            allow = self.d.prompter.confirm(
-                "Change WSL automount (affects the whole distro)?",
-                "/mnt/c is writable from the service; the fix changes automount options for every process in this distro", False)
-        ctx.answers["allow_wsl_automount"] = allow
-        ctx.answers["harden_actions"] = list(self.d.prov.harden(allow_wsl_automount=allow))
+        ctx.answers["harden_actions"] = list(self.d.prov.harden())

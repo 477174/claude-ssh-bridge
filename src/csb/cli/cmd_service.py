@@ -55,8 +55,9 @@ def install(ctx: typer.Context, supervisor: Sup = None,
 @service_app.command("harden")
 def harden(ctx: typer.Context,
            check: Annotated[bool, typer.Option("--check", help="read-only report")] = False,
-           seal_only: Annotated[bool, typer.Option("--seal-only", hidden=True)] = False) -> None:
-    """(root) seal audit segments (chattr +a), install the sealing .path unit, config pointer, WSL snippet."""
+           seal_only: Annotated[bool, typer.Option("--seal-only", hidden=True)] = False,
+           allow_wsl_automount: Annotated[bool, typer.Option("--allow-wsl-automount", help="explicit opt-in: also write /etc/wsl.conf (affects the whole distro)")] = False) -> None:
+    """(root) seal audit segments (chattr +a), install the sealing .path unit, config pointer; WSL snippet only with --allow-wsl-automount."""
     st = S(ctx)
     with st.guard():
         if os.geteuid() != 0:
@@ -71,7 +72,7 @@ def harden(ctx: typer.Context,
         elif not audit.is_absolute():  # schema 2: state-relative (the SERVICE user's state dir), never the caller's cwd
             audit = st.store.state_dir() / audit
         rep = st.run(ops.harden(audit, st.store.path().resolve(), shutil.which("csb") or sys.argv[0],
-                                check=check, seal_only=seal_only, run=ops.run_argv,
+                                check=check, seal_only=seal_only, run=ops.run_argv, wsl=None if allow_wsl_automount else False,
                                 confirm=lambda plan: st.confirm(plan, assume_yes=st.yes)))
         st.out(rep, json.dumps(rep, indent=2, default=str, sort_keys=True))
 

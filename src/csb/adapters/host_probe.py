@@ -217,16 +217,6 @@ class SystemHostProbe:
     def is_wsl(self) -> bool:
         return wsl.is_wsl()
 
-    def mnt_writable_exposed(self) -> bool:
-        mnt = Path("/mnt/c")
-        if not wsl.is_wsl() or not mnt.is_dir():
-            return False
-        try:
-            pw = pwd.getpwnam(self._user)
-        except KeyError:
-            return bool(mnt.stat().st_mode & 0o002)  # user not created yet: would 'other' be able to write?
-        return self._run(setpriv_argv(str(pw.pw_uid), "test", "-w", str(mnt)), None)[0] == 0
-
 
 def _csb_version() -> str:
     from importlib.metadata import PackageNotFoundError, version
@@ -379,14 +369,14 @@ class SystemSetupHost:
                     and (self._sysd / "sockets.target.wants/csb-executor.socket").exists())
         return daemon and executor
 
-    def harden_clean(self, *, allow_wsl_automount: bool) -> bool:
+    def harden_clean(self) -> bool:
         exe, ptr = read_install_exe(self._meta), read_config_pointer(self._ptr)
         home = self._home(self._user())
         if exe is None or ptr is None or home is None:
             return False
         raw = str(dict(self._cfg_dict().get("audit") or {}).get("path") or Config.model_fields["audit"].default.path)  # type: ignore[call-overload]
         audit = home / raw[2:] if raw.startswith("~/") else Path(raw) if raw.startswith("/") else self._state_dir(self._user()) / raw
-        rep = run_sync(rc_mod.harden(audit, ptr, exe, check=True, run=run_argv, confirm=lambda _p: False, wsl=None if allow_wsl_automount else False))
+        rep = run_sync(rc_mod.harden(audit, ptr, exe, check=True, run=run_argv, confirm=lambda _p: False, wsl=False))  # setup never touches /etc/wsl.conf
         segs = dict(rep.get("segments") or {})  # type: ignore[call-overload]
         return bool(rep.get("seal_units") and rep.get("pointer") and not rep.get("wsl_pending") and "unsealed" not in segs.values())
 
