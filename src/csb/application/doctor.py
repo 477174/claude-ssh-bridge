@@ -289,8 +289,11 @@ async def run_doctor(env: DoctorEnv) -> list[Check]:
         s = await env.service_status()
         return Check("service.state", "PASS" if s.running else "WARN", "running" if s.running else "not running")
     add(await _safe("service.state", service))
-    add(Check("control.socket", "PASS" if env.socket_present() else "WARN",
-              "present" if env.socket_present() else "absent (server not running?)"))
+    try:
+        sock_ok = env.socket_present()
+        add(Check("control.socket", "PASS" if sock_ok else "WARN", "present" if sock_ok else "absent (server not running?)"))
+    except OSError as e:  # EACCES on the shared dir: report, never crash
+        add(Check("control.socket", "WARN", f"not accessible: {e.strerror or e} (check /run/csb is root:<service group> 1770)"))
 
     for name in sorted(cfg.aliases):
         async def probe(name: str = name) -> Check:

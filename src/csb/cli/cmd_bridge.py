@@ -119,6 +119,8 @@ def register(app: typer.Typer) -> None:
                 d: dict[str, Any] = {"daemon": True, **dict(st.run(st.rt.daemon_op(cfg, st.store, "status", None)) or {})}
             except CsbError as e:
                 d = {"daemon": False, "server": "stopped", "enabled": False, "panic_locked": False, "daemon_error": str(e)}
+            if not d.get("tunnel"):  # daemon down / tunnel not running: still show what the config says
+                d["tunnel"] = {"provider": cfg.tunnel.provider, "hostname": cfg.tunnel.hostname, "process_running": False}
             d["executor"] = st.run(_executor_view(st, cfg))
             d["public_status"] = _public(st, cfg)
             st.out(d, "\n".join(f"{k}: {v}" for k, v in d.items()), kind="status")

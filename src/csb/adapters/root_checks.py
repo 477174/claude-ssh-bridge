@@ -110,7 +110,7 @@ def render_seal_units(audit_dir: Path, exe: str, config_path: Path) -> tuple[str
     path = (f"[Unit]\nDescription=csb audit segment sealing trigger\n\n[Path]\nPathModified={audit_dir}\n"
             f"Unit={SEAL_UNIT}.service\n\n[Install]\nWantedBy=multi-user.target\n")
     svc = (f"[Unit]\nDescription=csb seal new audit segments (chattr +a)\nStartLimitIntervalSec=0\n\n"
-           f"[Service]\nType=oneshot\nExecStart={exe} --config {config_path} service harden --seal-only --yes\n"
+           f"[Service]\nType=oneshot\nExecStart={exe} --config {config_path} --yes service harden --seal-only\n"
            f"ExecStartPost=/bin/sleep 2\n")
     return path, svc
 

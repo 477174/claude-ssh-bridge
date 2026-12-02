@@ -54,13 +54,34 @@ def _mode(path: Path) -> int:
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
+def root_unmapped() -> bool:
+    """True inside a user namespace that does not map uid 0 (hardened user-unit sandbox): root-owned files then show the overflow uid."""
+    try:
+        for ln in Path("/proc/self/uid_map").read_text().splitlines():
+            inside, _o, count = (int(x) for x in ln.split()[:3])
+            if inside <= 0 < inside + count:
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def overflow_uid() -> int:
+    try:
+        return int(Path("/proc/sys/kernel/overflowuid").read_text())
+    except (OSError, ValueError):
+        return 65534
+
+
 def check_config_perms(path: Path, service_uid: int | None = None, *, owner_uid: int | None = 0) -> None:
     """Refuse world-accessible, group-writable, non-root-owned (`owner_uid`; None = skip) or service-user-owned config (S16, Amendment 13:
     the executor allowlist lives here, so only root may write it)."""
     st = os.stat(path)
     if not stat.S_ISREG(st.st_mode):
         raise InsecurePermissionsError(f"{path} is not a regular file", path=str(path))
-    if owner_uid is not None and st.st_uid != owner_uid:
+    if owner_uid == 0 and st.st_uid == overflow_uid() and root_unmapped():
+        pass  # root-owned, seen through the unit sandbox's user namespace
+    elif owner_uid is not None and st.st_uid != owner_uid:
         raise InsecurePermissionsError(f"{path} must be owned by uid {owner_uid} (root-owned config)", path=str(path))
     if st.st_mode & 0o027:
         raise InsecurePermissionsError(

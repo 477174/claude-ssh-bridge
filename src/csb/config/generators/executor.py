@@ -17,7 +17,9 @@ def socket_unit(cfg: Config, cfg_hash: str, *, owner: str, service_user: str) ->
     return "\n".join([
         header(cfg_hash), "[Unit]", "Description=csb executor socket", "",
         "[Socket]", f"ListenStream={cfg.executor.socket_path}", f"SocketUser={owner}", f"SocketGroup={service_user}",
-        "SocketMode=0660", "DirectoryMode=1770", f"Service={SERVICE_UNIT}", "",
+        "SocketMode=0660", "DirectoryMode=1770",
+        # systemd creates the dir root:root; the service user (group) must reach it to bind control.sock
+        f"ExecStartPost=/usr/bin/chgrp {service_user} {Path(cfg.executor.socket_path).parent}", f"Service={SERVICE_UNIT}", "",
         "[Install]", "WantedBy=sockets.target", ""])
 
 

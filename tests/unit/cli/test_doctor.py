@@ -186,3 +186,10 @@ def test_cli_doctor_unloadable_config_is_fail(tmp_path):
     from tests.unit.cli.conftest import Cli, FakeRuntime
     code, out = Cli(FakeRuntime(tmp_path, with_config=False)).js("doctor")
     assert code == 60 and out["data"]["checks"][0]["name"] == "config.load"
+
+
+def test_socket_check_never_crashes_on_eacces(tmp_path):
+    def deny():
+        raise PermissionError(13, "Permission denied")
+    c = _run(_env(tmp_path, socket_present=deny))["control.socket"]
+    assert c.status == "WARN" and "Permission denied" in c.detail and "/run/csb" in c.detail
