@@ -225,7 +225,7 @@ def test_yes_on_a_tty_asks_the_code_but_not_confirms():
     from csb.cli import ui
     from csb.cli.setup_prompter import TtyPrompter
     secrets = iter(["123456"])
-    p = TtyPrompter(ui.make_console(io.StringIO(), width=80), ask=lambda q: pytest.fail(f"asked: {q}"), secret=lambda q: next(secrets),
+    p = TtyPrompter(ui.make_console(io.StringIO(), width=80), ask=lambda q: pytest.fail(f"asked: {q}"), line=lambda q: next(secrets),
                     opts=SetupOptions(assume_yes=True))
     assert p.code("Code", "w") == "123456"
     assert p.confirm("Install?", "plan", True) is True

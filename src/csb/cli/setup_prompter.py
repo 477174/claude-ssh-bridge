@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import getpass
 import io
 import os
 import re
@@ -18,6 +17,7 @@ from csb.ports import SetupOptions
 
 POLL_S = 2.0
 CODE_RE = re.compile(r"^\d{6}$")
+CODE_TRIES = 3
 
 
 def qr_text(uri: str) -> str:
@@ -27,19 +27,39 @@ def qr_text(uri: str) -> str:
     return buf.getvalue()
 
 
-def _tty_secret(prompt: str) -> str:
-    """Hidden read from /dev/tty. getpass falls back to stdin with a warning when no tty: forbid that."""
+def tty_line(prompt: str) -> str:
+    """Visible line read from /dev/tty (the terminal echoes it). Never stdin, never hidden: no TTY -> ConfigError."""
     try:
-        os.close(os.open("/dev/tty", os.O_RDWR))  # text-mode r+ raises "not seekable" on a tty (misread as "no TTY")
+        fd = os.open("/dev/tty", os.O_RDWR)
     except OSError:
-        raise ConfigError("no TTY available: run `csb setup` from an interactive terminal") from None
-    return getpass.getpass(prompt)
+        raise ConfigError("no TTY available: run from an interactive terminal") from None
+    try:
+        os.write(fd, prompt.encode())
+        buf = bytearray()
+        while not buf.endswith(b"\n"):
+            ch = os.read(fd, 1)
+            if not ch:
+                break
+            buf += ch
+    finally:
+        os.close(fd)
+    return buf.decode(errors="replace").strip()
+
+
+def read_totp_code(ask: Callable[[str], str], say: Callable[[str], None], prompt: str) -> str:
+    """Visible 6-digit code: spaces removed, exactly 6 digits, re-prompt up to CODE_TRIES. The value is never logged."""
+    for _ in range(CODE_TRIES):
+        c = ask(f"{prompt} (6 digits): ").replace(" ", "")
+        if CODE_RE.match(c):
+            return c
+        say("not a 6-digit code (expected exactly 6 digits); try again")
+    raise ConfigError("no valid 6-digit code entered")
 
 
 class TtyPrompter:
-    def __init__(self, ui: Ui, *, ask: Callable[[str], str] | None = None, secret: Callable[[str], str] = _tty_secret,
+    def __init__(self, ui: Ui, *, ask: Callable[[str], str] | None = None, line: Callable[[str], str] = tty_line,
                  poll_s: float = POLL_S, opts: SetupOptions | None = None) -> None:
-        self.ui, self._ask, self._secret, self._poll = ui, ask or input, secret, poll_s
+        self.ui, self._ask, self._line, self._poll = ui, ask or input, line, poll_s
         # `--yes` on a terminal: the TOTP code is still asked on the tty; every y/n and text question answers like NonInteractivePrompter
         self._auto = NonInteractivePrompter(opts) if opts is not None and opts.assume_yes else None
 
@@ -56,12 +76,7 @@ class TtyPrompter:
 
     def code(self, prompt: str, why: str) -> str:
         self._why(why)
-        for _ in range(3):
-            c = self._secret(f"{prompt} (6 digits): ").strip()
-            if CODE_RE.match(c):
-                return c
-            self._say("expected 6 digits", "warn")
-        raise ConfigError("no valid 6-digit code entered")
+        return read_totp_code(self._line, lambda m: self._say(m, "warn"), prompt)
 
     def text(self, question: str, why: str, default: str | None) -> str:
         if self._auto is not None:

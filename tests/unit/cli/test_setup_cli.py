@@ -78,7 +78,7 @@ def test_noninteractive_refusals():
 def test_tty_prompter_defaults_and_why():
     u, buf = mk(False)
     answers = iter(["", "", "2,a", "y"])
-    p = TtyPrompter(u, ask=lambda _: next(answers), secret=lambda _: "x")
+    p = TtyPrompter(u, ask=lambda _: next(answers), line=lambda _: "x")
     assert p.text("Host", "because", "dflt") == "dflt"
     assert p.confirm("Install?", "why", True) is True
     assert p.checklist("q", "w", [("a", ""), ("b", "")], []) == ["b", "a"]
@@ -89,7 +89,7 @@ def test_tty_prompter_defaults_and_why():
 def test_tty_code_rejects_non_digits():
     u, _ = mk(False)
     seq = iter(["abc", "123456"])
-    assert TtyPrompter(u, secret=lambda _: next(seq)).code("Code", "w") == "123456"
+    assert TtyPrompter(u, line=lambda _: next(seq)).code("Code", "w") == "123456"
 
 
 def test_first_grant_wait_times_out_false_and_returns_true_when_granted():
@@ -107,7 +107,7 @@ def test_first_grant_wait_times_out_false_and_returns_true_when_granted():
 
 def test_tty_prompter_has_no_passphrase_or_consent_methods_and_notice_prints():
     u, buf = mk(False)
-    p = TtyPrompter(u, secret=lambda _q: "x")
+    p = TtyPrompter(u, line=lambda _q: "x")
     p.notice("Add the connector", ["URL: https://h/mcp"])
     assert "URL: https://h/mcp" in buf.getvalue()
     for gone in ("secret", "secret_twice", "wait_consent"):
