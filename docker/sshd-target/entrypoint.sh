@@ -7,6 +7,7 @@ cp /etc/ssh/ssh_host_ed25519_key.pub /shared/host_key.pub; chmod 644 /shared/hos
 i=0; while [ ! -s /shared/owner_key.pub ]; do i=$((i+1)); [ "$i" -gt 120 ] && { echo "no owner key" >&2; exit 1; }; sleep 1; done
 install -o deploy -g deploy -m 0600 /shared/owner_key.pub /home/deploy/.ssh/authorized_keys
 state() {
+  # shellcheck disable=SC2012
   { sha256sum /home/deploy/.ssh/authorized_keys /etc/ssh/sshd_config /etc/passwd; ls -A /home/deploy/.ssh | sort
     cat /etc/ssh/sshd_config.d/*.conf | sha256sum
     for p in /etc/csb /var/lib/csb /usr/local/sbin/csb-gate /usr/local/bin/csb; do [ -e "$p" ] && echo "PRESENT $p" || echo "absent $p"; done

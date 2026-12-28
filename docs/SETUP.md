@@ -2,7 +2,7 @@
 
 Fresh Linux or WSL2 machine. Placeholders: `csb.example.com`, `prod-db`, `web-1`, `example.com`, `<owner>`, `<connector>`, `<team>`.
 
-Design: `docs/STUDY-SIMPLE.md`. Contract: `docs/CONTRACT-AMENDMENT-13.md`. Upgrading an existing install: `docs/MIGRATION.md`.
+Design: `docs/STUDY-SIMPLE.md`. Upgrading an existing install: `docs/MIGRATION.md`.
 
 Platform notes:
 - Linux: first-class.

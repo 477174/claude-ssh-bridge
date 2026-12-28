@@ -12,15 +12,23 @@ PW = SimpleNamespace(pw_uid=999, pw_gid=989, pw_dir="/home/csb")  # gid != uid o
 
 def _go(argv, *, euid=0, env=None, user="csb", which=lambda n: "/usr/bin/" + n if n == "setpriv" else None):
     calls = []
+    chdirs = []
     done = maybe_delegate(argv, user, euid=euid, environ=env or {}, exe=["/usr/bin/csb"], which=which,
-                          lookup=lambda n: PW, execve=lambda f, a, e: calls.append((f, a, e)))
+                          lookup=lambda n: PW, execve=lambda f, a, e: calls.append((f, a, e)),
+                          chdir=chdirs.append)
     return done, calls
 
 
 def test_h11_root_delegates_setpriv() -> None:
-    done, calls = _go(["--config", "/c.toml", "sessions"])
+    chdirs: list[str] = []
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    done = maybe_delegate(["--config", "/c.toml", "sessions"], "csb", euid=0, environ={},
+                          exe=["/usr/bin/csb"], which=lambda n: "/usr/bin/" + n if n == "setpriv" else None,
+                          lookup=lambda n: PW, execve=lambda f, a, e: calls.append((f, a, e)),
+                          chdir=chdirs.append)
     f, a, e = calls[0]
     assert done and f == "setpriv"
+    assert chdirs == ["/home/csb"]
     assert a[:7] == ["setpriv", "--reuid=999", "--regid=989", "--init-groups", "--inh-caps=-all", "--bounding-set=-all", "--no-new-privs"]
     assert a[7:] == ["/usr/bin/csb", "--config", "/c.toml", "sessions"]
     assert e[DELEGATED_ENV] == "1" and e["HOME"] == "/home/csb"
