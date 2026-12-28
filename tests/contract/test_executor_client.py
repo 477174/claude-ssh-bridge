@@ -98,9 +98,9 @@ async def test_socket_missing_is_executor_unavailable_fail_closed(sock):
         await ExecutorClient(sock).run(REQ)
 
 
-async def test_socket_refused(tmp_path):
+async def test_socket_refused(short_tmp):
     import socket
-    p = tmp_path / "dead.sock"
+    p = short_tmp / "dead.sock"
     s = socket.socket(socket.AF_UNIX)
     s.bind(str(p))
     s.close()  # a stale socket file nobody listens on
