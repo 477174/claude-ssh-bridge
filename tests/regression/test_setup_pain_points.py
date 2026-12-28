@@ -6,6 +6,7 @@ import json
 import os
 import pwd
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,8 @@ def test_p1_service_user_plain_useradd_needs_no_config(tmp_path):
     with pytest.raises(KeyError):
         pwd.getpwnam(name)
     p.ensure_service_user(name)
-    assert calls and calls[0][0] == "useradd" and "sudo" not in calls[0] and name in calls[0]
+    expected_cmd = "sysadminctl" if sys.platform == "darwin" else "useradd"
+    assert calls and calls[0][0] == expected_cmd and "sudo" not in calls[0] and name in calls[0]
     assert Rig().step("service_user").needs == ("preflight",)  # no dependency on config / auth
 
 

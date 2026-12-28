@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -45,6 +47,13 @@ def pytest_runtest_makereport(item, call):  # type: ignore[no-untyped-def]
 @pytest.fixture(scope="session")
 def repo_root() -> Path:
     return ROOT
+
+
+@pytest.fixture
+def short_tmp() -> Iterator[Path]:
+    """Short temp dir under /tmp so AF_UNIX socket paths stay under macOS's 104-byte sun_path limit."""
+    with tempfile.TemporaryDirectory(prefix="csb-", dir="/tmp") as d:
+        yield Path(d)
 
 
 

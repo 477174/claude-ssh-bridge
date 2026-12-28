@@ -37,7 +37,10 @@ _AUDIT_TAIL = 65536
 
 
 def peer_uid(sock: socket.socket) -> int:
-    """Kernel-attested uid of the connected peer (SO_PEERCRED). The single peer-cred seam."""
+    """Kernel-attested uid of the connected peer (SO_PEERCRED on Linux, LOCAL_PEERCRED on macOS). The single peer-cred seam."""
+    if sys.platform == "darwin":  # struct xucred { u_int version; uid_t uid; ... }, LOCAL_PEERCRED=1
+        raw = sock.getsockopt(0, 1, 76)
+        return int(struct.unpack_from("=II", raw)[1])
     _pid, uid, _gid = _CRED.unpack(sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _CRED.size))
     return int(uid)
 

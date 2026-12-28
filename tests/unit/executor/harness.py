@@ -83,11 +83,11 @@ class Env:
 
     async def raw(self, data: bytes, *, read: bool = True) -> bytes:
         r, wr = await asyncio.open_unix_connection(self.sock_path)
-        wr.write(data)
-        await wr.drain()
         try:
+            wr.write(data)
+            await wr.drain()
             return await asyncio.wait_for(r.read(), 10) if read else b""
-        except ConnectionResetError:  # server closed with our request unread: no reply bytes were sent
+        except (BrokenPipeError, ConnectionResetError):  # server closed with our request unread: no reply bytes were sent
             return b""
         finally:
             wr.close()

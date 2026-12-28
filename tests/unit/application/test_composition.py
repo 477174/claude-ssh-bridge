@@ -102,7 +102,7 @@ def test_service_state_dir_of_daemon_when_caller_is_not_the_service_user(tmp_pat
     assert c.service_state_dir(cfg, store) == tmp_path / "mine"
 
 
-async def test_daemon_ops_against_the_executor_socket(tmp_path, monkeypatch):
+async def test_daemon_ops_against_the_executor_socket(short_tmp, monkeypatch):
     """Real composition + control ops + ExecutorClient over a unix socket: `on` refuses while the executor is OFF; off turns it off."""
     from csb.adapters.control_socket import ControlSocketServer
     st = {"on": False}
@@ -119,9 +119,9 @@ async def test_daemon_ops_against_the_executor_socket(tmp_path, monkeypatch):
         if req["op"] == "set_on":
             st["on"] = req["on"]
         return {"ok": True}
-    app = c.build(write_cfg(tmp_path), check_perms=False, state_dir=tmp_path / "state")
+    app = c.build(write_cfg(short_tmp), check_perms=False, state_dir=short_tmp / "state")
     sock = c.control_socket_path(app.cfg)
-    async with FakeExecutorServer(tmp_path / "ex.sock", handler):
+    async with FakeExecutorServer(short_tmp / "ex.sock", handler):
         ctl = ControlSocketServer(sock, c.control_ops(app))
         await ctl.start()
         try:

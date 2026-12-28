@@ -128,12 +128,14 @@ async def test_local_deletion_wipes_files_dirs_symlinks_and_reports_totp(tmp_pat
     key.write_text("PRIVATE")
     totp = tmp_path / "totp.secret"
     totp.write_text("SEED")
+    target = tmp_path / "keep.txt"
+    target.write_text("keep")
     link = tmp_path / "agent.sock"
-    os.symlink("/etc/hostname", link)
+    os.symlink(target, link)
     rep = await cleaner({}).clean(inv(paths=[vault, key, totp, link]), owner="root", dry_run=False)
     assert not any(p.exists() or p.is_symlink() for p in (vault, key, totp, link))
     assert rep.totp_reset is True and len(rep.removed_paths) == 4
-    assert os.path.exists("/etc/hostname")  # symlink removed, target untouched
+    assert target.exists() and target.read_text() == "keep"  # symlink removed, target untouched
 
 
 async def test_local_deletion_missing_path_is_noop_and_no_totp_flag(tmp_path):

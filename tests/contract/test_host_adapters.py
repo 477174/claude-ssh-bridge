@@ -59,7 +59,7 @@ def test_nothing_under_root_home(tmp_path):
     p._not_root_home(tmp_path / "other", "config")
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+@pytest.mark.skipif(os.geteuid() != 0, reason="N/A: chown needs root")
 def test_config_owner_mode(tmp_path):
     import pwd
     pw = pwd.getpwnam("nobody")

@@ -24,8 +24,8 @@ REQ = SshRequest("web-1", ("echo", "a b; $(x)"), 30, 4096)
 
 
 @pytest.fixture
-def sock(tmp_path):
-    return tmp_path / "ex.sock"
+def sock(short_tmp):
+    return short_tmp / "ex.sock"
 
 
 def test_implements_both_ports(sock):

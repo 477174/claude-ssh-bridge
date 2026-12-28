@@ -62,9 +62,9 @@ async def test_prefix_rules_and_cancel(tmp_path):
             await t
 
 
-async def test_control_socket_roundtrip_and_perms(tmp_path):
+async def test_control_socket_roundtrip_and_perms(tmp_path, short_tmp):
     ch = CliApprovalChannel(tmp_path, _Clock())
-    sock = tmp_path / "run" / "c.sock"
+    sock = short_tmp / "run" / "c.sock"
     srv = ControlSocketServer(sock, approval_ops(ch))
     await srv.start()
     try:
@@ -84,9 +84,9 @@ async def test_control_socket_roundtrip_and_perms(tmp_path):
     assert not sock.exists()
 
 
-async def test_control_socket_rejects_foreign_uid(tmp_path):
+async def test_control_socket_rejects_foreign_uid(tmp_path, short_tmp):
     ch = CliApprovalChannel(tmp_path, _Clock())
-    sock = tmp_path / "c.sock"
+    sock = short_tmp / "c.sock"
     srv = ControlSocketServer(sock, approval_ops(ch), allowed_uids={os.getuid() + 1})
     await srv.start()
     try:
@@ -96,7 +96,7 @@ async def test_control_socket_rejects_foreign_uid(tmp_path):
         await srv.stop()
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="needs root")
+@pytest.mark.skipif(os.geteuid() != 0, reason="N/A: needs root (chown)")
 def test_d5_pending_json_keeps_state_dir_owner(tmp_path):
     os.chown(tmp_path, 12345, 23456)
     CliApprovalChannel(tmp_path, _Clock())
@@ -104,8 +104,8 @@ def test_d5_pending_json_keeps_state_dir_owner(tmp_path):
     assert (st.st_uid, st.st_gid) == (12345, 23456)
 
 
-async def test_shared_socket_is_world_connectable_only_inside_a_closed_dir(tmp_path):
-    closed, opened = tmp_path / "closed", tmp_path / "opened"
+async def test_shared_socket_is_world_connectable_only_inside_a_closed_dir(short_tmp):
+    closed, opened = short_tmp / "closed", short_tmp / "opened"
     closed.mkdir(mode=0o750)
     opened.mkdir()
     opened.chmod(0o755)
