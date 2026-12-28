@@ -23,8 +23,9 @@ grep -v -e '^# BEGIN csb-bridge' -e 'csb-gate' -e '^# END csb-bridge' /root/.ssh
 chmod 644 /shared/legacy.expected
 (while :; do
   if [ -e /shared/legacy.probe ]; then
-    { cat /root/.ssh/authorized_keys | sha256sum
+    { sha256sum < /root/.ssh/authorized_keys
       for p in /usr/local/sbin/csb-gate /etc/csb/gate.conf /etc/csb/ticket.key /var/lib/csb/nonces; do [ -e "$p" ] && echo "PRESENT $p" || echo "absent $p"; done
+      # shellcheck disable=SC2012
       ls /root/.ssh | sort; } > /shared/legacy.after
     cp /root/.ssh/authorized_keys /shared/legacy.ak.after; chmod 644 /shared/legacy.after /shared/legacy.ak.after; rm -f /shared/legacy.probe
   fi
